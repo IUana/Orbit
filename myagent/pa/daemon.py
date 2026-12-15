@@ -8,7 +8,9 @@ from pathlib import Path
 
 from .client import GatewayOffline, connect, load_state, request
 
-TASK_NAME = "MyAgent Personal Gateway"
+TASK_NAME = "Orbit Gateway"
+# D72 改名前注册的计划任务名：查询和撤销时一并认，免得老用户 orbit autostart off 删不掉旧任务、登录时起两个网关
+LEGACY_TASK_NAMES = ("MyAgent Personal Gateway",)
 
 
 def acquire_lock(home: Path):
@@ -62,12 +64,12 @@ def start(home: Path, *, wait: float = 20.0) -> str:
     while time.time() < deadline:
         if proc.poll() is not None:
             return (f"网关启动失败（退出码 {proc.returncode}）。看 {home / 'logs' / 'gateway.out'} 和 myagent.log，"
-                    "或用 pa gateway --foreground 在前台看报错。")
+                    "或用 orbit gateway --foreground 在前台看报错。")
         st = load_state(home)
         if st and st.get("pid") == proc.pid and asyncio.run(_alive(home)):
             return f"网关已启动（pid {proc.pid}，端口 {st['port']}）。"
         time.sleep(0.3)
-    return f"网关进程已拉起（pid {proc.pid}），但 {wait:.0f} 秒内没准备好；稍后用 pa status 看。"
+    return f"网关进程已拉起（pid {proc.pid}），但 {wait:.0f} 秒内没准备好；稍后用 orbit status 看。"
 
 
 def stop(home: Path, *, wait: float = 20.0) -> str:
@@ -80,7 +82,7 @@ def stop(home: Path, *, wait: float = 20.0) -> str:
         if load_state(home) is None:
             return "网关已停止。"
         time.sleep(0.3)
-    return "已发出停止信号，网关还在收尾（后台记忆任务）；稍后用 pa status 确认。"
+    return "已发出停止信号，网关还在收尾（后台记忆任务）；稍后用 orbit status 确认。"
 
 
 def status(home: Path) -> str:
@@ -104,21 +106,29 @@ def _schtasks(*args) -> subprocess.CompletedProcess:
                           errors="replace")
 
 
+def _registered() -> list[str]:
+    return [n for n in (TASK_NAME, *LEGACY_TASK_NAMES) if _schtasks("/Query", "/TN", n).returncode == 0]
+
+
 def autostart_state() -> str:
     if os.name != "nt":
         return "仅支持 Windows"
-    r = _schtasks("/Query", "/TN", TASK_NAME)
-    return "已注册（登录时运行）" if r.returncode == 0 else "未注册"
+    return "已注册（登录时运行）" if _registered() else "未注册"
 
 
 def autostart(on: bool) -> str:
     if os.name != "nt":
         return "登录自启目前只支持 Windows 计划任务。"
     if not on:
-        r = _schtasks("/Delete", "/TN", TASK_NAME, "/F")
-        return "已取消登录自启。" if r.returncode == 0 else f"取消失败：{(r.stderr or r.stdout).strip()}"
+        names = _registered()
+        if not names:
+            return "本来就没有注册登录自启。"
+        failed = [r for r in (_schtasks("/Delete", "/TN", n, "/F") for n in names) if r.returncode != 0]
+        return "已取消登录自启。" if not failed else f"取消失败：{(failed[0].stderr or failed[0].stdout).strip()}"
+    for name in LEGACY_TASK_NAMES:       # 换成新名字注册前先删掉旧任务，免得登录时起两个网关
+        _schtasks("/Delete", "/TN", name, "/F")
     cmd = subprocess.list2cmdline(gateway_cmd())
     r = _schtasks("/Create", "/TN", TASK_NAME, "/TR", cmd, "/SC", "ONLOGON", "/RL", "LIMITED", "/F")
     if r.returncode != 0:
         return f"注册失败：{(r.stderr or r.stdout).strip()}"
-    return f"已注册登录自启（计划任务“{TASK_NAME}”）：{cmd}\n撤销：pa autostart off"
+    return f"已注册登录自启（计划任务“{TASK_NAME}”）：{cmd}\n撤销：orbit autostart off"

@@ -1,7 +1,7 @@
 // 首启向导（D70，D71 换皮）：模型 → 功能 → 关于你 → 完成（可选接飞书）→ 重启网关。
 import { $, h, icon } from './dom.js';
 import { request } from './gw.js';
-import { notifyAfterReload, sys } from './chat.js';
+import { sys } from './chat.js';
 import { restartGateway } from './settings.js';
 
 const wizard = $('#wizard');
@@ -29,7 +29,7 @@ function frame(step, ...content) {
   const at = STEPS.findIndex(([id]) => id === step);
   body.replaceChildren(
     h('div', { class: 'wiz-head' },
-      h('img', { src: 'assets/logo.svg', alt: '', class: 'wiz-logo' }),
+      h('img', { src: 'assets/orbit-icon.png', alt: '', class: 'wiz-logo' }),
       h('div', { class: 'steps' }, STEPS.map(([id, label], k) =>
         h('span', { class: k < at ? 'done' : k === at ? 'on' : '' }, k < at ? icon('check', 12) : h('b', { text: `${k + 1}` }), label)))),
     ...content);
@@ -124,7 +124,8 @@ function models() {
   }
 
   frame('models',
-    h('h2', { class: 'serif', text: '欢迎使用 MyAgent' }),
+    h('h2', { class: 'serif', text: '欢迎使用 Orbit' }),
+    h('p', { class: 'slogan', text: 'Keep your focus. I’ll keep the orbit.' }),
     h('p', { class: 'muted', text: '先接上一个大模型。API Key 只存在这台电脑的 .env 文件里，不会上传到别处。' }),
     h('div', { class: 'group' }, h('h4', { text: '对话模型' }),
       field('厂商', chatSel), field('API Key', chatKey), chatUrlRow, field('模型', chatModel), modelList,
@@ -231,7 +232,6 @@ function finish() {
         out.textContent = '正在重启网关…';
         await request({ type: 'wizard_finish' });
         wizard.hidden = true;
-        notifyAfterReload('设置好了。试着跟我说一句话，或者点输入框左边的“+”看看能做什么。');
         await restartGateway();
       } catch (e) { out.className = 'err'; out.textContent = e.message; }
     } })));

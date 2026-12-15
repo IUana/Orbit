@@ -1,4 +1,4 @@
-# pip install -e .  → 注册 pa 命令（D55）。源码留在仓库里，改代码不用重装；.env 仍从仓库根目录读取。
+# pip install -e .  → 注册 orbit 命令（D55 原名 pa，D72 改名）。源码留在仓库里，改代码不用重装；.env 仍从仓库根目录读取。
 [build-system]
 requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "myagent"
 version = "0.3.0"
-description = "MyAgent coding agent kernel + Personal Agent (gateway, memory, daily, vault, pa CLI)"
+description = "Orbit personal agent (gateway, memory, daily, vault, orbit CLI) on the MyAgent coding agent kernel"
 requires-python = ">=3.11"
 dependencies = [
     "openai",
@@ -23,7 +23,7 @@ dependencies = [
 test = ["pytest"]
 
 [project.scripts]
-pa = "myagent.pa:main"
+orbit = "myagent.pa:main"
 
 [tool.setuptools.packages.find]
 include = ["myagent*"]

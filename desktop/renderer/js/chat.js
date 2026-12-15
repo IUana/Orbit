@@ -170,9 +170,8 @@ archiveBar.querySelector('button').addEventListener('click', () => loadHistory(n
 
 function welcomeBlock() {
   return h('div', { class: 'welcome' },
-    h('img', { src: 'assets/logo.svg', alt: '', class: 'welcome-logo' }),
-    h('h2', { text: '有什么可以帮你？' }),
-    h('p', { class: 'muted', text: '我会记住你说过的事，按空间（学习 / 生活 / 差旅）分开存。也可以直接说“早报改到 8 点”“不用给我发简报了”。' }),
+    h('img', { src: 'assets/orbit-avatar.png', alt: '', class: 'welcome-logo' }),
+    h('h2', { text: '越久越懂你的判断标准，也始终由你掌握边界。' }),
     h('div', { class: 'chips' }, ['帮我记一笔：午饭 35', '明天上午 9 点提醒我交作业', '我最近在学什么？'].map((t) =>
       h('button', { class: 'chip-btn', text: t, onclick: () => { input.value = t; input.focus(); autosize(); } }))));
 }
@@ -364,7 +363,7 @@ on('approval_request', (msg) => {
   toBottom(true);
   updatePendingBar();
   if (document.hidden || !document.hasFocus()) {
-    try { new Notification('MyAgent 需要你确认', { body: lines[0] || msg.tool, silent: false }); } catch { /* 没有通知权限也无妨 */ }
+    try { new Notification('Orbit 需要你确认', { body: lines[0] || msg.tool, silent: false }); } catch { /* 没有通知权限也无妨 */ }
   }
 });
 

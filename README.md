@@ -1,6 +1,10 @@
-# MyAgent Personal Agent
+<p align="center"><img src="desktop/renderer/assets/orbit-icon.png" width="96" alt="Orbit"></p>
 
-一个本地优先、单用户的个人学习与科研助理。它建在一个自己实现的 coding agent 内核（`myagent/`）之上，外面加了常驻网关、长期记忆、定时早报、知识库和桌面应用。
+<h1 align="center">Orbit</h1>
+
+<p align="center"><i>Keep your focus. I’ll keep the orbit.</i></p>
+
+Orbit 是一个本地优先、单用户的个人助理：把需要长期跟进的研究或生活事务交给它，它在授权范围内安静运转、沉淀脉络，只在真正需要你做取舍的时候提醒你。它建在一个自己实现的 coding agent 内核（`myagent/`）之上，外面加了常驻网关、长期记忆、定时早报、知识库和桌面应用。
 
 > 这是个人项目，主要在 Windows 10 + Python 3.11 下开发和测试。文中的 D 编号是内部设计决策的编号。
 
@@ -10,7 +14,7 @@
 - **每日节奏**：早上一条早报（顶会论文池、RSS、邮件里的截止日、日程、今日复习），晚上一条打卡。发不发、发几条由代码决定，不让模型决定。
 - **学习**：把概念写成知识点（spot）、把经验写成 playbook，存进兼容 Obsidian 的知识库；按掌握度和遗忘曲线安排复习，支持测验、学习路径和误解追踪。
 - **生活与差旅**：手动记账（规则分类、月度汇总、预算）；差旅只做行程规划，查 12306 余票、天气、地图 POI 这类只读数据，出预览给用户确认。
-- **多个入口，同一个会话**：桌面应用（Electron）、终端 TUI（`pa`）、飞书机器人（可选）。
+- **多个入口，同一个会话**：桌面应用（Electron）、终端 TUI（`orbit`）、飞书机器人（可选）。
 - **可衡量**：每次模型调用记 token 用量，trace 可回放，`/inspect` 指标页，`eval/` 下有几套离线评测。
 
 ## 安全设计
@@ -29,7 +33,7 @@
 
 ```
  桌面应用 (Electron) ─┐
- 终端 TUI (pa)       ─┼─ 本机渠道 127.0.0.1 + token ─┐
+ 终端 TUI (orbit)    ─┼─ 本机渠道 127.0.0.1 + token ─┐
  飞书机器人（可选）   ─── WebSocket 长连接 ─────────┴─▶ 网关 gateway（唯一负责调度、跑 agent、写库的进程）
                                                         ├─ agent 内核：工具循环 + 钩子（before_tool / after_tool …）
                                                         ├─ 记忆：SQLite + 向量检索，按空间过滤
@@ -48,7 +52,7 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-`pip install -e .` 会注册 `pa` 命令。
+`pip install -e .` 会注册 `orbit` 命令。
 
 桌面应用另外需要 Node.js（18+）：
 
@@ -70,14 +74,14 @@ npm install
 ## 运行
 
 ```bash
-pa start
+orbit start
 ```
 
 ```bash
-pa
+orbit
 ```
 
-`pa start` 在后台启动网关，`pa` 打开终端界面。其他子命令：`pa stop`、`pa status`、`pa ask "……"`、`pa autostart on`。
+`orbit start` 在后台启动网关，`orbit` 打开终端界面。其他子命令：`orbit stop`、`orbit status`、`orbit ask "……"`、`orbit autostart on`。
 
 桌面应用：
 
@@ -125,7 +129,7 @@ npm test
 | `myagent/personal/daily/` | 早报、论文池、隔离分读器、晚间打卡 |
 | `myagent/personal/vault/` | 知识库：spot、掌握度、复习、测验、学习路径 |
 | `myagent/personal/life/` | 记账、差旅规划 |
-| `myagent/pa/` | `pa` 命令行与 TUI |
+| `myagent/pa/` | `orbit` 命令行与 TUI |
 | `desktop/` | Electron 桌面应用（无构建步骤的 ES modules） |
 | `eval/` | 评测脚本与用例 |
 | `tests/` | 离线测试 |

@@ -538,7 +538,7 @@ class Gateway:
         return any(getattr(a, "name", "") == "coder" for a in self.active)
 
     def shutdown(self):
-        """pa stop：让 run_forever 退出（收尾：取消 run、等后台记忆任务、关渠道）。"""
+        """orbit stop：让 run_forever 退出（收尾：取消 run、等后台记忆任务、关渠道）。"""
         self.inbox.put_nowait(STOP)
 
     def command_catalog(self) -> list[dict]:
@@ -1040,6 +1040,10 @@ class Gateway:
             )
 
         loop.set_exception_handler(_loop_exception_handler)
+        if not self.setup_missing:
+            # 首次见面的开场白（D72）要在渠道开张之前写进主会话：桌面端一连上就拉历史，正好看到它
+            from . import onboarding as ob
+            ob.greet_once(self.memory.store, self.clock, self.main_agent().session)
         for ch in self.channels.values():
             await ch.start(self)
         # 开机补发放到后台：补一份早报要抓 arXiv / RSS / 邮件再逐条过隔离分读器，要好几分钟。

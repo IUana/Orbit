@@ -2,7 +2,7 @@
   "name": "myagent-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "MyAgent Personal Agent 桌面应用（D70 一期壳 + D71 界面改版）：对话、任务、知识库、设置、首启向导",
+  "description": "Orbit 桌面应用（MyAgent Personal Agent；D70 一期壳 + D71 界面改版 + D72 改名）：对话、任务、知识库、设置、首启向导",
   "main": "main.js",
   "scripts": {
     "start": "electron .",

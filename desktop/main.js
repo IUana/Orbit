@@ -1,4 +1,4 @@
-// MyAgent 桌面壳：Electron 主进程（D70 一期最简壳 → D71 界面改版）。
+// Orbit 桌面壳：Electron 主进程（D70 一期最简壳 → D71 界面改版 → D72 改名 Orbit）。
 //
 // 分工：Python 网关仍是唯一负责调度和写库的进程（D55）；这个壳只是又一个本机渠道客户端。
 // 渲染进程不能开 TCP，所以由主进程连网关的本机渠道（127.0.0.1 + token，每行一条 JSON），
@@ -159,7 +159,7 @@ function createWindow() {
     height: 820,
     minWidth: 760,
     minHeight: 540,
-    title: 'MyAgent',
+    title: 'Orbit',
     icon: path.join(RENDERER, 'assets', 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? OVERLAY.dark.color : OVERLAY.light.color,
     titleBarStyle: 'hidden',

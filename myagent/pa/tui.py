@@ -217,7 +217,7 @@ class View:
             return out
         if t in ("_closed", "bye"):
             out = self._commit() + self._flush_pending("（没有结果：网关断开）")
-            out.append(Text("网关断开了连接。pa start 之后再运行 pa。", style=th["error"]))
+            out.append(Text("网关断开了连接。orbit start 之后再运行 orbit。", style=th["error"]))
             self.closed = True
             self.approval = None
             self._done()
@@ -548,7 +548,7 @@ class Tui:
         width, _ = self._size()
         s = self.view.status
         if self.view.closed:
-            left = "网关已断开 · pa start 后重新进入（Ctrl+D 退出）"
+            left = "网关已断开 · orbit start 后重新进入（Ctrl+D 退出）"
         else:
             nxt = s.get("next_job") or {}
             parts = [s.get("space_label", "?"), f"召回{'开' if s.get('recall') else '关'}",
@@ -602,7 +602,7 @@ class Tui:
             self._invalidate()
             return True
         if self.view.closed:
-            self.notice = "网关已断开，发不出去：pa start 之后重新打开 pa"
+            self.notice = "网关已断开，发不出去：orbit start 之后重新打开 orbit"
             return True
         self.scroll = 0                     # 发消息就回到底部
         await self.emit([user_block(text, self.theme)])
@@ -817,7 +817,7 @@ class Tui:
     def _header(self) -> list:
         th = self.theme
         return [Group(
-            Text.assemble(("MyAgent · pa", f"bold {th['accent']}"), ("  Personal Agent", th["muted"])),
+            Text.assemble(("Orbit", f"bold {th['accent']}"), ("  Keep your focus. I’ll keep the orbit.", th["muted"])),
             Text("Enter 发送 · Ctrl+J 换行 · Esc 中断 · Ctrl+C 清空/退出 · 滚轮 / PageUp 翻看 · "
                  "Shift+拖选 复制（松开即复制）· /copy 复制上一条回复 · /exit 退出", style=th["muted"]),
             Text(f"已连接网关 127.0.0.1:{self.port}，运行中也可以继续输入。", style=th["muted"]),
@@ -842,7 +842,7 @@ class Tui:
             reader.cancel()
             await self.client.close()
         if self.view.closed:
-            Console().print(Text("网关断开了连接。pa start 之后再运行 pa。", style="yellow"))
+            Console().print(Text("网关断开了连接。orbit start 之后再运行 orbit。", style="yellow"))
         return 0
 
 

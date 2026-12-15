@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
-  <title>MyAgent</title>
+  <title>Orbit</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- 启动页（D72）：连上网关、收到 welcome 之前盖在最上面；连不上时也会收起，让错误提示露出来 -->
+  <div id="splash" class="splash">
+    <img src="assets/orbit-icon.png" alt="" class="splash-logo">
+    <div class="splash-name">Orbit</div>
+    <div class="slogan">Keep your focus. I’ll keep the orbit.</div>
+  </div>
   <aside id="side">
     <div class="side-top drag">
-      <img src="assets/logo.svg" alt="" class="brand-logo">
-      <span class="brand">MyAgent</span>
+      <img src="assets/orbit-icon.png" alt="" class="brand-logo">
+      <span class="brand">Orbit</span>
     </div>
     <nav id="nav-pages" class="side-section"></nav>
 
@@ -34,7 +40,7 @@
 
   <main>
     <header class="top drag">
-      <img src="assets/logo.svg" alt="" class="top-logo">
+      <img src="assets/orbit-avatar.png" alt="Orbit" class="top-logo">
     </header>
 
     <!-- 对话 -->
@@ -53,12 +59,12 @@
         <div id="plus-menu" class="pop menu" hidden></div>
         <form id="composer">
           <button type="button" id="plus" class="icon-btn round" title="更多"></button>
-          <textarea id="input" rows="1" placeholder="给 MyAgent 发消息（Enter 发送，Shift+Enter 换行，/ 看命令）"></textarea>
+          <textarea id="input" rows="1" placeholder="给 Orbit 发消息（Enter 发送，Shift+Enter 换行，/ 看命令）"></textarea>
           <button type="submit" id="send" class="send" title="发送"></button>
         </form>
         <div class="composer-foot">
           <button id="perm-chip" class="perm-chip" type="button" title="权限模式"></button>
-          <span class="muted small">MyAgent 是 AI，可能会出错；记忆只存在这台电脑上。</span>
+          <span class="muted small">Orbit 是 AI，可能会出错；记忆只存在这台电脑上。</span>
         </div>
       </div>
     </section>

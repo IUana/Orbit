@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- MyAgent 标志（D71 ①）：一枚书签（记住你的事）+ 一颗小星（主动提醒你）。暖奶油底、赤陶色书签、琥珀色星。 -->
-  <circle cx="32" cy="32" r="31" fill="#F6E4D8"/>
-  <path d="M23 15.5h15.5a2.5 2.5 0 0 1 2.5 2.5v30.5l-10-7.2-10.5 7.2V18a2.5 2.5 0 0 1 2.5-2.5z" fill="#C4623C"/>
-  <path d="M27 23.5h9" stroke="#F6E4D8" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M46.5 12.5c.7 3.1 1.6 4 4.7 4.7-3.1.7-4 1.6-4.7 4.7-.7-3.1-1.6-4-4.7-4.7 3.1-.7 4-1.6 4.7-4.7z" fill="#E7A33E"/>
-</svg>

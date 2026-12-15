@@ -1,14 +1,15 @@
-"""pa：Personal Agent CLI（D55）。连到常驻网关的客户端，仿 Pi Agent CLI 的交互。
+"""orbit：Orbit 命令行（D55 原名 pa，D72 改名）。连到常驻网关的客户端，仿 Pi Agent CLI 的交互。
+包名仍是 myagent.pa（python -m myagent.pa 照常可用），只有安装后的命令叫 orbit。
 
-    pa                        进入 TUI（多行编辑、斜杠命令补全、状态栏、Markdown 渲染）
-    pa ask "问题"              跑一轮对话，打印回复
-    pa cmd "/任意斜杠命令"      透传一条斜杠命令
-    pa brief | checkin | ledger 35 午饭 | trip 12-20 去上海 3 天 | search 词 | space 生活 | task | inspect
-    pa start | stop | status   管理后台网关
-    pa autostart on|off        登录时自动启动网关（Windows 计划任务）
-    pa gateway [--foreground]  直接运行网关（pa start 在后台调用的就是它）
+    orbit                     进入 TUI（多行编辑、斜杠命令补全、状态栏、Markdown 渲染）
+    orbit ask "问题"           跑一轮对话，打印回复
+    orbit cmd "/任意斜杠命令"   透传一条斜杠命令
+    orbit brief | checkin | ledger 35 午饭 | trip 12-20 去上海 3 天 | search 词 | space 生活 | task | inspect
+    orbit start | stop | status  管理后台网关
+    orbit autostart on|off     登录时自动启动网关（Windows 计划任务）
+    orbit gateway [--foreground] 直接运行网关（orbit start 在后台调用的就是它）
 
-所有操作都经网关执行：网关是唯一负责调度和写库的进程，网关不在线时 pa 只报错、不自动拉起。
+所有操作都经网关执行：网关是唯一负责调度和写库的进程，网关不在线时 orbit 只报错、不自动拉起。
 """
 import argparse
 import asyncio
@@ -16,7 +17,7 @@ import os
 import sys
 from pathlib import Path
 
-# 别名 → 网关里的斜杠命令（D55 ⑥）。其余命令用 pa cmd 透传
+# 别名 → 网关里的斜杠命令（D55 ⑥）。其余命令用 orbit cmd 透传
 ALIASES = {
     "brief": "/brief", "checkin": "/checkin", "ledger": "/记账", "trip": "/trip",
     "search": "/memory search", "space": "/space", "task": "/task", "inspect": "/inspect",
@@ -46,7 +47,7 @@ def _print_markdown(text: str):
 
 
 def _tty_approve(msg: dict) -> str:
-    """pa ask 在终端里跑时可以当场审批；被脚本调用（非 tty）时一律拒绝。"""
+    """orbit ask 在终端里跑时可以当场审批；被脚本调用（非 tty）时一律拒绝。"""
     if not sys.stdin.isatty():
         return "deny"
     grant = " / [t] 本任务内总是允许" if msg.get("allow_task_grant") else ""
@@ -76,7 +77,7 @@ def run_text(text: str, *, stream: bool) -> int:
         print(str(e), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\n已中断（网关里的任务可以用 pa cmd /stop 停止）。", file=sys.stderr)
+        print("\n已中断（网关里的任务可以用 orbit cmd /stop 停止）。", file=sys.stderr)
         return 130
     if streamed["any"]:
         print()
@@ -89,11 +90,11 @@ def main(argv=None):
     if os.name == "nt" and sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     _load_env()
-    ap = argparse.ArgumentParser(prog="pa", description="Personal Agent CLI（连到常驻网关）")
+    ap = argparse.ArgumentParser(prog="orbit", description="Orbit 命令行（连到常驻网关）")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("ask", help="跑一轮对话")
     p.add_argument("text", nargs="+")
-    p = sub.add_parser("cmd", help="透传一条斜杠命令，如 pa cmd \"/memory export json\"")
+    p = sub.add_parser("cmd", help="透传一条斜杠命令，如 orbit cmd \"/memory export json\"")
     p.add_argument("text", nargs="+")
     for name, target in ALIASES.items():
         p = sub.add_parser(name, help=f"= {target}")

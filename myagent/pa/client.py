@@ -56,12 +56,12 @@ class Client:
 async def connect(home: Path, *, client: str = "cmd", timeout: float = 5.0) -> Client:
     state = load_state(home)
     if not state:
-        raise GatewayOffline("网关没在运行。先执行 pa start（调试用 pa gateway --foreground）。")
+        raise GatewayOffline("网关没在运行。先执行 orbit start（调试用 orbit gateway --foreground）。")
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection("127.0.0.1", int(state["port"]), limit=MAX_LINE), timeout)
     except (OSError, asyncio.TimeoutError):
-        raise GatewayOffline("连不上网关（状态文件可能是上次异常退出留下的）。执行 pa start 重新启动。")
+        raise GatewayOffline("连不上网关（状态文件可能是上次异常退出留下的）。执行 orbit start 重新启动。")
     writer.write((json.dumps({"type": "hello", "token": state["token"], "client": client, "proto": PROTO}) + "\n")
                  .encode("utf-8"))
     await writer.drain()

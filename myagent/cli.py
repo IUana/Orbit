@@ -2,8 +2,8 @@
 
     python -m myagent                 coding agent（和原手册一样的 REPL，只是循环变成了 async）
     python -m myagent -p "任务"        coding agent headless 模式
-    python -m myagent gateway         Personal Agent 常驻网关（无窗口后台跑；pa start 就是这样拉起它的）
-    python -m myagent gateway --foreground   前台跑网关，日志打到终端，调试用（= pa gateway --foreground）
+    python -m myagent gateway         Personal Agent 常驻网关（无窗口后台跑；orbit start 就是这样拉起它的）
+    python -m myagent gateway --foreground   前台跑网关，日志打到终端，调试用（= orbit gateway --foreground）
     python -m myagent personal        旧入口，等同 gateway --foreground
 
 和网关交互用 pa（myagent/pa）：pa 是连到常驻网关的客户端（D55）。
@@ -110,7 +110,7 @@ async def run_personal(foreground: bool = True):
     cfg.home.mkdir(parents=True, exist_ok=True)
     lock = acquire_lock(cfg.home)
     if lock is None:
-        print(f"已经有一个网关在用 {cfg.home}（pa status 查看）。")
+        print(f"已经有一个网关在用 {cfg.home}（orbit status 查看）。")
         return
     log_path = setup_logging(cfg.home)
     if cfg.vault:       # 内置知识库（D70 ⑤）：首启建好 agent 的四个目录；已有 Vault 只补缺的目录，别的不碰

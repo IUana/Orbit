@@ -162,7 +162,7 @@ def load_env(home: Path | None = None, *, dev_env: bool = True) -> Path:
 
 
 def child_env() -> dict[str, str]:
-    """给子进程（pa start 拉起的网关）的环境：去掉从 PA_HOME/.env 读进来的键，子进程自己会再读一遍。
+    """给子进程（orbit start 拉起的网关）的环境：去掉从 PA_HOME/.env 读进来的键，子进程自己会再读一遍。
     不去掉的话，子进程会把这些键当成外部环境变量：设置页误标“被环境变量覆盖”，在设置页改了也不生效。"""
     return {k: v for k, v in os.environ.items() if k not in _from_home}
 

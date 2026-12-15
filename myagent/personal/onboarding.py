@@ -22,6 +22,10 @@ from .settings import Settings, SettingsError
 
 TEST_TIMEOUT = 20.0
 _DONE_KEY = "onboarding_done"
+_GREETED_KEY = "onboarding_greeted"
+# 首次见面的开场白（D72，对标 Duet 的对话式开场；向导本身仍是弹窗，D71 ②）
+GREETING = ("你好，我是 Orbit。把需要长期跟进的研究或生活事务交给我，我会在授权范围内安静运转、沉淀脉络，"
+            "只在真正需要你做取舍的时候提醒你。今天，想先从哪一件事开始？")
 
 
 @dataclass(frozen=True)
@@ -252,3 +256,19 @@ def state(settings: Settings, store) -> dict:
 def finish(store, clock) -> dict:
     store.kv_set(_DONE_KEY, {"at": clock.time()})
     return {"done": True}
+
+
+def greet_once(store, clock, session) -> bool:
+    """向导完成后第一次正常启动时，把开场白作为助手消息写进主会话，只写一次。
+
+    为什么写进会话而不是只在界面上显示：用户接着回“先从论文开始”时，模型得知道自己刚问过什么（不变量 2）。
+    主会话里已经有对话（老用户升级、或者向导之前就聊过）就不再打招呼，只记一笔“已经见过”。
+    设置模式（没配模型）不调用它：那时候没法接话。
+    """
+    if not store.kv_get(_DONE_KEY) or store.kv_get(_GREETED_KEY):
+        return False
+    store.kv_set(_GREETED_KEY, {"at": clock.time()})
+    if any(e.get("type") == "message" for e in session.events):
+        return False
+    session.add_message({"role": "assistant", "content": GREETING})
+    return True

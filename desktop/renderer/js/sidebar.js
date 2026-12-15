@@ -80,7 +80,13 @@ const JOB_NAMES = { 'morning-brief': '早报', 'evening-checkin': '晚间消息'
   'vault-nightly': '知识库整理', 'metrics-weekly': '每周指标', 'venue-refresh': '论文池刷新' };
 
 on('welcome', () => { renderStatus(); loadSessions(); });
-on('reply', () => { if ((state.lastInput || '').startsWith('/new')) { state.lastInput = ''; loadSessions(); } });
+// /new 之后旧会话进了历史列表；对话区也换成新的空会话，露出空白页的引导语（D72）
+on('reply', () => {
+  if (!(state.lastInput || '').startsWith('/new')) return;
+  state.lastInput = '';
+  loadSessions();
+  loadHistory(null).catch((e) => sys(e.message, true));
+});
 on('status', renderStatus);
 on('connection', (st) => {
   $('#conn').dataset.text = st.text || '';
