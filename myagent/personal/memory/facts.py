@@ -1,0 +1,166 @@
+"""Facts 层：Mem0 的抽取 + 更新管线。
+
+mode="update"（默认，Mem0 论文 arXiv:2504.19413 的两阶段做法）：
+  1. 抽取：只读用户原话，输出候选事实和 importance。
+  2. 比对：每条候选找 top-5 相似的现存事实，合并去重后把旧 id 换成 0,1,2… 的临时编号
+     （Mem0 防止模型编造 UUID 的技巧），让模型对每条候选给出 ADD / UPDATE / DELETE / NOOP。
+  3. 执行：UPDATE 和 DELETE 都是软操作，见 store.py。
+mode="add_only"（Mem0 开源 v3 的做法）：一次调用只做 ADD，靠哈希去重，过时信息留给检索排序处理。
+两种模式共用同一套存储和检索，报告里可以直接对比，“知识更新”类题目上的差别最明显。
+"""
+import hashlib
+import logging
+
+from ...llm import parse_json
+from ..clock import fmt_time
+from .write_filter import log_blocked
+
+log = logging.getLogger("myagent.memory.facts")
+
+EXTRACT_PROMPT = """你是个人助理的记忆抽取器。今天是 {today}。
+
+<new_messages> 是用户刚说的话，只从这里抽取。<context> 是之前的几轮对话，只用来理解“那个”“它”指什么，不要从中抽取。
+<existing> 是库里已有的相关记忆，只用来避免重复。
+
+抽取关于用户本人、值得长期记住的信息：身份背景、偏好、习惯、计划、进展、决定、困难、承诺的截止时间。
+- 每条一句话，自包含，主语写“用户”。
+- 相对时间（昨天、下周三）换算成绝对日期。
+- 状态变了就写清楚变化：“用户把实验环境从 venv 换成了 conda”。
+- 不要抽取：寒暄、一次性的提问本身、助手说的话、和用户无关的知识。
+- 严禁抽取：API Key / Token / 密码 / Cookie / .env 配置值、身份证号或银行卡号、一次性终端报错堆栈或临时调试态、以及任何公司或实习相关的账号、邮箱、文档、代码仓库与内部项目信息。
+- importance 1–10：1 是琐事；10 是会长期影响之后交流的事（截止日期、身份变化、强烈偏好）。
+
+只输出 JSON：{{"facts": [{{"text": "...", "importance": 6}}]}}；没有值得记的就输出 {{"facts": []}}。"""
+
+UPDATE_PROMPT = """你在维护用户的长期记忆库。今天是 {today}。
+<existing> 是库里的相关记忆（编号: 内容），<new_facts> 是刚抽取的新事实（编号: 内容）。
+
+对每条新事实选一个操作：
+- ADD：库里没有这条信息。
+- UPDATE：它让某条已有记忆过时或需要补充。给出被替换的 target 编号，以及合并后的完整新内容 text。
+- DELETE：用户明确否定或撤销了某条已有记忆，且没有替代内容。给出 target。
+- NOOP：库里已经有等价的信息。
+target 只能用 <existing> 里出现过的编号。
+
+只输出 JSON：{{"ops": [{{"fact": 0, "op": "ADD"}}, {{"fact": 1, "op": "UPDATE", "target": 2, "text": "..."}}]}}"""
+
+
+def _numbered(items) -> str:
+    return "\n".join(f"{i}: {t}" for i, t in enumerate(items)) or "（无）"
+
+
+async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, context, source,
+                        mode="update", similar_k=5) -> dict:
+    """返回 {"ADD": n, "UPDATE": n, "DELETE": n, "NOOP": n, "BLOCKED": n, "importance": 累计重要度}。"""
+    stats = {"ADD": 0, "UPDATE": 0, "DELETE": 0, "NOOP": 0, "BLOCKED": 0, "importance": 0.0}
+    if not user_turns:
+        return stats
+    today = fmt_time(clock.now())
+    new_text = "\n".join(f"[{fmt_time(t['ts'])}] {t['text']}" for t in user_turns)
+    ctx_text = "\n".join(f"{c['role']}: {c['text'][:300]}" for c in context) or "（无）"
+    related = await retriever.search(new_text, k=10, kinds=("fact",), touch=False, log=False)
+    raw = await llm.complete([
+        {"role": "system", "content": EXTRACT_PROMPT.format(today=today)},
+        {"role": "user", "content": f"<context>\n{ctx_text}\n</context>\n\n<existing>\n"
+                                    f"{_numbered([h.text for h in related])}\n</existing>\n\n"
+                                    f"<new_messages>\n{new_text}\n</new_messages>"},
+    ], json_mode=True)
+    facts = [f for f in parse_json(raw).get("facts", []) if str(f.get("text", "")).strip()]
+    # 前置黑名单过滤：在向量化、比对和记日志前就截断敏感内容，防止明文密钥流入 embedder 或 NOOP/DELETE 日志
+    allowed_facts = []
+    for f in facts:
+        blocked = store.check_write(f["text"])
+        if blocked:
+            store.log_blocked("BLOCKED", f["text"], blocked, actor="extractor")
+            log_blocked(f["text"], reason=blocked, where="facts.extract", logger=log)
+            stats["BLOCKED"] += 1
+            continue
+        allowed_facts.append(f)
+    facts = allowed_facts
+    if not facts:
+        return stats
+    vecs = await embedder.embed([f["text"] for f in facts])
+
+    if mode == "add_only":
+        seen = {hashlib.md5(h.text.encode()).hexdigest() for h in related}
+        for f, v in zip(facts, vecs):
+            blocked = store.check_write(f["text"])
+            if blocked:
+                store.log_blocked("BLOCKED", f["text"], blocked, actor="extractor")
+                log_blocked(f["text"], reason=blocked, where="facts.add_only", logger=log)
+                stats["BLOCKED"] += 1
+                continue
+            h = hashlib.md5(f["text"].encode()).hexdigest()
+            if h in seen:
+                stats["NOOP"] += 1
+                continue
+            seen.add(h)
+            store.add("fact", f["text"], importance=f.get("importance", 5), vec=v, source=source)
+            stats["ADD"] += 1
+            stats["importance"] += float(f.get("importance", 5))
+        return stats
+
+    # 第二阶段：每条新事实找相似的旧事实，合并成一张临时编号表
+    existing, temp = [], {}
+    for f in facts:
+        for h in await retriever.search(f["text"], k=similar_k, kinds=("fact",), touch=False, log=False):
+            if h.id not in temp.values():
+                temp[len(existing)] = h.id
+                existing.append(h.text)
+    if existing:
+        raw = await llm.complete([
+            {"role": "system", "content": UPDATE_PROMPT.format(today=today)},
+            {"role": "user", "content": f"<existing>\n{_numbered(existing)}\n</existing>\n\n"
+                                        f"<new_facts>\n{_numbered([f['text'] for f in facts])}\n</new_facts>"},
+        ], json_mode=True)
+        ops = {int(o["fact"]): o for o in parse_json(raw).get("ops", []) if str(o.get("fact", "")).isdigit()}
+    else:
+        ops = {}  # 库里没有相关记忆：全部 ADD，省一次调用
+
+    touched = set()
+    for i, (f, v) in enumerate(zip(facts, vecs)):
+        op = ops.get(i, {"op": "ADD"})
+        kind = str(op.get("op", "ADD")).upper()
+        imp = float(f.get("importance", 5))
+        try:
+            target = temp.get(int(op.get("target")))
+        except (TypeError, ValueError):
+            target = None
+        if kind in ("UPDATE", "DELETE") and (target is None or target in touched):
+            kind = "ADD" if kind == "UPDATE" else "NOOP"   # 编号无效或这一批里已经改过：降级处理，不冒险
+        if kind == "UPDATE":
+            text = str(op.get("text") or f["text"])
+            blocked = store.check_write(text)
+            if blocked:
+                store.log_blocked("BLOCKED", text, blocked, actor="extractor", memory_id=target)
+                log_blocked(text, reason=blocked, where="facts.update", logger=log)
+                stats["BLOCKED"] += 1
+                continue
+            vec = v if text == f["text"] else (await embedder.embed([text]))[0]
+            old = store.get(target)
+            store.supersede(target, text, importance=max(imp, old["importance"]), vec=vec, source=source,
+                            reason=f"新事实：{f['text']}")
+            touched.add(target)
+        elif kind == "DELETE":
+            store.expire(target, reason=f"新事实：{f['text']}")
+            touched.add(target)
+        elif kind == "NOOP":
+            store.log("NOOP", None, None, f["text"], "extractor")
+        else:
+            kind = "ADD"
+            blocked = store.check_write(f["text"])
+            if blocked:
+                store.log_blocked("BLOCKED", f["text"], blocked, actor="extractor")
+                log_blocked(f["text"], reason=blocked, where="facts.add", logger=log)
+                stats["BLOCKED"] += 1
+                continue
+            store.add("fact", f["text"], importance=imp, vec=v, source=source)
+        stats[kind] += 1
+        if kind in ("ADD", "UPDATE"):
+            stats["importance"] += imp
+    return stats
+
+
+def source_of(session, start, end) -> dict:
+    """来源记到会话文件和事件区间，/inspect 能从一条事实点回原话。origin=owner：只来自主人亲口说的话。"""
+    return {"origin": "owner", "session": session.path.name, "events": [start, end]}

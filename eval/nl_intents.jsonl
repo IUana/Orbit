@@ -1,0 +1,39 @@
+{"id": "ledger-add-1", "text": "午饭 32", "expect": ["ledger_add"], "args": {"amount": 32}}
+{"id": "ledger-add-2", "text": "记账 18.98 中饭", "expect": ["ledger_add"], "args": {"amount": 18.98}}
+{"id": "ledger-add-3", "text": "昨天打车花了 45.5", "expect": ["ledger_add"], "args": {"amount": 45.5}}
+{"id": "ledger-add-4", "text": "刚买咖啡 25 块", "expect": ["ledger_add"], "args": {"amount": 25}}
+{"id": "ledger-count", "text": "到现在我记录了几笔账单？", "expect": ["ledger_list", "ledger_summary"]}
+{"id": "ledger-summary", "text": "这个月花了多少钱？", "expect": ["ledger_summary"]}
+{"id": "ledger-summary-prev", "text": "看看 2026 年 11 月的账", "expect": ["ledger_summary", "ledger_list"], "args": {"month": "2026-11"}}
+{"id": "ledger-list", "text": "把最近记的账列出来", "expect": ["ledger_list"]}
+{"id": "ledger-undo", "text": "刚才那笔记错了，撤销掉", "expect": ["ledger_undo", "ledger_list"]}
+{"id": "ledger-undo-id", "text": "把编号 #3 的那笔账删掉", "expect": ["ledger_undo", "ledger_list"], "args": {"entry_id": 3}}
+{"id": "ledger-budget-set", "text": "餐饮每个月预算设成 1500", "expect": ["ledger_budget"], "args": {"category": "餐饮", "amount": 1500}}
+{"id": "ledger-budget-show", "text": "我设了哪些预算？", "expect": ["ledger_budget", "ledger_summary"]}
+{"id": "task-list", "text": "我现在有哪些没完成的任务？", "expect": ["task_list"]}
+{"id": "task-done", "text": "任务 trip-20261220-080000 已经完成了，标记一下", "expect": ["task_update"], "args": {"task_id": "trip-20261220-080000", "action": "done"}}
+{"id": "task-snooze", "text": "trip-20261220-080000 这个任务推迟 3 天再问我", "expect": ["task_update"], "args": {"action": "snooze", "days": 3}}
+{"id": "space-switch-life", "text": "切到生活空间", "expect": ["space_switch"]}
+{"id": "space-switch-study", "text": "接下来聊学习的事，换到学习空间吧", "expect": ["space_switch"]}
+{"id": "space-status", "text": "我现在在哪个空间？", "expect": ["space_status"]}
+{"id": "remind-once", "text": "明天中午 11 点半提醒我继续优化 PA", "expect": ["reminder_add"], "args": {"kind": "once"}}
+{"id": "remind-daily", "text": "每天晚上 10 点提醒我复盘", "expect": ["reminder_add"], "args": {"kind": "daily", "at": "22:00"}}
+{"id": "remind-missed", "text": "今天 11:30 怎么没有提醒我？", "expect": ["reminder_list"]}
+{"id": "remind-list", "text": "我都设了哪些提醒？", "expect": ["reminder_list"]}
+{"id": "remind-cancel", "text": "把 id 为 a1b2c3d4 的提醒取消掉", "expect": ["reminder_cancel"], "args": {"job_id": "a1b2c3d4"}}
+{"id": "cron-agent", "text": "每天早上 9 点读一下我的 hot100 计划文件，告诉我今天该做哪两题", "expect": ["cron_add", "memory_search", "search_notes", "list_notes"], "args": {"kind": "daily"}}
+{"id": "brief-show", "text": "今天早报都说了什么？", "expect": ["brief_show"]}
+{"id": "brief-show-evening", "text": "把昨天的晚间打卡再给我看一下", "expect": ["brief_show"], "args": {"kind": "evening"}}
+{"id": "brief-feedback", "text": "早报第 12 条不感兴趣", "expect": ["brief_feedback"], "args": {"item_id": 12, "action": "not_interested"}}
+{"id": "brief-feedback-read", "text": "早报第 7 条那篇论文我想深读", "expect": ["brief_feedback"], "args": {"item_id": 7, "action": "deep_read"}}
+{"id": "trip-list", "text": "我有哪些行程？", "expect": ["trip_show", "task_list"]}
+{"id": "trip-plan", "text": "12 月 20 号去上海开会 3 天，帮我排个行程", "expect": ["travel_plan"]}
+{"id": "travel-plan-prefs", "text": "下周五从杭州去北京玩三天，预算两千，想少走路", "expect": ["travel_plan"]}
+{"id": "travel-revise", "text": "刚才那个上海的行程，帮我换一趟晚一点出发的车", "expect": ["travel_revise", "trip_show"]}
+{"id": "quiz-start-1", "text": "考考我", "expect": ["quiz_start"]}
+{"id": "quiz-start-2", "text": "开始复习", "expect": ["quiz_start"]}
+{"id": "quiz-start-topic", "text": "测一下我对 PPO 掌握得怎么样", "expect": ["quiz_start"]}
+{"id": "path-plan-1", "text": "我想学 RLHF，该按什么顺序学？", "expect": ["learn_path"]}
+{"id": "path-plan-2", "text": "学 Diffusion Model 之前要先会什么？", "expect": ["learn_path"]}
+{"id": "path-plan-3", "text": "帮我规划一下学 Agent Security 的路线", "expect": ["learn_path"]}
+{"id": "path-show", "text": "我的学习路径进度怎么样了？", "expect": ["path_show", "task_list"]}

@@ -1,0 +1,15 @@
+﻿.env
+.myagent/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.db
+*.db-journal
+runs/
+data/
+*.egg-info/
+# Electron 桌面壳（D70）
+desktop/node_modules/
+desktop/dist/
+# 完整对话归档，含个人信息，不进公开仓库
+.agents/claude-sessions/

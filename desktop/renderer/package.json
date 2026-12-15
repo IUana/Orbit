@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "让 node --test 把 renderer/js 当 ES modules 加载；Electron 页面不读这个文件"
+}

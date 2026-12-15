@@ -1,0 +1,16 @@
+# 运行依赖。第二阶段功能优先用标准库，新增第三方包要在这里登记。
+openai
+numpy
+python-dotenv
+jieba
+lark-oapi
+# Windows 没有系统 tz database，zoneinfo 需要 tzdata 才能解析 Asia/Shanghai；
+# 缺了它调度器会回退固定 UTC+8（见 myagent/personal/clock.py:sched_zone）。
+tzdata
+# pa（Personal Agent CLI，D55）：输入编辑与补全、Markdown 渲染
+prompt_toolkit
+rich
+# 差旅 agent（D58）：连 mcp-server-12306 等 MCP 服务；没装时火车一项写“未查询”，测试不需要它
+mcp
+# 测试
+pytest

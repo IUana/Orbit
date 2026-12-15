@@ -1,0 +1,137 @@
+"""工具层：每个工具 = 名字 + 描述 + JSON Schema + 执行函数。失败时抛 ToolError，由循环转成 is_error 结果。"""
+import asyncio
+import inspect
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+MAX_OUTPUT = 30_000  # 单个工具结果的字符上限
+
+
+class ToolError(Exception):
+    """工具的“正常失败”：文本会原样返回给模型，让它自己修正。"""
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict
+    run: Callable[..., object]   # 同步函数或 async 函数都可以
+    read_only: bool = False      # 权限层用：只读工具可以免审批
+    untrusted: bool = False      # 结果来自外部内容（论文摘要、代码仓库）：给本次 run 打上 tainted 标记
+    describe: Callable[[dict], str] | None = None   # 审批卡片上给人看的一句话（参数本身看不出后果时用）
+
+    def schema(self) -> dict:
+        return {"type": "function",
+                "function": {"name": self.name, "description": self.description,
+                             "parameters": self.parameters}}
+
+    async def call(self, **args) -> str:
+        result = self.run(**args)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+
+def params(required=(), **props) -> dict:
+    """简写 JSON Schema：params(["path"], path="string", limit="integer")。"""
+    return {"type": "object", "required": list(required),
+            "properties": {k: (v if isinstance(v, dict) else {"type": v}) for k, v in props.items()}}
+
+
+def truncate(text: str, limit: int = MAX_OUTPUT) -> str:
+    """保留头和尾：报错信息通常在末尾，文件开头通常是上下文。"""
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return f"{text[:half]}\n\n... [省略 {len(text) - limit} 个字符] ...\n\n{text[-half:]}"
+
+
+def resolve_within(root: Path, path: str) -> Path:
+    """最小的路径护栏：不许跳出 root。coding 工具和笔记工具共用。"""
+    p = (root / path).resolve()
+    if not p.is_relative_to(root.resolve()):
+        raise ToolError(f"路径 {path} 在工作区之外，拒绝访问")
+    return p
+
+
+def decode(raw: bytes) -> str:
+    # 子进程输出的编码不由我们决定：Python/git 多为 UTF-8，
+    # 而中文 Windows 上 PowerShell 和原生命令写进管道的是 OEM 代码页（GBK）
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("oem" if os.name == "nt" else "latin-1", errors="replace")
+    return text.replace("\r\n", "\n")
+
+
+def make_tools(cwd: Path) -> dict[str, Tool]:
+    """coding agent 的四个工具。Personal Agent 的 coding sub-agent 原样复用它们。"""
+
+    def read_file(path: str, offset: int = 1, limit: int = 2000) -> str:
+        p = resolve_within(cwd, path)
+        if not p.is_file():
+            raise ToolError(f"文件不存在: {path}")
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        chunk = lines[offset - 1: offset - 1 + limit]
+        body = "\n".join(f"{i:>6}\t{line}" for i, line in enumerate(chunk, start=offset))
+        rest = len(lines) - (offset - 1 + len(chunk))
+        if rest > 0:
+            body += f"\n... 还有 {rest} 行，用 offset={offset + len(chunk)} 继续读"
+        return truncate(body)
+
+    def write_file(path: str, content: str) -> str:
+        p = resolve_within(cwd, path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return f"已写入 {path}（{len(content.splitlines())} 行）"
+
+    def edit_file(path: str, old_text: str, new_text: str) -> str:
+        p = resolve_within(cwd, path)
+        if not p.is_file():
+            raise ToolError(f"文件不存在: {path}。新建文件请用 write_file")
+        text = p.read_text(encoding="utf-8")
+        count = text.count(old_text)
+        if count == 0:
+            raise ToolError("old_text 在文件中找不到。先用 read_file 看当前内容，"
+                            "注意空格、缩进和换行必须完全一致（不要带行号前缀）")
+        if count > 1:
+            raise ToolError(f"old_text 出现了 {count} 次，不唯一。请多带几行上下文让它唯一")
+        p.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
+        return f"已编辑 {path}"
+
+    async def shell(command: str, timeout: int = 120) -> str:
+        if os.name == "nt":
+            argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+        else:
+            argv = ["bash", "-lc", command]
+        env = {**os.environ, "PYTHONUTF8": "1"}  # 让 Python 子进程输出 UTF-8
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise ToolError(f"命令超时（{timeout}s）。长任务请加大 timeout 或放到后台")
+        except asyncio.CancelledError:  # 用户 /stop：先杀子进程，别留孤儿进程
+            proc.kill()
+            await proc.wait()
+            raise
+        out, err = decode(out), decode(err)
+        return truncate(out + (f"\n[stderr]\n{err}" if err else "") + f"\n[exit code {proc.returncode}]")
+
+    tools = [
+        Tool("read_file", "读取文本文件，输出带行号。大文件用 offset/limit 分段读。",
+             params(["path"], path="string", offset="integer", limit="integer"), read_file, read_only=True),
+        Tool("write_file", "创建新文件或整体覆盖文件。修改已有文件优先用 edit_file。",
+             params(["path", "content"], path="string", content="string"), write_file),
+        Tool("edit_file", "精确替换：old_text 必须与文件内容逐字一致且只出现一次。",
+             params(["path", "old_text", "new_text"], path="string", old_text="string", new_text="string"),
+             edit_file),
+        Tool("shell", "在工作区执行 shell 命令（Windows 上是 PowerShell）。用于搜索、运行测试、git 等。",
+             params(["command"], command="string", timeout="integer"), shell),
+    ]
+    return {t.name: t for t in tools}

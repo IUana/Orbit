@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>MyAgent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="side">
+    <div class="side-top drag">
+      <img src="assets/logo.svg" alt="" class="brand-logo">
+      <span class="brand">MyAgent</span>
+    </div>
+    <nav id="nav-pages" class="side-section"></nav>
+
+    <div class="side-head"><span>空间</span></div>
+    <nav id="spaces" class="side-section"></nav>
+
+    <div class="side-head"><span>历史会话</span><button id="sessions-refresh" class="icon-btn small" title="刷新"></button></div>
+    <div id="sessions" class="side-section scroll"></div>
+
+    <div class="side-bottom">
+      <div class="who">
+        <span id="conn" class="conn off"></span>
+        <div class="who-text">
+          <div id="conn-text">未连接</div>
+          <div id="next-job" class="muted small"></div>
+        </div>
+      </div>
+      <button id="settings-btn" class="icon-btn" title="设置"></button>
+    </div>
+  </aside>
+
+  <main>
+    <header class="top drag">
+      <img src="assets/logo.svg" alt="" class="top-logo">
+    </header>
+
+    <!-- 对话 -->
+    <section id="page-chat" class="page active">
+      <div id="archive-bar" class="archive-bar" hidden>
+        <span>正在看旧会话（<span class="when"></span>），只读</span>
+        <button class="btn small">回到当前对话</button>
+      </div>
+      <div id="scroller">
+        <div id="messages"></div>
+      </div>
+      <button id="to-bottom" class="to-bottom" hidden title="回到底部"></button>
+      <div class="composer-wrap">
+        <div id="pending" class="pending" hidden><span class="n"></span><span class="go">查看 ↑</span></div>
+        <div id="slash-pop" class="pop" hidden></div>
+        <div id="plus-menu" class="pop menu" hidden></div>
+        <form id="composer">
+          <button type="button" id="plus" class="icon-btn round" title="更多"></button>
+          <textarea id="input" rows="1" placeholder="给 MyAgent 发消息（Enter 发送，Shift+Enter 换行，/ 看命令）"></textarea>
+          <button type="submit" id="send" class="send" title="发送"></button>
+        </form>
+        <div class="composer-foot">
+          <button id="perm-chip" class="perm-chip" type="button" title="权限模式"></button>
+          <span class="muted small">MyAgent 是 AI，可能会出错；记忆只存在这台电脑上。</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 任务 -->
+    <section id="page-tasks" class="page">
+      <div class="page-inner">
+        <header class="page-head"><h1 class="serif">任务</h1><span id="tasks-msg" class="flash"></span><button id="tasks-refresh" class="btn ghost small"></button></header>
+        <div id="tasks-body" class="cols"></div>
+      </div>
+    </section>
+
+    <!-- 知识库 -->
+    <section id="page-kb" class="page">
+      <div class="page-inner wide">
+        <header class="page-head"><h1 class="serif">知识库</h1><span id="kb-root" class="muted small ellipsis"></span><button id="kb-refresh" class="btn ghost small"></button></header>
+        <div id="kb-counts" class="pills"></div>
+        <div class="split">
+          <div id="kb-list"></div>
+          <article id="kb-detail"><p class="empty">点左边的知识点，查看内容和掌握度。</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="page-settings" class="page">
+      <div class="page-inner">
+        <header class="page-head"><h1 class="serif">设置</h1><span id="settings-file" class="muted small ellipsis"></span>
+          <button id="settings-restart" class="btn ghost small">重启网关</button><button id="settings-save" class="btn primary small">保存</button></header>
+        <div id="settings-msg" class="flash-line"></div>
+        <div id="settings-form"></div>
+        <h3 class="section-title">配置文件</h3>
+        <div id="files" class="group"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal" class="overlay" hidden><div class="dialog" id="modal-body"></div></div>
+  <div id="wizard" class="overlay" hidden><div class="dialog wide" id="wizard-body"></div></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

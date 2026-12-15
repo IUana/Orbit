@@ -1,0 +1,109 @@
+"""agent 对自己构造的认识（12-13 issue）。
+
+用户拿自己画的 Tool Use 流程图来问，agent 反过来问用户“终端那条线是真的吗”“MyAgent 有没有审批弹窗”——
+它对自己的渠道、审批、记忆一无所知，只能猜或者派 delegate_coding 去翻代码（又慢又贵，那次被用户中断了）。
+所以分两层（和 skill 一样渐进式披露）：
+- OVERVIEW：几行固定的自我说明放进 system prompt（不随轮次变化，不破坏前缀缓存，不变量 2）；
+- self_docs：只读工具，按关键词查仓库里的 DESIGN.md / AGENTS.md，细节以设计文档为准。
+设计文档是我们自己写的，不是外部内容，所以不标 untrusted；它不含密钥（密钥只在 .env，这里不读）。
+"""
+import math
+import re
+from pathlib import Path
+
+from ..tools import Tool, ToolError, params, truncate
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DOCS = ("DESIGN.md", "AGENTS.md")
+
+# 只写稳定的事实；改了架构要同步改这里（tests/test_selfdoc.py 会核对几处关键事实还在设计文档里）
+OVERVIEW = """<about_myself>
+你是 MyAgent 的 Personal Agent。下面是你自己的构造；细节用 self_docs 查设计文档，不要反过来问用户你自己是怎么实现的；回答时直接说结论，不用提这段说明或标签本身。
+- 进程：常驻的网关（gateway）是唯一负责调度、跑 agent、写库的进程；桌面应用（Electron 壳）和 `pa` 命令行 / TUI 都只是客户端。
+- 入口进的是同一个主会话：飞书走 WebSocket 长连接（不需要公网 IP）；桌面应用和本机终端 `pa` 连网关在 127.0.0.1 上开的 TCP 端口（本机渠道），不经过飞书，也不经过 WebSocket。
+- 工具调用：模型给出 tool_call → 内核按名字找工具、校验参数 → before_tool 钩子按自主权档位放行、发审批或拒绝 → 执行 → 结果作为 tool 消息回灌，再请求一次模型。
+- 审批：有。只读工具和可撤销的写操作（记账、设提醒、行程预览等）自动执行；其他写操作（写笔记、撤销记账、取消提醒、delegate_coding、跨空间查记忆等）执行前发审批：飞书里是带按钮的卡片，桌面应用里是对话内的卡片，pa TUI 里是弹窗；拒绝或超时没人点（默认 5 分钟）就不执行，拒绝结果照样回给模型。定时任务只能用只读工具。用户可以用 /autonomy 看每个工具的档位；还能切全局权限模式（标准 / 每步都问 / 只读，桌面应用输入框的“+”菜单或 /autonomy mode），只能比默认更严，你没有切换它的工具。
+- 记忆：SQLite（PA_HOME/memory.db），core memory 块 + 事实 / 事件 / 归纳，按空间（学习 / 生活 / 差旅）隔离，只从用户原话里抽取。账目、提醒、任务也存在这个库里。
+- 文件：学习目录只读；笔记只能写进写入目录，写入目录外的文件改的是副本（复制回去要审批）；Obsidian Vault 只写 Spots / Papers / Playbooks / MOC。
+- 配置：用户可以在桌面应用的设置页改，也可以直接跟你说（早报和晚间消息的开关与时间、顺带建议开关、常住城市、功能模块、配色），你用 config_set 改：不用重启的直接生效，回复后用户可以一键撤销；改功能模块要用户审批。模型 Key 这类密钥不能在对话里改，让用户去设置页。
+- 没有下单、支付、对外发消息的能力；差旅只做规划，记账只做手动记录。
+</about_myself>"""
+
+_HEADING = re.compile(r"^(#{1,4})\s+(.*)")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*|\d+")
+
+
+def _blocks(name: str, text: str) -> list[tuple[str, str]]:
+    """切成可检索的块：DESIGN 的决策表每行一块（标签是 D 编号），其余按标题下的段落切。"""
+    out, heading, para = [], name, []
+
+    def flush():
+        if para:
+            out.append((heading, "\n".join(para).strip()))
+            para.clear()
+    for line in text.splitlines():
+        h = _HEADING.match(line)
+        if h:
+            flush()
+            heading = f"{name} · {h.group(2).strip()}"
+            continue
+        row = re.match(r"^\|\s*(D\d+|R\d+|C\d+)\s*\|", line)
+        if row:
+            flush()
+            out.append((f"{name} · {row.group(1)}", line.strip()))
+            continue
+        if not line.strip():
+            flush()
+        else:
+            para.append(line)
+    flush()
+    return [(h, b) for h, b in out if len(b) > 20]
+
+
+def _terms(query: str) -> list[str]:
+    """英文按词、中文用 jieba 切；单个汉字太泛，不要。"""
+    terms = [w.lower() for w in _WORD.findall(query)]
+    try:
+        import jieba
+        terms += [w for w in jieba.cut_for_search(query) if len(w) >= 2 and not _WORD.fullmatch(w)]
+    except ImportError:          # 没装 jieba 就按两字滑窗兜底
+        han = re.sub(r"[^一-鿿]", "", query)
+        terms += [han[i:i + 2] for i in range(len(han) - 1)]
+    return list(dict.fromkeys(t for t in terms if t.strip()))
+
+
+def search(query: str, root: Path = REPO_ROOT, limit: int = 4) -> list[tuple[str, str]]:
+    blocks = []
+    for name in DOCS:
+        path = root / name
+        if path.is_file():
+            blocks += _blocks(name, path.read_text(encoding="utf-8"))
+    if not blocks:
+        raise ToolError("找不到设计文档（DESIGN.md / AGENTS.md），没法查。如实告诉用户不确定。")
+    lows = [(h + "\n" + b).lower() for h, b in blocks]
+    # 按 IDF 加权：“MyAgent”“用户”几乎每块都有，“审批”“本机渠道”才是区分度高的词；长块再稍微降权，免得目录式的大段总排第一
+    weights = {}
+    for t in _terms(query):
+        df = sum(1 for low in lows if t in low)
+        if df:
+            weights[t] = math.log(1 + len(lows) / df)
+    scored = []
+    for (heading, body), low in zip(blocks, lows):
+        score = sum(w for t, w in weights.items() if t in low) / (1 + len(body) / 4000)
+        if score > 0:
+            scored.append((score, heading, body))
+    scored.sort(key=lambda x: -x[0])
+    return [(h, b) for _, h, b in scored[:limit]]
+
+
+def make_self_docs_tool(root: Path = REPO_ROOT) -> Tool:
+    def self_docs(query: str) -> str:
+        hits = search(query, root)
+        if not hits:
+            return "设计文档里没有找到相关内容。按 <about_myself> 回答；那里也没有就如实说不确定，不要编。"
+        parts = [f"## {h}\n{b[:900]}{'…' if len(b) > 900 else ''}" for h, b in hits]
+        return truncate("\n\n".join(parts))
+    return Tool("self_docs", "查你自己（MyAgent）的设计文档：渠道、审批、记忆、空间、各功能怎么实现、有没有某个能力。"
+                "用户问到你自己的构造或某个功能时先查这里，不要反问用户、不要猜，也不要为此派 delegate_coding 去读代码。"
+                "query 用关键词，比如“审批 卡片”“本机渠道 pa”“记账 撤销”。",
+                params(["query"], query="string"), self_docs, read_only=True)

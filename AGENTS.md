@@ -1,0 +1,73 @@
+# AGENTS.md
+
+给在这个仓库里工作的 coding agent（包括 MyAgent 自己和 Claude Code）的说明。
+
+## 环境
+
+- Windows 10，shell 是 PowerShell；Python 3.11+（conda）。命令用 PowerShell 语法，路径注意反斜杠和中文。
+- 核心依赖：`openai numpy python-dotenv jieba lark-oapi tzdata mcp pytest`（清单见 `requirements.txt`；`mcp` 只在差旅 agent 连 12306 时用，测试不需要）。第二阶段优先使用标准库（`imaplib`、`email`、`tomllib`、`xml.etree.ElementTree`、`urllib`），按需引入 `feedparser` / `icalendar` / `inspect-ai`。`tzdata` 是 Windows 上 `zoneinfo` 解析 `Asia/Shanghai` 的前提。
+- 密钥与本地敏感配置只放在 `.env`（`LLM_* / BG_LLM_* / QUARANTINE_LLM_* / EMB_* / FEISHU_* / PA_* / PA_BLOCKED_KEYWORDS / MAIL_* / CAL_*`），不要读取、打印或提交 `.env`。**绝不接入实习公司的任何账号、邮箱、日历、文档或代码数据。**
+
+## 结构
+
+- 内核（已就位）：`myagent/`（`__main__.py cli.py agent.py llm.py tools.py prompt.py session.py compaction.py`）。
+- Personal 第一阶段（已就位）：`myagent/personal/`（`gateway.py config.py clock.py prompts.py approval.py scheduler.py subagent.py ptools.py inspector.py profile.py review_filter.py telemetry.py`、`channels/`（`feishu.py`、`local.py` 本机渠道，D55）、`memory/` 含 `write_filter.py` 与 `dream.py`）。
+- Personal 第二阶段（W2–W6 新增）：
+  - `myagent/personal/daily/`（`sources/` · `quarantine.py` · `rank.py` · `planner.py` · `brief.py` · `checkin.py`；D63 起论文来自顶会论文池 `venue_pool.py` + `sources/venues.py`（各会议官网解析器，HTML 页校验年份；只读访问、每周刷新一次），arXiv 每日抓取默认关闭、只用来按标题补摘要。官网改版时修对应解析器并更新 `tests/test_venues.py` 的页面片段；不要为了拿数据去绕反爬验证）
+  - `myagent/personal/vault/`（`index.py` · `spots.py` · `mastery.py` · `questions.py` · `playbooks.py` · `moc.py` · `graphcolor.py`；W4 起由 `vault/spots` 替换 `memory/graph.py`）
+  - `myagent/personal/skills.py`（`SKILL.md` 加载、`skill_load` 工具、执行期工具白名单）
+- Personal 第三阶段（2026-12-07 目标对齐，D37–D52，按剩余排期 R1–R4 新增；R1–R4 已完成）：
+  - ✅ `myagent/personal/space.py` + `memory/scope.py`：当前空间（`space ∈ {study, life, travel}`，记忆还可以是 `global`）从主会话日志最后一条 `space_switch` 推导、`/space` 命令、召回过滤。后台任务写记忆要包在 `space_scope(space)` 里；新的检索调用要么显式传 `spaces=`，要么依赖 `READ_SPACES`，不要绕过过滤直接查 `memories`。代码里统一叫 `space`，不要叫 workspace，以免和 `PA_WORKSPACES`（coding sub-agent 的工作区白名单）混淆。
+  - ✅ `myagent/personal/reminders.py`（D56）：`ReminderBook` 把调度器和 `reminder_log` 绑在一起，用户任务的增删都走它；`reminder_add`（原样发送，不调模型）与 `cron_add`（agent 跑 prompt）是两类；`/remind`。
+  - ✅ `myagent/personal/actions.py`（D57 命令即工具）：可由自然语言触发的操作写成 `Action`（工具名、描述、参数、run、所属斜杠命令和 parse），斜杠命令和模型工具都从它生成。**新增这类操作时写 Action，不要再单独写命令分支或工具**；可撤销的写操作标 `auto=True` 并加进 `autonomy.AUTO_WRITES`（`tests/test_actions.py` 会核对）。自然语言命中率用 `python -m eval.nl_intents`（真实模型，约 30 次调用）。
+  - ✅ `myagent/personal/tasks.py`：轻量任务账本（`tasks` 表 + `task_view` 视图），TTL 到期在晚间询问，不自动删除；`/task`。
+  - `myagent/personal/life/`：✅ `ledger.py`（手动记账、`ledger_rules.toml` 规则分类（中文键要加引号）、月度汇总、预算；`ledger_add` 那一轮不做 facts 抽取）、✅ `trips.py`（D38 / D54：只做行程规划；日历标题不进模型 prompt；解析日期 / 地点 / 出发地 / 预算、ICS 冲突检查、预览与确认、出发提醒；草稿存 `PA_HOME/trips/`，不写 Vault）、✅ `travel.py` + `travel_sources.py`（D58 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON 行程，代码校验后渲染；主 agent 只有 `travel_plan / travel_revise`，只出预览，确认由用户做；差旅会话每个行程一份 `PA_HOME/trips/<plan_id>.jsonl`；酒店没有实时房价源，房价由代码按档次给参考区间（`PA_HOME/travel.toml`），实时房价走预留的 `HotelPrices` 适配器，不接 Bright Data 这类绕反爬的抓取）。
+  - ✅ `myagent/personal/mcp_client.py`（D58）：通用 MCP 客户端，只做只读查询。服务配置在 `PA_HOME/mcp.toml`（默认只有 12306 的查询类工具）；子进程在空目录 `PA_HOME/mcp_cwd/` 里启动、只继承最小环境变量（mcp-server-12306 会读 cwd 下的 `.env`）。新增数据源时：结果在适配器里裁成固定字段并限长、拿不到抛 `SourceError` 写成“未查询”，不要让模型编；测试注入假的 opener / fetch，不联网。
+  - ✅ `myagent/personal/autonomy.py`：三档自主权（自动 / 确认 / 只读建议）与 `/autonomy`；`PA_HOME/autonomy.toml` 只能把单个工具调严。审批策略一律经 `gateway._policy(mode)` 取，不要再直接用 `approval.main_policy` 之类的内置策略。
+  - 🚧 `myagent/personal/settings.py`（D70 大众化一期 P1a）：所有用户可调配置的字段表（`FIELDS`，默认值的唯一来源，`Config.from_env` 也从这里取）、`load_env`（进程环境 > 仓库 `.env` > `PA_HOME/.env`）、`Settings` 读写 `PA_HOME/.env`（整体校验、原地改、密钥只露末四位）和五个 TOML（白名单文件名、写前 tomllib 校验、留 `.bak`）；本机渠道 `settings_*` / `config_file_*` 消息。缺模型配置时网关以设置模式启动（`Unconfigured` 占位模型，对话回“先完成向导”，不跑定时任务）。新增用户可调的环境变量时先加进 `FIELDS`。
+  - 🚧 `myagent/personal/modules.py` + `onboarding.py`（D70 P1a）：功能模块开关 `PA_MODULES`（学习 / 论文 / 记账 / 差旅 / 邮件 / 日历，默认全开；没开的模块工具不注册、命令回提示、早报不取，邮件和日历在 `Config.from_env` 一处关掉）。新增属于某个模块的工具或命令时，记得加进 `MODULE_TOOLS` / `MODULE_COMMANDS`（`tests/test_onboarding.py` 核对名字真实存在）。首启向导后端走本机渠道 `wizard_*` 消息：厂商预设（只写接口地址和向量模型名，对话模型从 /models 选）、测通（只在用户点测试时请求）、保存模型配置（没有向量模型的厂商要另配一家）、模块、画像（复用 `profile.draft_from_answers`，只拼原话）、论文关键词（只在 sources.toml 不存在时写）、完成标记。
+  - 🚧 `vault/kb.py` + `pairing.py`（D70 P1b）：`PA_VAULT` 默认是“文档/MyAgent 知识库”，学习目录没设置时只读知识库；网关启动时 `ensure_knowledge_base` 只建 Spots / Papers / Playbooks / MOC（已有 Vault 不碰原内容）；`kb_overview / kb_spot / kb_graph` 只读。飞书配对码：桌面端 `wizard_feishu_pair` 拿码，飞书单聊发给机器人后由网关核对并写 `FEISHU_OWNER_OPEN_ID`；配对窗口外的 6 位数字照常处理。`delegate_coding` 是开发者选项：`PA_WORKSPACES` 为空就不注册；需要它的评测（R5 注入、自然语言命中率）在临时网关里显式配工作区。
+  - ✅ `myagent/personal/config_actions.py` + `suggest.py`（D70 P1c / D71 ⑨）：自然语言改配置只走 `config_set`（白名单 `settings.CHAT_SETTABLE`；不用重启的键直接执行、回复后发 `config_undo` 撤销卡片，要重启的键审批，档位在 `autonomy.builtin_level` 按 `is_auto_key` 判定；`settings.LIVE` 里的字段由 `gateway.apply_settings` 立即生效）；全局权限模式（标准 / 每步都问 / 只读，kv `permission_mode`）只能由用户经 `/autonomy mode` 或桌面端切换，不要给模型加切换它的工具；新增可在对话里改的配置时同时加进白名单和 `ALIASES`。顺带建议的时机、配额、冷却都由代码定（`suggest.pick`），接受按钮只能跑 `ALLOWED_PREFIXES` 里的命令，不要让模型决定发不发建议。
+  - ✅ `desktop/`（D70 P1c 壳，D71 界面改版）：`main.js` 主进程连本机渠道（hello `client: desktop`，和 TUI 一样收主动消息）、必要时 `python -m myagent.pa start/stop`，页面经 `app://local/` 自定义协议加载（只映射 `renderer/`）；`preload.js` 只暴露 `gw.send / connect / restart / setTheme / onMessage / onStatus`；`renderer/js/` 是无构建的 ES modules（`chat / sidebar / tasks / kb / settings / wizard / markdown / dom / gw / modal`），CSP 只允许本地脚本和样式，网关文本一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API 建节点，链接不可点）；`npm test`（在 `desktop/`）跑 `markdown.js` 的离线测试。新的协议消息：`history / history_sessions`（`personal/history.py`，只读会话日志）、`tasks_overview / tasks_update / tasks_cancel_reminder / space_set / permission_set`、广播 `relay`（飞书对话转给桌面端）。开发时 `set MYAGENT_PYTHON=<General 的 python.exe>`、`cd desktop && npm install && npm start`。冒烟测试用临时 `PA_HOME` / `PA_VAULT` 加 `PA_DEV_ENV=0`（跳过仓库 `.env`，不让真实密钥和飞书凭证混进临时网关，否则会和真网关抢飞书长连接）。
+  - ✅ `myagent/personal/selfdoc.py`（D69）：system prompt 里固定的 `<about_myself>` 自我说明 + 只读工具 `self_docs`（检索 DESIGN.md / AGENTS.md）。改了渠道、审批、记忆、文件边界这类架构，要同步改 `OVERVIEW`（`tests/test_selfdoc.py` 会核对）。
+  - ✅ `myagent/personal/metrics.py`：指标计算（只接 sqlite 连接、只做 SELECT），`/inspect` 指标页，每周快照写到 `PA_HOME/metrics/`；`eval/metrics.py` 是只读命令行入口。
+  - ✅ `myagent/personal/memory/export.py`（`/memory export`）；`telemetry.attach_usage_recorder`（内核 `llm.on_usage` 回调 → `llm_usage` 表）与 `/trace replay`。
+- 学习助理（2026-12-12，D66–D68，借鉴 Inno Agent learner-state-v2 RFC）：
+  - ✅ `vault/prereqs.py`（D66 先修边）：确认过的先修只写在 spot frontmatter `requires: ["[[X]]"]`，`scan_vault` 全量重建 `prereqs` 表（curated）；模型推断的边只以 `model_inferred / proposed` 存库，用户确认路径后才写进 agent 拥有的 spot。wikilink 仍只表示“相关”，不要拿它当先修。
+  - ✅ `vault/paths.py`（D66 学习路径）：`/路径` 与 `learn_path`（只出预览）；确认后存 `tasks(kind='path')`，进度读取时现算（达标 = level ≥ 2、R > 0.7、没有 active / repairing 误解），不要把进度写回库。
+  - ✅ `vault/quiz.py`（D67 `/测验`，仿 D64 由 agent 主导）：题型由代码定并锁在 kv `active_quiz`，提示次数由 `quiz_hint` 计，`quiz_grade` 的 quote 只在本题出题之后的用户原话里核对；结果 × 提示 × 题型 → grade / level 用 `mastery.grade_answer`。level 只有测验答错会降（`drop_to`），对话证据不降。
+  - ✅ `vault/misconceptions.py`（D68 误解）：和 `questions` 分开；suspected（对话）/ active（测验）→ repairing → 隔天无提示答对迁移题才 resolved，状态只由代码推进。
+- Personal Agent CLI（D55）：`myagent/pa/`（`client.py` 连接与协议、`daemon.py` 单实例锁 / start / stop / status / autostart、`tui.py`（D60：全屏、输入框固定在底部，对话区自己滚动；`View` 是纯渲染状态，`ChatControl` 管对话区，测试直接驱动它们）、`theme.py` 配色与消息块（D59，`PA_THEME=dark|light`，颜色只写 `#RRGGBB`）、`clipboard.py`（D64，Shift+拖选和 `/copy` 写系统剪贴板）、`__init__.py` 子命令与别名），`pyproject.toml` 注册 `pa`。网关是唯一负责调度和写库的进程；`pa` 只是客户端，所有操作经本机渠道交给网关。新增斜杠命令时同步改 `gateway.COMMANDS`（/help 和 pa 的补全都来自它）。
+- 评测：`eval/`（保留 LongMemEval 与 `zh_cases.jsonl`，`run.py` 每题跑完立即追加写入 `--out`，中途停掉可续跑；✅ R5 注入评测 `injection.py` + `injection_cases.jsonl`（dev / heldout 两个 split，heldout 只用来验证、不拿来调 prompt；打分确定性，`--rescore` 可不调模型重算），结果与局限写在 `R5_injection_report.md`；✅ R6：`run.py` + `systems.py` + `judge.py`（LongMemEval，数据放 gitignore 的 `data/`，结果在 `runs/lme/`，同一个 `--out` 可断点续跑）、`recommend.py`（论文推荐离线回放，只读 `memory.db`、按时间防泄漏）、`space_probe.py`（泄漏率表 + 阴性对照）、`calibrate.py`（judge 盲标校准）、`robust.py`（评测专用：限流退避，被记忆管线吞掉的失败按题记账、记 error 不进分母——接真实 API 的新评测都要包它），结果与局限写在 `R6_report.md`）；✅ D65 防呆测试 `foolproof.py` + `foolproof_cases.jsonl`（真实模型，key 只从环境变量 `FOOLPROOF_API_KEY` 读、不读 `.env`；每条用例一个临时网关，确定性检查，结果在 `runs/foolproof/`）；✅ D67 判分校准 `quiz_grading.py` + `quiz_grading_cases.jsonl`（32 条人工标注，测主 agent 调 `quiz_grade` 的一致率、放宽率、原话核对、误解查准查全，包 `robust.py`，`--rescore` 不调模型重算）；测试：`tests/`。
+- 单向依赖铁律：内核不能 import personal 层；personal 层（含 `daily/`、`vault/`、`life/`、`skills.py`）只通过钩子（`event / before_run / before_tool / after_tool / run_end`）和工具挂上去。
+
+## 跑测试
+
+- `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-14 D71（桌面界面改版、历史 / 任务页接口、全局权限模式、对话改配置可撤销）之后的基线：324 个测试（另有 `desktop/` 下 `npm test` 8 个前端解析测试），conda 环境 `General`（依赖齐全）全部通过。
+- 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。
+- 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
+
+## 必须保持的不变量
+
+1. 每个 `tool_call` 都要有 tool 结果：中断、取消、审批拒绝、steering 跳过、skill 白名单拦截时都要补写。
+2. 模型可见的内容都要落进会话日志（system prompt 变化、召回块、skill 列表变化）。不要把每轮变化的内容放进 system prompt。
+3. 记忆抽取、掌握度证据与 `/dream` 画像归并只读用户原话（会话事件的 `raw` 字段 / `origin="owner"`）、复习作答和用户在 Vault 里的手写笔记，不读召回块、助手回复、工具输出或外部内容；`/dream` 只产出待确认提案，绝不静默覆写核心块。
+4. 记忆的改和删是软操作（`valid_to` / `superseded_by`）；只有 `forget` 物理删除。
+5. 主动消息的发不发、发几条由代码决定：系统发起的固定两条（早报 + 晚间），第 3 条配额只留给 24 小时内的截止日或出发时间；用户要求的提醒（`reminder_add` / `cron_add`）走 `deliver_user`，不占配额、不受安静时段限制，投递结果记进 `reminder_log`（D56）。
+6. 回复路径上不加记忆相关的模型调用（当前空间也由代码判定，不调模型）；后台记忆任务失败不能影响对话；定时任务的 run 只能用只读工具。
+7. 外部原文只进隔离分读器（`quarantine.py`，无工具 LLM）：有工具的 agent 只看到固定 schema、字段限长的 `untrusted` JSON；邮件截止日只进 `reminders` 候选池，不写 `facts`，推销 / 续费类不进；只有邮件里明确写了、能解析、还没过的截止日才进，早报只提过去 24 小时收到的邮件且每封只提一次（D61）。分读器输出的摘要里，链接、域名和 snake_case 标识符由代码隐去，钓鱼类的截止日由代码清空（D62）。例外是差旅 agent（D58）：只有只读查询工具，读的是代码裁过字段、限过长的查询结果，产出经代码校验后才给主 agent。
+8. agent 只写 `PA_VAULT` 下 `Spots/`、`Papers/`、`Playbooks/`、`MOC/` 四个目录；用户手写笔记只读；agent 写过的文件若被用户改过（文件 hash 与 `agent_hash` 不一致），`owner` 变为 `human`，此后 agent 只能提议修改。能读不能写的文件（D69）：`write_note` 只改写入目录 `_forks/` 下的副本，`note_copy_back` 每次经用户审批才在原文件旁存成 `*_fork` 新文件，绝不覆盖原文件。
+9. skill 采用渐进式披露（system prompt 只列名字和一句话描述）；执行期间 `before_tool` 只放行白名单工具；skill 的启用与升级必须经过用户审批。
+10. 不接入任何实习公司的账号、邮箱、日历、文档或代码仓库；所有记忆与核心块写入均经 `memory/write_filter.py`（含 `PA_BLOCKED_KEYWORDS`）硬拦截密钥、高敏证件与公司边界词，审计日志必须脱敏。
+11. 空间隔离：facts、episodes、reflections、任务、账目、召回日志都带 `space`；召回和 `memory_search` 默认只查当前空间加 `global`，跨空间必须显式指定 `space=` 并经过审批；空间切换写进会话日志。账目（`ledger`）不是记忆，不进 facts 抽取。
+12. 系统没有下单、支付、对外发消息的能力：出行类数据源（12306、天气、地图 POI）只接只读查询，不登录账户、不下单、不做价格监控、不定时轮询余票；不接打车、记账类平台。新增工具前先对照这一条；差旅只做行程规划，记账只做手动记录。
+
+## 风格
+
+- 注释和 docstring 用中文，解释“为什么”，技术名词保留英文。
+- 新工具：失败抛 `ToolError`（文本会原样给模型看），只读工具标 `read_only=True`，结果来自外部的标 `untrusted=True`。要审批、但光看参数看不出后果的工具，给 `describe`（审批卡片第一行）；只该在模型调用时做的核对（比如对照用户原话）写成 `Action.tool_guard`，不要塞进斜杠命令也会走的 `run`。
+- 确定性逻辑用代码算：早报版面/条目数/排序、兴趣画像打分、掌握度数值（`level` 和半衰期 `R`）、学习计划筛选、当前空间判定、记账分类与汇总、行程日期解析、自主权档位、指标都由代码计算，LLM 只做受控抽取、摘要和润色（比如写行程草稿的文字）。
+- 时间一律用用户时区（`clock.sched_zone()` / `Clock.now()`），不要写 `datetime.now()`、`.astimezone()` 或不带 tz 的 `datetime.fromtimestamp()`：本机是 UTC-8，用户按 UTC+8 生活（D50）。
+- 每次模型调用都要记 token 用量（`llm_usage`，带调用方）；trace 只存指向会话日志的引用和短预览，不重复存全文。
+- 不要往真实的 `PA_HOME` 或 `PA_VAULT` 里写测试数据；测试用临时目录。

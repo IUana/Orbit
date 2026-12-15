@@ -1,0 +1,162 @@
+"""测试夹具：假时钟、假模型路由、一键搭好的 Gateway。全部不联网。"""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+from myagent.llm import FakeLLM
+from myagent.personal.channels import FakeChannel
+from myagent.personal.clock import FakeClock
+from myagent.personal.config import Config
+from myagent.personal.gateway import Gateway
+from myagent.personal.memory.embed import HashEmbedder
+from myagent.personal.memory.manager import MemoryManager
+from myagent.personal.memory.store import MemoryStore
+
+# 每类后台调用的 prompt 里都有一句独特的话，路由靠它分辨
+MARKERS = {
+    "extract": "记忆抽取器",
+    "update": "维护用户的长期记忆库",
+    "episode": "事件记忆",
+    "concept": "学习对话里抽取",
+    "questions": "高层问题",
+    "insights": "高层洞察",
+    "summary": "工作交接单",
+    "dream": "画像归并整理器",
+    "skill_draft": "Skill 起草器",
+    "trip_params": "差旅参数补全器",
+    "spot_evidence": "掌握度证据分类器",
+    "path": "学习路径规划助手",
+}
+DEFAULTS = {"extract": {"facts": []}, "update": {"ops": []}, "episode": {"episodes": []},
+            "concept": {"concepts": [], "relations": []}, "questions": {"questions": []},
+            "insights": {"insights": []}, "summary": "## Goal\n(fake summary)", "dream": {"ops": []},
+            "skill_draft": {"name": "", "description": "", "steps": [], "tools": [], "stop": ""},
+            "trip_params": {"start": None, "days": None, "place": None, "purpose": None},
+            "spot_evidence": {"evidences": []}, "path": {"prerequisites": []}}
+
+
+class Router:
+    """给后台模型用的假 complete()：按 prompt 类型取剧本，没有剧本就回默认值。记下每次收到的请求。"""
+
+    def __init__(self, **scripts):
+        self.scripts = {k: list(v) for k, v in scripts.items()}
+        self.calls: dict[str, list] = {k: [] for k in MARKERS}
+
+    def __call__(self, messages):
+        text = "\n".join(m["content"] for m in messages)
+        for kind, marker in MARKERS.items():
+            if marker in text:
+                self.calls[kind].append(messages)
+                queue = self.scripts.get(kind)
+                item = queue.pop(0) if queue else DEFAULTS[kind]
+                item = item(messages) if callable(item) else item
+                return item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+        raise AssertionError(f"Router 不认识这个请求: {text[:200]}")
+
+
+class OfflineSources:
+    """差旅数据源的离线替身（D58）：默认什么都查不到，测试按需覆盖。"""
+
+    def __init__(self, trains=None, pois=None, weather=None, connect_error=None, quotes=None):
+        self.trains, self.poi_rows, self.weather_rows = trains or {}, pois or {}, weather
+        self.connect_error = connect_error
+        self.quotes = quotes                  # 实时房价（OTA 适配器的替身）；None = 没接入
+        self.hotel_price_source = "假 OTA" if quotes is not None else "未接入"
+        self.calls: list[tuple] = []
+        self.windows: list[tuple] = []        # 每次查车次的 (before, spread)
+
+    def connected(self):
+        outer = self
+
+        class Ctx:
+            async def __aenter__(self):
+                if outer.connect_error:
+                    raise outer.connect_error
+                return outer
+
+            async def __aexit__(self, *exc):
+                return False
+        return Ctx()
+
+    async def geocode(self, place):
+        from myagent.personal.life.travel_sources import SourceError
+        if self.weather_rows is None and not self.poi_rows:
+            raise SourceError("离线测试")
+        return {"name": place, "admin": "", "lat": 31.2, "lon": 121.5}
+
+    async def weather(self, geo, start, days, today):
+        from myagent.personal.life.travel_sources import SourceError
+        if self.weather_rows is None:
+            raise SourceError("离线测试")
+        return self.weather_rows
+
+    async def pois(self, geo, kind):
+        from myagent.personal.life.travel_sources import SourceError
+        if kind not in self.poi_rows:
+            raise SourceError("离线测试")
+        return self.poi_rows[kind]
+
+    async def train_search(self, a, b, day, after="00:00", *, before="24:00", spread=False):
+        from myagent.personal.life.travel_sources import SourceError
+        self.calls.append((a, b, day.isoformat(), after))
+        self.windows.append((before, spread))
+        rows = self.trains.get((a, b, day.isoformat()))
+        if not rows:
+            raise SourceError("离线测试")
+        return rows
+
+    async def hotel_quotes(self, city, check_in, check_out):
+        from myagent.personal.life.travel_sources import SourceError
+        if self.quotes is None:
+            raise SourceError("没有接入实时房价数据源（需要飞猪 / 途牛等 OTA 的 key）")
+        return self.quotes
+
+
+def plan_for(messages, **over) -> str:
+    """假差旅 agent：从最近一次给它的行程信息里取日期，每天排一条下午的自由活动。"""
+    text = "\n".join(str(m.get("content") or "") for m in messages if m["role"] == "user")
+    dates = json.loads(re.findall(r'"dates": (\[[^\]]*\])', text)[-1])
+    plan = {"summary": "离线测试行程", "outbound": None, "return": None,
+            "hotel": {"name": None, "area": "市中心", "price_per_night": None, "source": "建议"},
+            "days": [{"date": d, "items": [{"start": "14:00", "end": "16:00", "title": "自由活动", "place": "市中心",
+                                            "kind": "activity", "source": "建议", "cost": 0}]} for d in dates],
+            "budget": {"transport": 0, "hotel": 300 * (len(dates) - 1), "food": 0, "tickets": 0, "other": 0},
+            "notes": ["车次需自行查询"], "packing": ["电脑"]}
+    plan.update(over)
+    return json.dumps(plan, ensure_ascii=False)
+
+
+def call(id_, name, **args):
+    return {"id": id_, "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+
+
+def make_memory(tmp, router=None, *, start=datetime(2026, 10, 25, 10, 0), **kw):
+    clock = FakeClock(start)
+    store = MemoryStore(Path(tmp) / "memory.db", clock)
+    bg = FakeLLM(completions=router or Router())
+    memory = MemoryManager(store, HashEmbedder(), bg, clock, min_relevance=0.0, **kw)
+    return memory, clock
+
+
+def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start=datetime(2026, 10, 25, 10, 0),
+                 travel_llm=None, travel_sources=None, **cfg_kw):
+    memory, clock = make_memory(tmp, router, start=start)
+    cfg = Config(home=Path(tmp) / "home", **cfg_kw)
+    cfg.home.mkdir(parents=True, exist_ok=True)
+    channels = channels or {"fake": FakeChannel("fake", approvals)}
+    llm = FakeLLM(script)
+    gw = Gateway(cfg, llm, memory, clock, channels, arxiv=False,
+                 travel_llm=travel_llm or FakeLLM(script=plan_for), travel_sources=travel_sources or OfflineSources())
+    for ch in channels.values():
+        ch.gateway = gw
+    return gw, llm, memory, clock, channels
+
+
+async def say(gw, text, channel="fake"):
+    """模拟用户发一条消息，并等这个 run 和它触发的后台记忆任务都结束。"""
+    from myagent.personal.channels import Inbound
+    await gw.handle(Inbound(channel, text))
+    if gw.main_task:
+        await gw.main_task
+    await gw.memory.drain()

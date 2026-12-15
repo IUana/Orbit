@@ -1,0 +1,29 @@
+# pip install -e .  → 注册 pa 命令（D55）。源码留在仓库里，改代码不用重装；.env 仍从仓库根目录读取。
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "myagent"
+version = "0.3.0"
+description = "MyAgent coding agent kernel + Personal Agent (gateway, memory, daily, vault, pa CLI)"
+requires-python = ">=3.11"
+dependencies = [
+    "openai",
+    "numpy",
+    "python-dotenv",
+    "jieba",
+    "lark-oapi",
+    "tzdata",
+    "prompt_toolkit>=3.0",
+    "rich",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+pa = "myagent.pa:main"
+
+[tool.setuptools.packages.find]
+include = ["myagent*"]

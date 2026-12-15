@@ -1,0 +1,165 @@
+"""Agent 循环（async）：调用模型 → 执行工具 → 把结果写回 → 再调用，直到模型不再调用工具。
+
+和同步版相比只多了三件事：
+1. steering：run 进行中收到的新消息进 inbox，在下一个 step 开始前写进日志（Pi 的 steering）。
+2. 两个新扩展点：before_run（记忆召回，结果写进 user 消息并落日志）、run_end（登记后台记忆抽取）。
+3. 取消：/stop 会 cancel 运行 run 的 Task，CancelledError 和同步版的 KeyboardInterrupt 一样要补齐 tool 结果。
+"""
+import asyncio
+import inspect
+import json
+
+from .compaction import compact, estimate_tokens
+from .tools import ToolError
+
+
+async def maybe_await(x):
+    return await x if inspect.isawaitable(x) else x
+
+
+class Agent:
+    def __init__(self, llm, tools, session, system_prompt, *,
+                 max_steps=50, reserve_tokens=16_000, keep_tokens=20_000, name="main"):
+        self.llm, self.tools, self.session, self.name = llm, tools, session, name
+        self.max_steps, self.reserve_tokens, self.keep_tokens = max_steps, reserve_tokens, keep_tokens
+        self.hooks = {"event": [], "before_run": [], "before_tool": [], "after_tool": [], "run_end": []}
+        self.last_prompt_tokens = 0
+        self.inbox: list[str] = []      # steering：run 进行中到达的用户消息
+        self.running = False
+        self.run_state: dict = {}       # 本次 run 的临时状态：起点、是否接触过不可信内容
+        self.set_system_prompt(system_prompt)
+
+    # ---- 扩展点 ----
+    def on(self, name, fn):
+        self.hooks[name].append(fn)
+
+    def emit(self, type_, **data):
+        for fn in self.hooks["event"]:
+            fn(type_, data)
+
+    # ---- 上下文 ----
+    def set_system_prompt(self, text: str):
+        """system prompt 也是模型可见内容：变了就记一条事件，resume 时能还原当时的版本。"""
+        if self.session.system_prompt() != text:
+            self.session.append("system_prompt", text=text)
+        self.system_prompt = text
+
+    def context(self) -> list[dict]:
+        return [{"role": "system", "content": self.system_prompt}] + self.session.messages()
+
+    async def maybe_compact(self, force=False):
+        used = max(self.last_prompt_tokens, estimate_tokens(self.context()))
+        if force or used > self.llm.context_window - self.reserve_tokens:
+            self.emit("compaction", tokens_before=used)
+            if await compact(self.llm, self.session, self.keep_tokens):
+                self.last_prompt_tokens = 0
+
+    def steer(self, text: str):
+        self.inbox.append(text)
+
+    def drain_inbox(self):
+        """只在 step 边界调用：此时上一批 tool_call 都已有结果，插入 user 消息不会拆散配对。"""
+        while self.inbox:
+            text = self.inbox.pop(0)
+            self.session.add_message({"role": "user", "content": text}, raw=text, steered=True)
+            self.emit("steered", text=text)
+
+    # ---- 主循环 ----
+    async def run(self, user_text: str, *, from_user: bool = True, meta: dict | None = None) -> str:
+        """from_user=False 用于 cron / heartbeat 这类系统发起的 run：不记 raw，记忆抽取不会把它当成用户原话。
+        meta：随用户消息一起落进日志的附加字段（比如消息来自哪个渠道），不进模型上下文。"""
+        self.running = True
+        self.run_state = {"start": len(self.session.events), "tainted": False}
+        try:
+            prefix = ""
+            for fn in self.hooks["before_run"]:  # 记忆召回：写进 user 消息，跟着日志走，system prompt 保持稳定
+                prefix += (await maybe_await(fn(user_text))) or ""
+            content = f"{prefix}\n\n{user_text}" if prefix else user_text
+            extra = {**(meta or {}), "raw": user_text} if from_user else {}
+            self.session.add_message({"role": "user", "content": content}, **extra)
+            schemas = [t.schema() for t in self.tools.values()]
+            self.emit("agent_start")
+            for step in range(1, self.max_steps + 1):
+                self.drain_inbox()
+                await self.maybe_compact()
+                self.emit("step_start", step=step)
+                reply = await self.llm.stream(self.context(), schemas,
+                                              on_delta=lambda kind, text: self.emit("delta", kind=kind, text=text))
+                self.last_prompt_tokens = reply.prompt_tokens or 0
+                # 接触过不可信内容之后的回复打上 tainted：episode 摘要不会把它当成可信内容记下来
+                self.session.add_message(reply.message, **({"tainted": True} if self.run_state["tainted"] else {}))
+                calls = reply.message.get("tool_calls") or []
+                if not calls:
+                    if self.inbox:  # 收尾时又来了新消息：不结束，下一个 step 先处理它
+                        if reply.message.get("content"):  # 这段回答用户还没看到，渠道要先发出去
+                            self.emit("interim_reply", text=reply.message["content"])
+                        continue
+                    return reply.message.get("content") or ""
+                await self.run_tools(calls, truncated=reply.finish_reason == "length")
+            return f"[达到 max_steps={self.max_steps} 上限，已停止]"
+        except asyncio.CancelledError:
+            self.drain_inbox()  # 用户在 /stop 之前发的话也是原话，留在日志里给记忆抽取
+            raise
+        finally:
+            self.running = False
+            self.emit("agent_end")
+            for fn in self.hooks["run_end"]:  # 必须是同步函数，只负责登记后台任务；取消时也要执行
+                try:
+                    fn(self, self.run_state["start"])
+                except Exception as e:  # 记忆系统出错不能影响对话
+                    self.emit("hook_error", where="run_end", error=repr(e))
+
+    async def run_tools(self, calls, truncated=False):
+        pending = list(calls)
+        started = False
+        try:
+            while pending:
+                call = pending[0]
+                if truncated:  # 输出被 max_tokens 截断：参数可能残缺，一律不执行
+                    result, is_error = "上一条回复被输出长度上限截断，参数可能不完整。请重新发起这个调用。", True
+                elif started and self.inbox:
+                    # 用户插话了：已经开始的工具跑完，还没开始的跳过，让模型看到新消息后重新决定（OpenClaw 的做法）
+                    result, is_error = "已跳过：用户发来了新消息，请先处理。", True
+                else:
+                    result, is_error = await self.execute(call)
+                    started = True
+                self.record(call, result, is_error)
+                pending.pop(0)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # 不变量：每个 tool_call 都必须有对应的 tool 结果，否则下次请求 provider 会报 400
+            for call in pending:
+                self.record(call, "用户中断了执行", True)
+            raise
+
+    async def execute(self, call) -> tuple[str, bool]:
+        name = call["function"]["name"]
+        tool = self.tools.get(name)
+        if tool is None:
+            return f"未知工具 {name}。可用工具: {', '.join(self.tools)}", True
+        try:
+            args = json.loads(call["function"]["arguments"] or "{}")
+        except json.JSONDecodeError as e:
+            return f"参数不是合法 JSON（{e}），请修正后重试", True
+        for hook in self.hooks["before_tool"]:
+            reason = await maybe_await(hook(tool, args))  # 审批可能要等飞书卡片，所以允许 async
+            if reason:
+                return f"调用被拦截: {reason}", True
+        self.emit("tool_start", name=name, args=args)
+        try:
+            result, is_error = await tool.call(**args), False
+        except ToolError as e:
+            result, is_error = str(e), True
+        except TypeError as e:  # 参数名/类型不对
+            result, is_error = f"参数错误: {e}", True
+        except Exception as e:  # 兜底：工具崩溃也不能让循环崩溃（CancelledError 不是 Exception，会继续往上抛）
+            result, is_error = f"{type(e).__name__}: {e}", True
+        if tool.untrusted and not is_error:
+            self.run_state["tainted"] = True  # 之后的记忆写入需要审批，见 personal/approval.py
+        for hook in self.hooks["after_tool"]:
+            result = await maybe_await(hook(tool, args, result))
+        self.emit("tool_end", name=name, result=result, is_error=is_error)
+        return result, is_error
+
+    def record(self, call, result, is_error):
+        content = f"[ERROR] {result}" if is_error else result
+        self.session.add_message({"role": "tool", "tool_call_id": call["id"], "content": content})

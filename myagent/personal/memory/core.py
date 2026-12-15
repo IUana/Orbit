@@ -1,0 +1,86 @@
+"""Core memory：Letta 的 memory blocks。常驻 system prompt，agent 通过工具自己改。
+
+和 Letta 一样，每个块有 label、description 和字符上限，渲染进 prompt 时带上当前长度，模型能看到还剩多少空间。
+和 Letta 不同的是改动生效的时机：这里在下一个 run 才重建 system prompt（letta-code 也是这样，
+“本轮编辑不改变本轮行为”），这样一个 run 里的 prompt 前缀不变，provider 的前缀缓存能命中。
+
+user_profile 按 OpenClaw USER.md 的约定写成“偏好 / 总是 / 从不”式的指令，过时就原地改掉，
+不追加互相矛盾的新条目：模型面对新旧两条时容易照着旧的答（OpenClaw 文档引用的 PrefEval 结论）。
+"""
+import logging
+
+from ...tools import Tool, ToolError, params
+from .write_filter import describe_reason, log_blocked
+
+log = logging.getLogger("myagent.memory.core")
+
+DEFAULT_BLOCKS = [
+    ("user_profile", "", 2000,
+     "关于用户的稳定信息：背景、偏好、习惯、沟通方式。每条写成指令句（偏好…… / 总是…… / 从不……），"
+     "带观察日期；信息变了就用 core_memory_replace 原地改，不要追加互相矛盾的条目。"
+     "严禁写入密钥/Token/密码、临时调试状态或公司内部信息。"),
+    ("current_focus", "", 1000,
+     "用户眼下在做的事和近期目标，每条带日期。完成或放弃的目标及时删掉。"
+     "严禁写入密钥/Token/密码、临时调试状态或公司内部信息。"),
+    ("proactive_prefs", "", 800,
+     "主动推送与推荐偏好（如关注主题、屏蔽主题、早报风格、打扰节奏）。建议按“键：值”分行写，"
+     "例如：关注主题：... / 屏蔽主题：... / 早报偏好：... / 打扰节奏：...。"
+     "硬安全边界由代码控制，不在此覆盖；严禁写入密钥/Token/密码或公司内部信息。"),
+]
+
+
+def render_core(blocks: list[dict]) -> str:
+    parts = ["<core_memory>\n下面是你对用户的核心记忆，每次对话都可见。"]
+    for b in blocks:
+        parts.append(f'<block label="{b["label"]}" chars="{len(b["value"])}/{b["limit_chars"]}">\n'
+                     f'<description>{b["description"]}</description>\n<value>\n{b["value"] or "（空）"}\n</value>\n</block>')
+    parts.append("</core_memory>")
+    return "\n".join(parts)
+
+
+def make_core_tools(store) -> list[Tool]:
+    def check(label, value):
+        block = store.block(label)
+        if block is None:
+            raise ToolError(f"没有名为 {label} 的记忆块。可用: {', '.join(b['label'] for b in store.blocks())}")
+        if len(value) > block["limit_chars"]:
+            raise ToolError(f"超出上限：{len(value)}/{block['limit_chars']} 字符。先删掉过时内容或合并条目再写")
+        return block
+
+    def core_memory_append(label: str, text: str) -> str:
+        blocked = store.check_write(text)
+        if blocked:
+            store.log_blocked("CORE_BLOCKED", text, blocked, actor="agent", label=label)
+            log_blocked(text, reason=blocked, where=f"core_memory_append:{label}", logger=log)
+            raise ToolError(f"写入被安全策略拦截（{blocked}：{describe_reason(blocked)}），禁止写入核心记忆。")
+        block = store.block(label)
+        value = (block["value"] + "\n" + text).strip() if block else text
+        check(label, value)
+        store.set_block(label, value, actor="agent", op="CORE_APPEND")
+        return f"已写入 {label}（{len(value)} 字符）。下一轮对话起生效。"
+
+    def core_memory_replace(label: str, old_text: str, new_text: str) -> str:
+        block = check(label, "")
+        if new_text.strip():
+            blocked = store.check_write(new_text)
+            if blocked:
+                store.log_blocked("CORE_BLOCKED", new_text, blocked, actor="agent", label=label)
+                log_blocked(new_text, reason=blocked, where=f"core_memory_replace:{label}", logger=log)
+                raise ToolError(f"写入被安全策略拦截（{blocked}：{describe_reason(blocked)}），禁止写入核心记忆。")
+        count = block["value"].count(old_text) if old_text else 0
+        if count == 0:
+            raise ToolError("old_text 在记忆块里找不到，必须逐字一致")
+        if count > 1:
+            raise ToolError(f"old_text 出现了 {count} 次，请多带一些上下文让它唯一")
+        value = block["value"].replace(old_text, new_text, 1).strip()
+        check(label, value)
+        store.set_block(label, value, actor="agent", op="CORE_REPLACE")
+        return f"已更新 {label}（{len(value)} 字符）。下一轮对话起生效。new_text 为空表示删除。"
+
+    return [
+        Tool("core_memory_append", "往核心记忆块末尾追加一条。只写长期稳定、以后每次对话都用得上的信息。",
+             params(["label", "text"], label="string", text="string"), core_memory_append),
+        Tool("core_memory_replace", "精确替换核心记忆块里的一段文字；new_text 为空字符串表示删除这段。",
+             params(["label", "old_text", "new_text"], label="string", old_text="string", new_text="string"),
+             core_memory_replace),
+    ]

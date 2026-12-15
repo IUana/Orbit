@@ -1,0 +1,88 @@
+// 侧栏（D71 ②）：页面导航、空间（点一下就切换）、历史会话（只读）、左下角设置与连接状态。
+import { $, h, icon, when } from './dom.js';
+import { on, request, state } from './gw.js';
+import { isViewingArchive, loadHistory, sys } from './chat.js';
+
+const SPACES = [['study', '学习', 'study'], ['life', '生活', 'life'], ['travel', '差旅', 'travel']];
+let showPage = () => {};
+
+export function initSidebar(pageSwitcher) {
+  showPage = pageSwitcher;
+  const nav = $('#nav-pages');
+  nav.replaceChildren(
+    navItem('chat', '对话', 'chat'),
+    navItem('tasks', '任务', 'tasks'),
+    navItem('kb', '知识库', 'book'));
+  $('#settings-btn').replaceChildren(icon('gear', 18));
+  $('#settings-btn').addEventListener('click', () => showPage('settings'));
+  $('#sessions-refresh').replaceChildren(icon('refresh', 14));
+  $('#sessions-refresh').addEventListener('click', () => loadSessions());
+  renderSpaces();
+}
+
+function navItem(page, label, ic) {
+  return h('button', { class: 'nav-item', dataset: { page }, onclick: () => {
+    showPage(page);
+    // 只有在看旧会话时才重新加载：当前对话里还没处理的卡片（撤销、建议）不在会话日志里，重载会丢
+    if (page === 'chat' && isViewingArchive()) loadHistory(null).catch(() => {});
+  } },
+    icon(ic, 18), h('span', { text: label }));
+}
+
+export function markPage(page) {
+  for (const b of document.querySelectorAll('.nav-item')) b.classList.toggle('active', b.dataset.page === page);
+  $('#settings-btn').classList.toggle('active', page === 'settings');
+}
+
+function renderSpaces() {
+  const cur = state.status.space;
+  $('#spaces').replaceChildren(...SPACES.map(([id, label, ic]) => h('button', {
+    class: `nav-item space${id === cur ? ' active-space' : ''}`,
+    title: id === cur ? `当前在${label}空间` : `切换到${label}空间`,
+    onclick: async () => {
+      if (id === state.status.space) return;
+      try {
+        const res = await request({ type: 'space_set', space: label });
+        state.status = { ...state.status, ...res.status };
+        renderSpaces();
+        sys(res.text);
+      } catch (e) { sys(e.message, true); }
+    },
+  }, icon(ic, 17), h('span', { text: label }), id === cur ? h('span', { class: 'dot-on' }) : null)));
+}
+
+export async function loadSessions() {
+  try {
+    const res = await request({ type: 'history_sessions' });
+    const box = $('#sessions');
+    if (!res.sessions.length) {
+      box.replaceChildren(h('div', { class: 'side-empty', text: '还没有归档的会话' }));
+      return;
+    }
+    box.replaceChildren(...res.sessions.map((s) => h('button', {
+      class: 'session', title: `${when(s.ts)} · ${s.count} 条`,
+      onclick: () => { showPage('chat', { keep: true }); loadHistory(s.name).catch((e) => sys(e.message, true)); },
+    }, h('span', { class: 'title', text: s.title }), h('span', { class: 'when', text: when(s.ts).replace(/^今天 /, '') }))));
+  } catch { /* 设置模式下没有主会话也没关系 */ }
+}
+
+function renderStatus() {
+  const st = state.status;
+  renderSpaces();
+  const conn = $('#conn');
+  conn.className = `conn ${state.connected ? 'ok' : 'off'}`;
+  $('#conn-text').textContent = state.connected ? (st.feishu ? '已连接 · 飞书在线' : '已连接') : (conn.dataset.text || '未连接');
+  const job = st.next_job;
+  $('#next-job').textContent = job ? `下一项：${job.at} ${JOB_NAMES[job.name] || job.name}` : '';
+}
+
+const JOB_NAMES = { 'morning-brief': '早报', 'evening-checkin': '晚间消息', 'nightly-maintenance': '夜间整理',
+  'vault-nightly': '知识库整理', 'metrics-weekly': '每周指标', 'venue-refresh': '论文池刷新' };
+
+on('welcome', () => { renderStatus(); loadSessions(); });
+on('reply', () => { if ((state.lastInput || '').startsWith('/new')) { state.lastInput = ''; loadSessions(); } });
+on('status', renderStatus);
+on('connection', (st) => {
+  $('#conn').dataset.text = st.text || '';
+  renderStatus();
+});
