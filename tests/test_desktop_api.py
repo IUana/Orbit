@@ -50,6 +50,7 @@ def test_history_rejects_paths_and_lists_archived_sessions(tmp_path):
         assert gw.history_request({"type": "history", "session": bad})["type"] == "error"
     sessions = gw.history_request({"type": "history_sessions"})["sessions"]
     assert [s["name"] for s in sessions] == [old] and sessions[0]["title"] == "第一条消息"
+    assert sessions[0]["end_ts"] >= sessions[0]["ts"] and sessions[0]["count"] == 1
     got = gw.history_request({"type": "history", "session": old})
     assert got["session"] == old and got["items"][0]["text"] == "第一条消息"
     assert hist.page([{"i": n} for n in range(120)])["start"] == 70
@@ -93,3 +94,23 @@ def test_command_catalog_hides_disabled_modules(tmp_path):
     gw, *_ = make_gateway(tmp_path, [], modules={"learning"})
     cmds = {c["cmd"] for c in gw.command_catalog()}
     assert "/测验" in cmds and "/记账" not in cmds and "/trip" not in cmds and "/remind" in cmds
+
+
+def test_brief_only_sessions_are_listed_with_their_sources(tmp_path):
+    """只有早报 / 晚间消息、用户没说过话的会话也要能在侧栏翻到（以前被跳过，那几天的早报就看不到了）。"""
+    gw, llm, memory, clock, chans = make_gateway(tmp_path, ["好的"])
+    gw.pending_notes += ["[主动消息 · morning · 12-03 07:30] ## 早报", "[主动消息 · evening · 12-03 21:30] 今天怎么样？",
+                         "[主动消息 · morning · 12-04 07:30] ## 早报"]
+    gw._flush_notes()
+    brief_only = gw.main_agent().session.path.name
+    clock.advance(seconds=5)
+
+    async def rotate():
+        gw.rotate()
+        await gw.memory.drain()
+    asyncio.run(rotate())
+    clock.advance(seconds=5)
+    asyncio.run(say(gw, "你好"))
+    s = gw.history_request({"type": "history_sessions"})["sessions"]
+    assert [x["name"] for x in s] == [brief_only]
+    assert s[0]["title"] == "" and s[0]["sources"] == ["morning", "evening"] and s[0]["count"] == 0

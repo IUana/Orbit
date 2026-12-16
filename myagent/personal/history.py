@@ -74,17 +74,29 @@ def session_path(sessions_dir: Path, name: str | None, current: Path) -> Path:
 
 
 def list_sessions(sessions_dir: Path, current: Path, limit: int = 30) -> list[dict]:
-    """归档的旧会话（不含当前这条），新的在前；标题取第一句用户原话。"""
+    """归档的旧会话（不含当前这条），新的在前。
+
+    标题取第一句用户原话；ts / end_ts 是第一条和最后一条可见消息的时间（侧栏显示起止时间）。
+    只有早报、提醒、你没说过话的会话也列出来（D72 后续：以前被跳过，那几天的早报在桌面端翻不到）：
+    title 为空，sources 给出里面有哪些主动消息，由前端拼成“早报 · 晚间消息”。
+    切分规则不在这里定：/new、空闲 4 小时、跨凌晨 4 点换会话（gateway.needs_reset），换会话时旧会话整理进记忆。
+    """
     out = []
     files = sorted((p for p in Path(sessions_dir).glob("main-*.jsonl") if NAME_RE.match(p.name)), reverse=True)
     for p in files:
         if p.name == Path(current).name:
             continue
-        msgs = [i for i in items(Session(p).events) if i["role"] == "user"]
-        if not msgs:
+        shown = items(Session(p).events)
+        if not shown:
             continue
-        out.append({"name": p.name, "title": msgs[0]["text"].strip().splitlines()[0][:40], "ts": msgs[0]["ts"],
-                    "count": len(msgs)})
+        msgs = [i for i in shown if i["role"] == "user"]
+        entry = {"name": p.name, "ts": shown[0]["ts"], "end_ts": shown[-1]["ts"], "count": len(msgs)}
+        if msgs:
+            entry["title"] = msgs[0]["text"].strip().splitlines()[0][:40]
+        else:
+            entry["title"] = ""
+            entry["sources"] = list(dict.fromkeys(i["source"] for i in shown if i["role"] == "proactive"))[:3]
+        out.append(entry)
         if len(out) >= limit:
             break
     return out

@@ -43,12 +43,24 @@ function flash(text, error = false) {
   flash.t = setTimeout(() => { el.textContent = ''; }, 5000);
 }
 
+// 长文字默认收成 4 行，点文字或“展开”切换；短的原样显示
+function titleBlock(text) {
+  const title = h('div', { class: 'title', text });
+  if ((text || '').length <= 80) return [title];
+  title.classList.add('clamp');
+  const more = h('button', { class: 'more', type: 'button', text: '展开' });
+  const toggle = () => { more.textContent = title.classList.toggle('open') ? '收起' : '展开'; };
+  title.addEventListener('click', toggle);
+  more.addEventListener('click', toggle);
+  return [title, more];
+}
+
 function taskRow(t) {
   const due = t.deadline || t.expires_at;
   return h('div', { class: 'item-row' },
     h('button', { class: 'check', title: '标记完成', onclick: () => act({ type: 'tasks_update', id: t.id, action: 'done' }) }, icon('check', 14)),
     h('div', { class: 'body' },
-      h('div', { class: 'title', text: t.goal }),
+      ...titleBlock(t.goal),
       h('div', { class: 'meta' },
         h('span', { class: 'pill', text: KIND[t.kind] || t.kind }),
         h('span', { class: 'pill', text: SPACE[t.space] || t.space }),
@@ -62,7 +74,7 @@ function reminderRow(r) {
     h('div', { class: 'time' }, h('div', { class: 'big', text: r.due_at ? when(r.due_at).split(' ').pop() : '—' }),
       h('div', { class: 'small', text: r.due_at ? when(r.due_at).split(' ').slice(0, -1).join(' ') || '今天' : '' })),
     h('div', { class: 'body' },
-      h('div', { class: 'title', text: r.text || r.name }),
+      ...titleBlock(r.text || r.name),
       h('div', { class: 'meta' }, r.repeat ? h('span', { class: 'pill', text: '重复' }) : null,
         r.kind === 'reminder' ? null : h('span', { class: 'pill', text: '定时任务' }))),
     h('button', { class: 'icon-btn', title: '取消这个提醒', onclick: async () => {
@@ -77,7 +89,7 @@ function pathRow(p) {
   const bar = h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } }));
   return h('div', { class: 'item-row path' },
     h('div', { class: 'body' },
-      h('div', { class: 'title', text: p.goal }),
+      ...titleBlock(p.goal),
       h('div', { class: 'meta' }, h('span', { text: `${p.done} / ${p.total} 步达标` })),
       bar,
       h('div', { class: 'steps' }, p.steps.map((s) => h('span', {

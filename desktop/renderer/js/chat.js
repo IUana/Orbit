@@ -33,6 +33,7 @@ export function verb(name) {
 }
 
 const PROACTIVE = { morning: '早报', evening: '晚间消息', direct: '提醒', deadline: '截止提醒' };
+export const proactiveLabel = (source) => PROACTIVE[source] || (source ? '提醒' : '主动消息');
 
 // ---------- 基本块 ----------
 function atBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; }
@@ -77,7 +78,7 @@ function toolsFold(names, errors = new Set()) {
 }
 
 function proactiveBubble(text, source, mirror) {
-  const label = PROACTIVE[source] || (source ? '提醒' : '主动消息');
+  const label = proactiveLabel(source);
   const b = h('div', { class: 'bubble ai proactive' },
     h('div', { class: 'label' }, icon('bell', 13), label, mirror ? h('span', { class: 'muted', text: ' · 飞书已发' }) : null));
   b.append(md(text));

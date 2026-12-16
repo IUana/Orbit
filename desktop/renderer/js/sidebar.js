@@ -1,7 +1,7 @@
 // 侧栏（D71 ②）：页面导航、空间（点一下就切换）、历史会话（只读）、左下角设置与连接状态。
-import { $, h, icon, when } from './dom.js';
+import { $, dayKey, h, icon, shortTime, when } from './dom.js';
 import { on, request, state } from './gw.js';
-import { isViewingArchive, loadHistory, sys } from './chat.js';
+import { isViewingArchive, loadHistory, proactiveLabel, sys } from './chat.js';
 
 const SPACES = [['study', '学习', 'study'], ['life', '生活', 'life'], ['travel', '差旅', 'travel']];
 let showPage = () => {};
@@ -51,6 +51,27 @@ function renderSpaces() {
   }, icon(ic, 17), h('span', { text: label }), id === cur ? h('span', { class: 'dot-on' }) : null)));
 }
 
+// 历史会话按天分组（D72 后续）：一条 = 一个主会话文件。换会话的规则在网关（/new、空闲 4 小时、跨凌晨 4 点），
+// 这里只负责让人看懂：小标题写哪天，每条写起止时间；只有早报 / 提醒的会话用主动消息的名字当标题。
+const dayLabel = (ts) => when(ts).replace(/ \d\d:\d\d$/, '');
+
+function timeRange(s) {
+  const a = shortTime(s.ts);
+  const end = s.end_ts || s.ts;
+  if (end - s.ts < 60) return a;
+  return `${a}–${dayKey(end) === dayKey(s.ts) ? '' : '次日'}${shortTime(end)}`;
+}
+
+function sessionRow(s) {
+  const quiet = !s.title;
+  const title = quiet ? [...new Set((s.sources || []).map(proactiveLabel))].join(' · ') || '主动消息' : s.title;
+  return h('button', {
+    class: `session${quiet ? ' quiet' : ''}`,
+    title: quiet ? `${when(s.ts)} · 只有主动消息` : `${when(s.ts)} 开始 · 你说了 ${s.count} 句`,
+    onclick: () => { showPage('chat', { keep: true }); loadHistory(s.name).catch((e) => sys(e.message, true)); },
+  }, h('span', { class: 'title', text: title }), h('span', { class: 'when', text: timeRange(s) }));
+}
+
 export async function loadSessions() {
   try {
     const res = await request({ type: 'history_sessions' });
@@ -59,10 +80,16 @@ export async function loadSessions() {
       box.replaceChildren(h('div', { class: 'side-empty', text: '还没有归档的会话' }));
       return;
     }
-    box.replaceChildren(...res.sessions.map((s) => h('button', {
-      class: 'session', title: `${when(s.ts)} · ${s.count} 条`,
-      onclick: () => { showPage('chat', { keep: true }); loadHistory(s.name).catch((e) => sys(e.message, true)); },
-    }, h('span', { class: 'title', text: s.title }), h('span', { class: 'when', text: when(s.ts).replace(/^今天 /, '') }))));
+    const nodes = [];
+    let day = null;
+    for (const s of res.sessions) {
+      if (dayKey(s.ts) !== day) {
+        day = dayKey(s.ts);
+        nodes.push(h('div', { class: 'session-day', text: dayLabel(s.ts) }));
+      }
+      nodes.push(sessionRow(s));
+    }
+    box.replaceChildren(...nodes);
   } catch { /* 设置模式下没有主会话也没关系 */ }
 }
 

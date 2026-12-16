@@ -134,6 +134,9 @@ textarea { resize: vertical; }
 .session .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .when { font-size: 11.5px; color: var(--faint); flex: none; }
 .side-empty { padding: 4px 10px; font-size: 13px; color: var(--faint); }
+.session-day { padding: 10px 10px 2px; font-size: 11.5px; color: var(--faint); letter-spacing: .3px; }
+.session-day:first-child { padding-top: 2px; }
+.session.quiet .title { color: var(--muted); }
 .side-bottom {
   display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 10px 4px 0; margin-top: 8px;
 }
@@ -309,7 +312,11 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
   border-radius: 12px; padding: 10px 12px;
 }
 .item-row .body { flex: 1; min-width: 0; }
-.item-row .title { font-size: 14.5px; }
+.item-row .title { font-size: 14.5px; overflow-wrap: anywhere; }   /* 路径、长英文没有空格，不加这句会撑出卡片 */
+/* 定时任务的 prompt 动辄十几行：默认 4 行，点一下展开 */
+.item-row .title.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.item-row .title.clamp.open { display: block; }
+.item-row .more { font-size: 12px; color: var(--accent); cursor: pointer; background: none; border: 0; padding: 0; }
 .item-row .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
 .item-row .check {
   width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--faint); background: transparent; color: transparent;
