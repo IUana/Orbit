@@ -34,7 +34,9 @@ MEMORY_WRITES = {"core_memory_append", "core_memory_replace"}
 AUTO_WRITES = {"ledger_add", "ledger_budget", "travel_plan", "travel_revise", "reminder_add", "task_update", "space_switch",
                "brief_feedback", "review_start", "playbook_preview", "playbook_cancel",
                # D66 / D67：路径只出预览（确认由用户做）；测验状态和掌握度事件都能被下一次测验修正
-               "learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "quiz_cancel"}
+               "learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "quiz_cancel",
+               # D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
+               "decision_propose", "goal_propose", "goal_update"}
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
 CROSS_SPACE_TOOLS = {"memory_search"}            # 带 space= 参数时可能跨空间（D40）
 MODES = ("main", "coder", "suggest")

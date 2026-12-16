@@ -12,6 +12,7 @@ export function initSidebar(pageSwitcher) {
   nav.replaceChildren(
     navItem('chat', '对话', 'chat'),
     navItem('tasks', '任务', 'tasks'),
+    navItem('goals', '目标', 'target'),
     navItem('kb', '知识库', 'book'));
   $('#settings-btn').replaceChildren(icon('gear', 18));
   $('#settings-btn').addEventListener('click', () => showPage('settings'));

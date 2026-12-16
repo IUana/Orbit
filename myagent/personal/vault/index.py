@@ -1,7 +1,7 @@
 """Obsidian Vault 索引器、frontmatter/wikilink 解析与 agent_hash 权限边界（W4 · D22 / D23 / 不变量 8）。
 
 核心规则：
-1. agent 只能写入 Spots/、Papers/、Playbooks/、MOC/ 四个目录，其余手写笔记只读索引；
+1. agent 只能写入 Spots/、Papers/、Playbooks/、MOC/、Research/ 五个目录，其余手写笔记只读索引；
 2. 每次 agent 写入时同步记录 agent_hash；发现磁盘 SHA-256 与 agent_hash 不一致立即翻转为 owner='human' 并禁止覆写；
 3. 只从显式 [[wikilink]] 建立 links 边，允许 dst_id 为空的悬空链接；
 4. 手写笔记（kind='human'）中显式链接或提及的 spot，按内容 hash 去重写入 kind='note' 的掌握度证据。
@@ -18,7 +18,7 @@ from .mastery import compute_spot_importances, record_mastery_event
 
 log = logging.getLogger("myagent.vault.index")
 
-AGENT_DIRS = ("Spots", "Papers", "Playbooks", "MOC")
+AGENT_DIRS = ("Spots", "Papers", "Playbooks", "MOC", "Research")   # D73 加 Research（研究卡片）
 _FM_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.S)
 _WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\]]+)\]\]")
 
@@ -108,6 +108,7 @@ def _classify_rel_path(rel_path: str) -> str:
         "Papers": "paper",
         "Playbooks": "playbook",
         "MOC": "moc",
+        "Research": "research",
     }.get(top, "human")
 
 

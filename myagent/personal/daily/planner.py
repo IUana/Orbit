@@ -3,7 +3,8 @@
 完全由代码从 5 类候选池按优先级与日历空闲时段挑选 1–3 件事：
 1. 24–48 小时内到期的邮件截止日 / 紧急提醒（reminders）
 2. 到期复习的 Spot（或 W4 之前回退到 concepts 薄弱概念）
-2.5 学习路径的下一步（D66：每条进行中路径的第一个未达标步骤）
+1.5 学习目标今天该推进的步骤（D73：剩余步骤 ÷ 剩余天数，每天重算）与验收提醒
+2.5 没被学习目标包住的学习路径：第一个未达标步骤（D66）
 3. 搁置超过 7 天的未决疑问（questions）
 4. 待读队列中的论文（reading_queue）
 5. current_focus 核心记忆目标
@@ -63,8 +64,15 @@ def select_daily_plan(
                 "ref_id": r["id"],
             })
 
+    # 1.5 学习目标（D73 ⑭）：有截止日，排在截止日提醒之后、到期复习之前。目标里还没轮到的步骤
+    # （排在以后几天的）不当作“到期复习”提前塞进来，否则分摊就失效了：没复习过的 spot R=0，天天算到期
+    from ..learning import plan_items as goal_plan_items
+    goal_items, covered, scheduled = goal_plan_items(store, clock)
+    candidates += goal_items
+
     # 2. 到期复习的 spot（R <= 0.7 或 due <= now）；默认不回退旧 concepts 表
-    spot_rows = filter_reviewable([dict(r) for r in store.db.execute("SELECT * FROM spots")])
+    spot_rows = filter_reviewable([dict(r) for r in store.db.execute("SELECT * FROM spots")
+                                   if r["id"] not in scheduled])
     if spot_rows:
         due_spots = []
         for sp in spot_rows:
@@ -98,11 +106,11 @@ def select_daily_plan(
                 "ref_id": str(c["id"]),
             })
 
-    # 2.5 学习路径的下一步（D66 ⑤）：已经作为到期复习列过的 spot 不重复
+    # 2.5 学习路径的下一步（D66 ⑤）：已经作为到期复习列过的 spot 不重复；被学习目标包住的路径由目标排
     from ..vault.paths import next_steps
-    listed = {c["ref_id"] for c in candidates if c["kind"] == "review_spot"}
+    listed = {c["ref_id"] for c in candidates if c["kind"] in ("review_spot", "goal_step")}
     for task, step in next_steps(store, clock):
-        if step["id"] in listed:
+        if step["id"] in listed or task["id"] in covered:
             continue
         candidates.append({
             "kind": "path_step",

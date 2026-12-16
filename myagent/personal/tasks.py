@@ -12,9 +12,9 @@ from datetime import datetime
 from .memory.scope import SPACES
 from .memory.write_filter import describe_reason
 
-KINDS = ("trip", "path")   # path：D66 学习路径
+KINDS = ("trip", "path", "goal")   # path：D66 学习路径；goal：D73 目标
 OPEN = ("draft", "active")
-STATUSES = ("draft", "active", "done", "closed")
+STATUSES = ("draft", "active", "paused", "done", "closed")   # paused 只给 goal 用，不算进行中
 KEEP_DAYS = 7          # “继续”默认再给 7 天
 
 

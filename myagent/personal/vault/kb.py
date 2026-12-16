@@ -2,7 +2,7 @@
 
 - 默认路径是“文档/MyAgent 知识库”（settings.FIELDS 里 PA_VAULT 的默认值）。格式和原来的 Vault 完全一样，
   用户随时可以用 Obsidian 打开这个文件夹；已经有 Vault 的用户把 PA_VAULT 指过去即可。
-- 首启只建 agent 拥有的四个目录（不变量 8：agent 只写 Spots / Papers / Playbooks / MOC），
+- 首启只建 agent 拥有的五个目录（不变量 8：agent 只写 Spots / Papers / Playbooks / MOC / Research），
   不写欢迎页、不建 .obsidian：已有 Vault 里原来的东西一律不碰，Obsidian 自己会建它的配置目录。
 - 下面几个 kb_* 查询给桌面端“看知识点、掌握度和图谱”用：只读 memory.db（scan_vault 建好的索引），
   掌握度现算（R 用 mastery.retention），不往库里写。

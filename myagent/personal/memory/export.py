@@ -5,6 +5,7 @@
 - md：只含当前生效的记忆，按层分节，给人读。
 - 已 forget 的记忆只剩墓碑，不导出。
 - 核心记忆块是全局的，放在 global 文件里；global 文件总会生成，其他空间有记忆才生成。
+- 决定（D73）不是 memories 表里的记忆，但也是用户的：一起导出，json 含已取代 / 撤回的，md 只列当前生效的。
 """
 import json
 from datetime import datetime
@@ -21,7 +22,7 @@ def _iso(ts) -> str | None:
     return datetime.fromtimestamp(ts, sched_zone()).isoformat(timespec="seconds") if ts else None
 
 
-def _write(path: Path, fmt: str, now, space: str, rows: list[dict], blocks: list[dict]):
+def _write(path: Path, fmt: str, now, space: str, rows: list[dict], blocks: list[dict], decisions: list[dict] = ()):
     if fmt == "json":
         data = {
             "exported_at": now.isoformat(timespec="seconds"), "space": space,
@@ -31,6 +32,11 @@ def _write(path: Path, fmt: str, now, space: str, rows: list[dict], blocks: list
                 "valid_from": _iso(m["valid_from"]), "valid_to": _iso(m["valid_to"]),
                 "superseded_by": m["superseded_by"], "evidence": m["evidence"], "source": m["source"],
             } for m in rows],
+            "decisions": [{
+                "id": d["id"], "conclusion": d["conclusion"], "reasons": d["reasons"], "premises": d["premises"],
+                "goal_id": d["goal_id"], "status": d["status"], "created_at": _iso(d["created_at"]),
+                "review_at": _iso(d["review_at"]), "valid_to": _iso(d["valid_to"]), "superseded_by": d["superseded_by"],
+            } for d in decisions],
         }
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return
@@ -44,6 +50,14 @@ def _write(path: Path, fmt: str, now, space: str, rows: list[dict], blocks: list
         lines += [f"## {title}（{len(current)}）", ""]
         lines += [f"- `{kind[0]}{m['id']}` {m['text']}" for m in current]
         lines.append("")
+    current = [d for d in decisions if d["status"] in ("active", "review")]
+    if current:
+        lines += [f"## 决定（{len(current)}）", ""]
+        for d in current:
+            lines.append(f"- `d{d['id']}` {d['conclusion']}")
+            lines += [f"  - 理由：{r['text']}" for r in d["reasons"]]
+            lines += [f"  - 前提：{x['text']}" for x in d["premises"]]
+        lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -53,15 +67,18 @@ def export_memories(store, out_dir: Path, *, fmt: str = "md", clock=None) -> lis
         raise ValueError(f"不支持的导出格式 {fmt}，可选：{' / '.join(FORMATS)}")
     now = clock.now() if clock is not None else datetime.now(sched_zone())
     rows = sorted((m for m in store.select(include_expired=True) if m["text"] != "[已遗忘]"), key=lambda m: m["id"])
+    from .decisions import STATUSES, list_decisions
+    decisions = list_decisions(store, statuses=STATUSES)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     for space in (GLOBAL, *SPACES):
         mine = [m for m in rows if (m.get("space") or "study") == space]
-        if space != GLOBAL and not mine:
+        dec = sorted((d for d in decisions if d["space"] == space), key=lambda d: d["id"])
+        if space != GLOBAL and not mine and not dec:
             continue
         path = out_dir / f"memory-{now:%Y%m%d-%H%M%S}-{space}.{fmt}"
-        _write(path, fmt, now, space, mine, store.blocks() if space == GLOBAL else [])
+        _write(path, fmt, now, space, mine, store.blocks() if space == GLOBAL else [], dec)
         paths.append(path)
     with store.db:
         store.log("EXPORT", None, None, ", ".join(p.name for p in paths), "user", f"{fmt}:{len(rows)}")

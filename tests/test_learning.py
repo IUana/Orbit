@@ -274,9 +274,11 @@ def test_tasks_kind_migration_keeps_rows_and_backs_up(tmp_path):
     con.close()
     memory, clock = make_memory(tmp_path, start=START)        # 同一个 memory.db
     store = memory.store
-    assert (tmp_path / "memory.db.bak-before-d66").is_file()
+    assert (tmp_path / "memory.db.bak-before-d73").is_file()     # D73 起一次迁移同时加 path / goal / paused
     assert store.db.execute("SELECT goal FROM tasks WHERE id = 't1'").fetchone()[0] == "去上海"
     t = create_task(store, clock, kind="path", goal="学会 RLHF", space="study", status="active")
+    g = create_task(store, clock, kind="goal", goal="持续关注 LLM 隐私泄露", space="study", status="paused")
+    assert g["status"] == "paused"
     assert store.db.execute("SELECT source FROM task_view WHERE id = ?", (t["id"],)).fetchone()[0] == "task"
     cols = {r["name"] for r in store.db.execute("PRAGMA table_info(mastery_events)")}
     assert {"qtype", "hint_level", "result"} <= cols

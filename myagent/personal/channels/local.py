@@ -109,6 +109,14 @@ def describe_card_result(value: dict, res) -> str:
         if res.get("id"):
             return f"已存为学习路径 {res['id']}：{res.get('goal', '')}（{res.get('steps', 0)} 步）"
         return "这份路径预览已经处理过了。"
+    if kind == "goal_preview" and isinstance(res, dict):
+        if res.get("id"):
+            return f"目标已开始：{res['id']} {res.get('goal', '')}"
+        return f"没有建成目标（{res.get('reason') or '已经处理过了'}）。"
+    if kind == "decision_preview" and isinstance(res, dict):
+        if res.get("id"):
+            return f"已记下决定 #{res['id']}：{res.get('conclusion', '')}"
+        return "这份决定预览已经处理过了。"
     if kind == "trip_preview" and isinstance(res, dict):
         return f"已存为行程 {res.get('id', '')}：{res.get('goal', '')}".rstrip("：")
     if kind == "dream_proposal" and isinstance(res, dict):
@@ -401,6 +409,9 @@ class LocalServer:
             await conn.flush()
         elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "space_set")):
             conn.write(await gw.tasks_request(msg))
+            await conn.flush()
+        elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页
+            conn.write(await gw.goals_request(msg))
             await conn.flush()
         elif isinstance(kind, str) and kind.startswith("wizard_"):
             conn.write(await gw.wizard_request(msg))

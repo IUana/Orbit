@@ -76,6 +76,9 @@ from .space import LABEL as SPACE_LABEL
 from .space import current_space, describe_spaces, implied_space, normalize, switch_space
 from .subagent import make_delegate_tool
 from .tasks import make_task_actions
+from . import goals as goals_mod
+from . import research as research_mod
+from .memory import decisions as decisions_mod
 from .telemetry import Tracer, attach_usage_recorder, render_replay
 from .vault.graphcolor import update_obsidian_graph_colors
 from .vault.index import scan_vault
@@ -125,6 +128,8 @@ COMMANDS = [
     ("/复盘", "复盘访谈（agent 提问，可以随时追问或跳过），生成 Playbook 预览：/复盘 [主题] | cancel | confirm <id>"),
     ("/测验", "测验（agent 一题一题问，可要提示、可跳过）：/测验 [主题|路径] | cancel"),
     ("/路径", "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> | discard <id>"),
+    ("/目标", "目标（科研跟踪 / 学习目标）：/目标 看全部 · pause | resume | close <id> · level <id> <档位> · run <id> · deadline | skip | cap · confirm | discard <草稿 id>"),
+    ("/决定", "决策记忆：/决定 看全部 · <结论> 因为 <理由>[；前提：…] · review <id> · retract <id> · confirm | discard <预览 id>"),
     ("/skill", "Skill：列表 · propose · approve · disable"),
     ("/vault", "Vault 扫描与状态"),
     ("/graph", "概念图谱：概念 | list | prune | rm 概念"),
@@ -144,7 +149,7 @@ HEARTBEAT_PROMPT = """现在是例行检查时间。对照 <scratch> 里的清�
 class Gateway:
     def __init__(self, cfg, llm, memory, clock, channels: dict, *, extra_tools=(), arxiv=True,
                  quarantine_llm=None, daily_fetcher=None, cal_fetcher=None, travel_llm=None, travel_sources=None,
-                 venue_pool_factory=None, setup_missing=()):
+                 venue_pool_factory=None, goal_arxiv=None, setup_missing=()):
         self.cfg, self.llm, self.memory, self.clock = cfg, llm, memory, clock
         # D70：启动时缺的必填模型配置。非空 = 只开渠道和设置接口，不跑定时任务，对话一律回“先完成向导”
         self.setup_missing = list(setup_missing)
@@ -156,6 +161,9 @@ class Gateway:
         self.quarantine_llm = quarantine_llm or memory.llm
         self.travel_llm = travel_llm or llm   # 差旅 agent 要调工具，默认用主模型（D58）
         self.daily_fetcher = daily_fetcher
+        # D73 ⑥：科研目标每周按检索词查 arXiv，(keywords, since, until) -> raw items。只有 cli 传真实的；测试不联网
+        self.goal_arxiv = goal_arxiv
+        self._goal_task: asyncio.Task | None = None
         self.cal_fetcher = cal_fetcher       # 测试注入：url -> ICS 文本；None 时真的去下载
         # D63 顶会论文池：(store, clock) -> VenuePool。只有 cli 传真实的；不传时不自动建池、每周任务也不联网
         self.venue_pool_factory = venue_pool_factory
@@ -246,6 +254,9 @@ class Gateway:
             make_ledger_actions(store, self.clock, self.cfg.home / "ledger_rules.toml", self.current_space,
                                 trip_for=self._trip_for, said=self._last_said),
             make_task_actions(store, self.clock),
+            goals_mod.make_goal_actions(store, self.clock, show_card=self._show_card,
+                                        user_turns=lambda: [t["text"] for t in self.main_agent().session.user_turns()],
+                                        permission=lambda: self.autonomy.permission(), vault=self.cfg.vault),
             make_reminder_actions(self.reminders),
             trips_mod.make_trip_actions(store, self.cfg.home),
             self._gateway_actions(),
@@ -518,9 +529,13 @@ class Gateway:
         # D63：每周查一次顶会官网有没有新一届 / 新一轮录用（只读，不高频轮询）
         venues = Job(name="venue-refresh", prompt="", kind="weekly", at="04:10", days=[0],
                      handler="venue_refresh", builtin=True, id="venue-refresh")
+        # D73 ⑨：科研目标每周日夜里跑一轮（安静时段里跑，告警顺延进周一早报）
+        wd, hh, mm = research_mod.WEEKLY_AT
+        goal_weekly = Job(name="goal-weekly", prompt="", kind="weekly", at=f"{hh:02d}:{mm:02d}", days=[wd],
+                          handler="goal_weekly", builtin=True, id="goal-weekly")
         morning.enabled = self.cfg.morning_brief != "off"        # D71 ⑨：用户可以一句话关掉
         evening.enabled = self.cfg.evening_checkin != "off"
-        for job in (heartbeat, nightly, vault_nightly, morning, evening, metrics, urgent, venues):
+        for job in (heartbeat, nightly, vault_nightly, morning, evening, metrics, urgent, venues, goal_weekly):
             job.next_run = first_run(job, self.clock.now(), self.scheduler.tz)   # 内置任务的 at 也按调度时区
             self.scheduler.jobs[job.id] = job
 
@@ -672,7 +687,7 @@ class Gateway:
         store = self.memory.store
         tasks = [{"id": t["id"], "kind": t["kind"], "goal": t["goal"], "space": t["space"], "status": t["status"],
                   "deadline": t.get("deadline"), "expires_at": t.get("expires_at")}
-                 for t in list_tasks(store) if t["kind"] != "path"]
+                 for t in list_tasks(store) if t["kind"] not in ("path", "goal")]   # 路径和目标各有自己的区块 / 页面
         reminders = []
         if hasattr(store, "reminder_rows"):
             rows = [r for r in store.reminder_rows(status="scheduled", limit=200)
@@ -687,6 +702,38 @@ class Gateway:
                           "steps": [{"title": s["title"], "ok": bool(s["ok"]), "level": int(s["level"] or 0),
                                      "retention": round(float(s["R"]), 3)} for s in states]})
         return {"tasks": tasks, "reminders": reminders, "paths": paths}
+
+    GOAL_ACTIONS = ("pause", "resume", "close")
+
+    async def goals_request(self, msg: dict) -> dict:
+        """D73 ⑰ 目标页：列表、详情和按钮。按钮是用户亲手点的，等同斜杠命令：走同一个 Action，不再弹审批。"""
+        from . import goal_view
+        kind, req = msg.get("type"), msg.get("req")
+        store, perm = self.memory.store, self.autonomy.permission()
+        try:
+            if kind == "goals_overview":
+                out = {"type": "goals_overview", **goal_view.overview(store, self.clock, perm)}
+            elif kind == "goal_detail":
+                out = {"type": "goal_detail", **goal_view.detail(store, self.clock, str(msg.get("id") or ""),
+                                                                  vault=self.cfg.vault, permission=perm)}
+            elif kind == "goal_action":
+                gid, action = str(msg.get("id") or ""), str(msg.get("action") or "")
+                if action in self.GOAL_ACTIONS:
+                    text = await self.actions.call("goal_update", goal_id=gid, action=action)
+                elif action == "level":
+                    text = await self.actions.call("goal_level", goal_id=gid, level=str(msg.get("level") or ""))
+                elif action == "run":
+                    text = self._start_goal_run(gid)
+                else:
+                    raise ValueError(f"不认识的目标操作：{action}")
+                out = {"type": "goal_result", "text": text, **goal_view.overview(store, self.clock, self.autonomy.permission())}
+            else:
+                raise ValueError(f"不认识的目标请求：{kind}")
+        except (ValueError, ToolError) as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
 
     async def tasks_request(self, msg: dict) -> dict:
         """任务页的查询和按钮。按钮是用户亲手点的，等同斜杠命令：直接调同一个 Action（D57），不再弹审批。"""
@@ -1182,6 +1229,10 @@ class Gateway:
             return self._quiz_command(arg, channel=channel)
         if cmd == "/路径":
             return self._path_command(arg)
+        if cmd == "/目标":
+            return self._goal_command(arg)
+        if cmd == "/决定":
+            return self._decision_command(arg)
         if cmd == "/skill":
             return await self._skill_command(arg, channel=channel)
         if cmd == "/vault":
@@ -1276,6 +1327,18 @@ class Gateway:
         if payload and payload.get("status") == "pending":
             trips_mod.discard_preview(store, trip_id)      # 旧预览作废，只留最新的一份
         return trips_mod.save_preview(store, p, markdown, replaces=replaces)
+
+    async def _show_card(self, card: dict, text_fallback: str) -> bool:
+        """工具出了预览卡（决定、目标）：发给发起这一轮的渠道；渠道不支持或发送失败返回 False，由主 agent 转述。"""
+        ch = self.channels.get(self.origin) if self.origin else None
+        if ch is None or not hasattr(ch, "send_card"):
+            return False
+        try:
+            await ch.send_card(card, text_fallback=text_fallback)
+        except Exception as e:
+            log.warning("预览卡发送失败：%r", e)
+            return False
+        return True
 
     async def _show_trip_card(self, res: dict) -> bool:
         """travel_plan / travel_revise 工具出了预览：卡片直接发给发起这一轮的渠道（飞书是带按钮的卡片）。"""
@@ -1418,6 +1481,115 @@ class Gateway:
         if sub in ("discard", "丢弃") and pid:
             return "已丢弃这份路径预览。" if paths_mod.discard_path(self.memory.store, pid) else f"找不到待确认的路径预览 {pid}。"
         return "用法：/路径 <目标> | show [id] | confirm <预览 id> | discard <预览 id>"
+
+    def _goal_command(self, arg: str) -> str:
+        """/目标 confirm|discard <草稿 id>：只有用户能发（D73 ⑭），不做成工具；查看、暂停、改档位走 Action。"""
+        sub, _, rest = arg.partition(" ")
+        pid = rest.strip()
+        if sub in ("confirm", "确认", "开始") and pid:
+            try:
+                return self._describe_goal_commit(self._commit_goal(pid))
+            except ValueError as e:
+                return str(e)
+        if sub in ("discard", "丢弃") and pid:
+            return "已丢弃这份目标草稿。" if goals_mod.discard(self.memory.store, pid) else f"找不到待确认的目标草稿 {pid}。"
+        if sub in ("run", "跑") and pid:
+            return self._start_goal_run(pid)
+        return goals_mod.GOAL_USAGE
+
+    def _commit_goal(self, pid: str) -> dict:
+        """目标草稿确认（命令和卡片按钮共用）：科研目标顺带写研究卡片骨架和空文献表。"""
+        res = goals_mod.commit(self.memory.store, self.clock, pid)
+        if res.get("id") and res["template"] == "research":
+            try:
+                card = research_mod.ensure_card(self.cfg.vault, self.memory.store, self.clock,
+                                                goals_mod.get_goal(self.memory.store, res["id"]))
+                res["card"] = card.get("card")
+            except Exception:
+                log.exception("研究卡片写入失败（目标 %s）", res["id"])
+        return res
+
+    def _start_goal_run(self, goal_id: str) -> str:
+        """/目标 run：用户要求的立即跑一轮。后台跑（要几十秒），结果按用户提醒发（不占主动消息配额）。"""
+        try:
+            g = goals_mod.get_goal(self.memory.store, goal_id)
+        except ToolError as e:
+            return str(e)
+        if g["constraints"].get("template") != "research":
+            return "现在只有科研跟踪目标能手动跑一轮。"
+        if g["status"] != "active":
+            return f"目标 {g['id']} 现在是 {g['status']}，先 /目标 resume {g['id']}。"
+        if self._goal_task is not None and not self._goal_task.done():
+            return "已经有一轮跟踪在跑了，跑完会把结果发给你。"
+        self._goal_task = asyncio.create_task(self.run_goal_tracking("manual", goal_ids=[g["id"]]), name="goal-run")
+        self.background.add(self._goal_task)
+        self._goal_task.add_done_callback(self.background.discard)
+        return (f"开始跑「{g['goal']}」的一轮跟踪（顶会池 + arXiv，最多细看 {g['constraints'].get('max_per_run', 15)} 篇），"
+                "跑完把结果发给你。")
+
+    async def run_goal_tracking(self, trigger: str, *, goal_ids=None) -> list[dict]:
+        """D73 ②：逐个跑进行中的科研目标。每个目标一个 trace，方便按 trace 记成本；单个目标失败不影响别的。"""
+        store = self.memory.store
+        goals = [g for g in goals_mod.live_goals(store, "research") if g["status"] == "active"
+                 and (goal_ids is None or g["id"] in goal_ids)]
+        if trigger == "catch_up":
+            due = {g["id"] for g in research_mod.due_for_weekly(store, self.clock)}
+            goals = [g for g in goals if g["id"] in due]
+        results = []
+        for i, g in enumerate(goals):
+            if i and self.goal_arxiv is not None:
+                await self.clock.sleep(3)          # arXiv API 要求请求之间至少隔 3 秒
+            tid = self.tracer.new_trace_id()
+            try:
+                with self.tracer.span("goal", g["id"], trace_id=tid, attrs={"trigger": trigger}):
+                    res = await research_mod.run_goal(
+                        store, self.clock, self.quarantine_llm, g, vault=self.cfg.vault, embedder=self.memory.embedder,
+                        arxiv_fetch=self.goal_arxiv, permission=self.autonomy.permission(), trigger=trigger, trace_id=tid)
+            except Exception as e:
+                log.exception("目标 %s 的跟踪失败", g["id"])
+                research_mod.fail_run(store, self.clock, g["id"], f"{type(e).__name__}: {e}")
+                if trigger == "manual":
+                    await self.deliver_user(f"「{g['goal']}」这轮跟踪没跑成（{type(e).__name__}），细节在日志里。", "goal-run")
+                continue
+            results.append(res)
+            if trigger == "manual":       # 用户要的：周报和告警直接回给用户，不再进早报
+                ids = {a["id"] for a in res["alerts"]}
+                texts = [a["text"] for a in research_mod.pending_alerts(store) if a["id"] in ids]
+                ok, _ = await self.deliver_user("\n\n".join([res["digest"], *texts]), "goal-run")
+                if ok:
+                    research_mod.mark_alerts(store, self.clock, ids, "sent")
+                    research_mod.mark_briefed(store, self.clock, {"run_ids": [res["run_id"]]})
+        return results
+
+    @staticmethod
+    def _describe_goal_commit(res: dict) -> str:
+        if not res.get("id"):
+            return f"这份草稿没有建成目标（{res.get('reason')}）。"
+        tail = ((f"研究卡片在知识库 {res['card']}，把假设和实验设计补上，对照会更准。" if res.get("card") else "")
+                + f"每周日夜里查一轮，周一早报里给你周报；想现在就看可以发 /目标 run {res['id']}。"
+                if res["template"] == "research"
+                else "每天的计划会按剩余天数分摊这条路径。")
+        return f"目标已开始：`{res['id']}` {res['goal']}。{tail}/目标 pause {res['id']} 可以随时暂停。"
+
+    def _decision_command(self, arg: str) -> str:
+        """/决定 confirm|discard <预览 id>：只有用户能发（D73 ④），模型只能提议。"""
+        sub, _, rest = arg.partition(" ")
+        pid = rest.strip()
+        if sub in ("confirm", "确认") and pid:
+            try:
+                return self._describe_decision_commit(decisions_mod.commit(self.memory.store, self.clock, pid))
+            except ValueError as e:
+                return str(e)
+        if sub in ("discard", "丢弃") and pid:
+            return "好，不记。" if decisions_mod.discard(self.memory.store, pid) else f"找不到待确认的决定预览 {pid}。"
+        return goals_mod.DECISION_USAGE
+
+    @staticmethod
+    def _describe_decision_commit(res: dict) -> str:
+        if not res.get("id"):
+            return f"这份预览已经处理过了（{res.get('reason')}）。"
+        tail = f"，取代了 #{res['replaced']}" if res.get("replaced") else ""
+        return f"已记下决定 #{res['id']}：{res['conclusion']}{tail}。前提有变时我会提醒你重新考虑。"
 
     @staticmethod
     def _describe_path_commit(res: dict) -> str:
@@ -1821,6 +1993,17 @@ class Gateway:
                     except ValueError:
                         return None
                 return {"discarded": paths_mod.discard_path(self.memory.store, pid)}
+            if kind in ("goal_preview", "decision_preview"):
+                mod = goals_mod if kind == "goal_preview" else decisions_mod
+                pid = str(value.get("preview_id") or "")
+                if value.get("action") == "accept":
+                    try:
+                        if kind == "goal_preview":
+                            return self._commit_goal(pid)
+                        return mod.commit(self.memory.store, self.clock, pid)
+                    except ValueError:
+                        return None
+                return {"discarded": mod.discard(self.memory.store, pid)}
             if kind == "trip_preview":
                 pid = str(value.get("preview_id") or "")
                 if value.get("action") == "accept":
@@ -1872,9 +2055,11 @@ class Gateway:
             if deliver and self.memory.store.get_brief(today, "morning") is not None:
                 return None
             raw_items, cal_info = await self._fetch_daily_inputs()
+            goal_secs = research_mod.brief_sections(self.memory.store)   # D73：置顶告警 + 还没进过早报的周报
             brief = await build_morning_brief(
                 self.cfg, self.memory.store, self.llm, self.quarantine_llm, self.clock,
                 raw_items=raw_items, cal_info=cal_info, embedder=self.memory.embedder,
+                goal_alerts=goal_secs["alerts"], goal_digests=goal_secs["digests"],
             )
             if deliver:
                 sent = await self.deliver_fixed_brief(
@@ -1882,6 +2067,7 @@ class Gateway:
                     card=brief["card"], date_str=brief["date"],
                 )
                 if sent:
+                    research_mod.mark_briefed(self.memory.store, self.clock, goal_secs)
                     await self.report_missed_reminders()
                 return brief if sent else None
             return brief
@@ -1909,6 +2095,11 @@ class Gateway:
             self.write_metrics_snapshot()
         except Exception:
             log.exception("metrics snapshot failed on startup")
+        try:   # 周日夜里电脑没开：开机补跑上一轮（每个目标每周只补一次）
+            if research_mod.due_for_weekly(self.memory.store, self.clock):
+                await self.run_goal_tracking("catch_up")
+        except Exception:
+            log.exception("goal tracking catch-up failed on startup")
         if self.venue_pool_factory is not None and self.memory.store.kv_get("venue_pool_initialized_at") is None:
             self.start_venue_refresh()      # 第一次建池要几分钟到半小时，放后台，不挡开机补发
 
@@ -1982,6 +2173,9 @@ class Gateway:
         for t in trips_mod.due_departures(store, self.clock):
             candidates.append(("trip", f"🧳 出发提醒：{t['goal']}，{fmt_time(t['deadline'])} 出发。"
                                f"草稿见 `/trip show {t['id']}`（车次等未核实，出发前确认）", f"trip_alerted:{t['id']}"))
+        # D73 ⑧：目标告警也排进第 3 条配额，排在截止日和出发之后；没抢到的留着，第二天早报置顶
+        for a in research_mod.pending_alerts(store)[:1]:
+            candidates.append(("goal-alert", a["text"], f"goal_alert:{a['id']}"))
         if not candidates:
             return 0
         now_dt = self.clock.now()
@@ -1994,8 +2188,13 @@ class Gateway:
             return 0
         sent = 0
         for source, msg, kv_key in candidates:
+            if source == "goal-alert" and sent:
+                break                       # 截止日已经用掉了第 3 条，告警顺延
             if await self.deliver_proactive(msg, source, urgent_deadline=True):
-                store.kv_set(kv_key, True)
+                if source == "goal-alert":
+                    research_mod.mark_alerts(store, self.clock, [int(kv_key.split(":")[1])], "sent")
+                else:
+                    store.kv_set(kv_key, True)
                 sent += 1
         return sent
 
@@ -2088,6 +2287,11 @@ class Gateway:
             return
         if job.handler == "venue_refresh":
             await self.refresh_venues()
+            return
+        if job.handler == "goal_weekly":
+            from .learning import run_weekly as learning_weekly
+            learning_weekly(self.memory.store, self.clock)       # D73 ⑫：学习目标的每周检查，不调模型
+            await self.run_goal_tracking("weekly")
             return
         if job.handler == "evening_checkin":
             await self.run_evening_checkin(deliver=True)
@@ -2200,7 +2404,7 @@ class Gateway:
         fixed_sent = self.memory.store.db.execute("SELECT COUNT(*) FROM briefs WHERE date = ?", (today,)).fetchone()[0]
         if fixed_sent > 0:
             if not urgent_deadline:
-                return f"今天已发固定消息 {fixed_sent} 条，只有截止日和出发提醒能占用第 3 条配额"
+                return f"今天已发固定消息 {fixed_sent} 条，只有截止日、出发提醒和目标告警能占用第 3 条配额"
             reserved_fixed = max(0, 2 - fixed_sent)
             if count + reserved_fixed >= cap:
                 return f"第 3 条配额已用完（今天已发 {count} 条，还要给固定消息留 {reserved_fixed} 个位置）"

@@ -112,6 +112,16 @@ async def compose_evening_checkin(store, llm, clock) -> dict:
             lines.append(f"- Skill「{rev['skill']}」上次执行出错：{rev['error']}")
         sections.append("\n".join(lines))
 
+    # D73 ⑭：学习目标每天的量超过上限 / 过了截止日，问延期、缩范围还是加量
+    try:
+        from ..learning import evening_section as goal_section
+        goal_ask = goal_section(store, clock)
+    except Exception as e:
+        log.warning("learning goal evening section failed: %r", e)
+        goal_ask = None
+    if goal_ask:
+        sections.append(goal_ask)
+
     # D41：TTL 到期的任务只问不删
     task_section = evening_section(store, clock, clock.now().tzinfo)
     if task_section:

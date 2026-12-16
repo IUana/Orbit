@@ -17,6 +17,7 @@ from .misconceptions import add_misconception, after_answer, list_open, mark_exp
 from .paths import find_path, match_spot, path_states, spot_lookup
 from .playbooks import check_verbatim, has_active_interview
 from .prereqs import closure, spot_state
+from ..tasks import get_task
 
 log = logging.getLogger("myagent.vault.quiz")
 
@@ -75,7 +76,18 @@ def select_items(store, clock, topic: str = "", *, vault_root: Path | None = Non
         scope, limit = "到期复习", DEFAULT_ITEMS
     else:
         limit = TOPIC_ITEMS
+        from ..learning import acceptance_target, find_goal, goal_for_path, status as goal_status
         path = find_path(store, topic)
+        goal = goal_for_path(store, path["id"]) if path else find_goal(store, topic)
+        if goal and goal["status"] == "active" and goal_status(store, clock, goal)["path_ok"]:
+            # D73 ⑬：路径都达标了 → 一道锁死为“迁移”的验收题，无提示答对才算通过
+            target = acceptance_target(store, clock, goal)
+            it = _item(store, clock, target) if target else None
+            if it:
+                it.update(qtype="transfer", goal_id=goal["id"], misconception_id=None)
+                return f"学习目标「{goal['goal']}」验收", [it]
+        if path is None and goal is not None:
+            path = get_task(store, goal["constraints"].get("path_id") or "")
         if path:
             states = [s for s in path_states(store, clock, path) if not s["ok"]]
             ids = [s["id"] for s in states]
@@ -181,6 +193,9 @@ def next_item(store, clock, *, event_index: int, session_name: str = "", vault_r
             what = {"suspected": "需要确认用户是否真的这样认为", "active": "用户之前答错时暴露的",
                     "repairing": "已经纠正过、现在验证是否真的改过来了"}.get(m["status"], "")
             lines.append(f"这道题要针对一个误解（{what}）：用户曾认为“{m['text']}”。题目要能区分对错理解，但不要在题面里提到这个误解。")
+    if it.get("goal_id"):
+        lines.append("这是学习目标的验收题：换一个用户没见过的新情境（不要用之前讲过或笔记里的例子）。"
+                     "用户要提示就照常先调 quiz_hint 再给，但给了提示这题就不算验收通过，可以如实告诉用户。")
     d = _definition(store, it["spot_id"], vault_root)
     if d:
         lines.append(f"Spot 笔记摘要（出题和判分参考，不要直接念给用户）：{d}")
@@ -247,6 +262,9 @@ def grade(store, clock, *, result: str, quote: str = "", misconception: str = ""
         feedback.append("请现在正面纠正这个误解，讲清正确的理解。")
     elif result in ("incorrect", "partial"):
         feedback.append("请简短讲清正确的理解。")
+    if it.get("goal_id"):          # D73 ⑬：验收题的结果交给学习目标判定
+        from ..learning import record_acceptance
+        feedback.append(record_acceptance(store, clock, it["goal_id"], result=result, hints=it["hints"]))
     it.update(status="graded" if conv else "skipped", result=result)
     st["current"] = None
     store.kv_set(KEY, st)

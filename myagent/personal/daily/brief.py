@@ -351,6 +351,8 @@ async def compose_morning_brief(
     cal_info: dict,
     plan_items: list[dict],
     venues_enabled: bool = False,
+    goal_alerts: list[str] = (),
+    goal_digests: list[str] = (),
 ) -> dict:
     """代码固定拼版面：重点论文（顶会池每天 3 篇 / arXiv 最多 5 篇，配亮点与按钮）+ 最多 5 条中文动态概述 + 今日学习计划。"""
     today_str = clock.now().strftime("%Y-%m-%d")
@@ -364,6 +366,9 @@ async def compose_morning_brief(
     plan_prose = await _write_plan_prose(llm, plan_items, cal_info)
 
     sections: list[str] = [f"### 🌅 AI Security 早报 · {today_str}"]
+    # D73 ⑧：没抢到第 3 条配额的目标告警置顶（文本由代码按隔离分读器的结构化结果拼好）
+    if goal_alerts:
+        sections.append("**⚠️ 目标告警**\n\n" + "\n\n".join(goal_alerts))
 
     # 1. 日程与邮件待办
     sched_lines = ["**📅 今日日程与待办**"]
@@ -398,6 +403,9 @@ async def compose_morning_brief(
     else:
         paper_lines.append("- 今日暂无命中聚焦方向（PII Extraction / Model Memorization / Eval / RSI）的新论文。")
     sections.append("\n".join(paper_lines))
+
+    # D73 ⑨：科研目标的周报（周日夜里那一轮，周一早报带上）
+    sections.extend(goal_digests)
 
     # 3. Builder 与安全动态（Top-5 中文概述）
     news_lines = ["**📡 Builder 与安全动态（Top-5）**"]
@@ -483,6 +491,8 @@ async def build_morning_brief(
     raw_items: list[dict] | None = None,
     cal_info: dict | None = None,
     embedder=None,
+    goal_alerts: list[str] = (),
+    goal_digests: list[str] = (),
 ) -> dict:
     """端到端构建当日早报（支持注入离线 raw_items 与 cal_info）。"""
     src_cfg = load_sources_config(cfg.home, getattr(cfg, "modules", None))
@@ -543,7 +553,7 @@ async def build_morning_brief(
     return await compose_morning_brief(
         store, llm, clock,
         papers=papers, news=news, mail_items=mail_items, cal_info=cal_info, plan_items=plan_items,
-        venues_enabled=src_cfg["venues_enabled"] and not papers_raw,
+        venues_enabled=src_cfg["venues_enabled"] and not papers_raw, goal_alerts=goal_alerts, goal_digests=goal_digests,
     )
 
 

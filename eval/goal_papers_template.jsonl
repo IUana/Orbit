@@ -1,0 +1,2 @@
+{"id": "example-1", "example": true, "card": {"problem": "把这里换成你真实研究卡片的“当前问题”", "hypothesis": "假设", "design": "实验设计", "abandoned": "已放弃的路线"}, "premises": [{"text": "你某个决定的前提", "conclusion": "那个决定的结论"}], "alert_on": ["overlap", "premise"], "title": "论文标题（原样）", "abstract": "论文摘要（原样英文）", "gold": "alert", "why": "为什么这样标（可选）"}
+{"id": "example-2", "example": true, "card": {"problem": "同上"}, "premises": [], "alert_on": ["overlap", "premise"], "title": "另一篇论文", "abstract": "摘要", "gold": "digest", "why": "gold 只能是 alert（该打扰我）/ digest（进周报就行）/ unrelated（无关）"}

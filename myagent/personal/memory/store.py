@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS concept_edges(
 -- 第二阶段：Vault 索引（W4）
 CREATE TABLE IF NOT EXISTS notes(
   path TEXT PRIMARY KEY, note_id TEXT UNIQUE,
-  kind TEXT CHECK(kind IN ('spot','paper','playbook','moc','human')),
+  kind TEXT CHECK(kind IN ('spot','paper','playbook','moc','research','human')),
   title TEXT, hash TEXT, agent_hash TEXT, mtime REAL,
   owner TEXT CHECK(owner IN ('agent','human'))
 );
@@ -146,13 +146,53 @@ CREATE TABLE IF NOT EXISTS llm_usage(
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_trace ON llm_usage(trace_id);
 
--- 第三阶段 R3：任务账本（D41）。trip（R4）、path（D66 学习路径）；TTL 到期不删，晚间询问
+-- 第三阶段 R3：任务账本（D41）。trip（R4）、path（D66 学习路径）、goal（D73 目标，可暂停）；TTL 到期不删，晚间询问
 CREATE TABLE IF NOT EXISTS tasks(
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('trip','path')),
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('trip','path','goal')),
   space TEXT NOT NULL DEFAULT 'study', goal TEXT NOT NULL, deadline REAL,
   constraints_json TEXT NOT NULL DEFAULT '{}', steps_json TEXT NOT NULL DEFAULT '[]',
-  status TEXT NOT NULL CHECK(status IN ('draft','active','done','closed')),
+  status TEXT NOT NULL CHECK(status IN ('draft','active','paused','done','closed')),
   artifacts_json TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL
+);
+
+-- D73 决策记忆：结论 + 理由 + 前提，各自带用户原话。不放进 memories：前提要按条匹配新证据，memories.kind 的 CHECK 也改不动。
+-- 改和删照样是软操作（不变量 4）：取代 = valid_to + superseded_by，撤回 = valid_to + status='retracted'
+CREATE TABLE IF NOT EXISTS decisions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  space TEXT NOT NULL DEFAULT 'study',
+  conclusion TEXT NOT NULL,
+  reasons_json TEXT NOT NULL DEFAULT '[]',
+  premises_json TEXT NOT NULL DEFAULT '[]',
+  goal_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('active','review','superseded','retracted')),
+  review_at REAL,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  valid_to REAL, superseded_by INTEGER,
+  source TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status, space);
+
+-- D73 ② 科研跟踪：每个目标看过的论文（粗筛没选上的也记，下周不再重复看）、告警、每轮运行记录。
+-- 标题 / 摘要只给代码（关键词、向量、依据核对）和隔离分读器用；relation / evidence / note / options / premises
+-- 是隔离分读器的输出，已由代码限长、隐去链接和标识符、核对过依据确实出自摘要原文
+CREATE TABLE IF NOT EXISTS goal_papers(
+  goal_id TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('venue','arxiv')),
+  title TEXT, url TEXT, abstract TEXT, published REAL, seen_at REAL NOT NULL, run_id INTEGER,
+  stage TEXT NOT NULL CHECK(stage IN ('skipped','judged','failed')), coarse REAL,
+  relation TEXT, evidence TEXT, note TEXT, options_json TEXT NOT NULL DEFAULT '[]',
+  premises_json TEXT NOT NULL DEFAULT '[]', written INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(goal_id, key)
+);
+CREATE TABLE IF NOT EXISTS goal_alerts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id TEXT NOT NULL, paper_key TEXT,
+  kind TEXT NOT NULL CHECK(kind IN ('overlap','method','premise')), text TEXT NOT NULL, created_at REAL NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','sent','briefed')), delivered_at REAL
+);
+CREATE TABLE IF NOT EXISTS goal_runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id TEXT NOT NULL, trigger TEXT, started_at REAL NOT NULL,
+  finished_at REAL, candidates INTEGER NOT NULL DEFAULT 0, judged INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0, alerts INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
+  status TEXT, error TEXT, digest TEXT, briefed_at REAL
 );
 
 -- 第三阶段 R3：记账（D39）。账目不是记忆：不进 facts 抽取，undo 直接删最近一笔
@@ -236,6 +276,7 @@ class MemoryStore:
         self.db.row_factory = sqlite3.Row
         self._migrate_items_source(path)
         self._migrate_tasks_kind(path)
+        self._migrate_notes_kind(path)
         self.db.executescript(SCHEMA)
         for table in SPACE_COLUMNS:
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
@@ -295,13 +336,15 @@ class MemoryStore:
             raise
 
     def _migrate_tasks_kind(self, path) -> None:
-        """D66：tasks.kind 的 CHECK 加上 'path'。和 D63 一样只能重建表：先备份成 .bak-before-d66，事务里做。"""
+        """tasks 的 CHECK 只能靠重建表来改：D66 加 kind='path'，D73 加 kind='goal' 和 status='paused'。
+
+        和 D63 一样先把整个库备份成 .bak-before-d73，迁移在一个显式事务里做，失败回滚。"""
         row = self.db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").fetchone()
-        if row is None or "'path'" in (row["sql"] or ""):
+        if row is None or ("'goal'" in (row["sql"] or "") and "'paused'" in (row["sql"] or "")):
             return
         src = Path(str(path))
         if src.is_file():
-            bak = src.with_name(src.name + ".bak-before-d66")
+            bak = src.with_name(src.name + ".bak-before-d73")
             if not bak.exists():
                 backup = sqlite3.connect(str(bak))
                 try:
@@ -312,16 +355,48 @@ class MemoryStore:
         self.db.execute("BEGIN")
         try:
             self.db.execute("DROP VIEW IF EXISTS task_view")     # 视图引用了 tasks，__init__ 随后重建
-            self.db.execute("DROP TABLE IF EXISTS tasks_d66")
-            self.db.execute("""CREATE TABLE tasks_d66(
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('trip','path')),
+            self.db.execute("DROP TABLE IF EXISTS tasks_d73")
+            self.db.execute("""CREATE TABLE tasks_d73(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('trip','path','goal')),
   space TEXT NOT NULL DEFAULT 'study', goal TEXT NOT NULL, deadline REAL,
   constraints_json TEXT NOT NULL DEFAULT '{}', steps_json TEXT NOT NULL DEFAULT '[]',
-  status TEXT NOT NULL CHECK(status IN ('draft','active','done','closed')),
+  status TEXT NOT NULL CHECK(status IN ('draft','active','paused','done','closed')),
   artifacts_json TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL)""")
-            self.db.execute(f"INSERT INTO tasks_d66({cols}) SELECT {cols} FROM tasks")
+            self.db.execute(f"INSERT INTO tasks_d73({cols}) SELECT {cols} FROM tasks")
             self.db.execute("DROP TABLE tasks")
-            self.db.execute("ALTER TABLE tasks_d66 RENAME TO tasks")
+            self.db.execute("ALTER TABLE tasks_d73 RENAME TO tasks")
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def _migrate_notes_kind(self, path) -> None:
+        """D73：notes.kind 加上 'research'（Research/ 研究卡片）。notes 存着 agent_hash / owner，不能删了重扫，
+        所以和 tasks 一样重建表搬数据；先备份成 .bak-before-d73-notes，显式事务，失败回滚。"""
+        row = self.db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes'").fetchone()
+        if row is None or "'research'" in (row["sql"] or ""):
+            return
+        src = Path(str(path))
+        if src.is_file():
+            bak = src.with_name(src.name + ".bak-before-d73-notes")
+            if not bak.exists():
+                backup = sqlite3.connect(str(bak))
+                try:
+                    self.db.backup(backup)
+                finally:
+                    backup.close()
+        cols = "path, note_id, kind, title, hash, agent_hash, mtime, owner"
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute("DROP TABLE IF EXISTS notes_d73")
+            self.db.execute("""CREATE TABLE notes_d73(
+  path TEXT PRIMARY KEY, note_id TEXT UNIQUE,
+  kind TEXT CHECK(kind IN ('spot','paper','playbook','moc','research','human')),
+  title TEXT, hash TEXT, agent_hash TEXT, mtime REAL,
+  owner TEXT CHECK(owner IN ('agent','human')))""")
+            self.db.execute(f"INSERT INTO notes_d73({cols}) SELECT {cols} FROM notes")
+            self.db.execute("DROP TABLE notes")
+            self.db.execute("ALTER TABLE notes_d73 RENAME TO notes")
             self.db.execute("COMMIT")
         except Exception:
             self.db.execute("ROLLBACK")

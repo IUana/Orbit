@@ -48,8 +48,9 @@ def _parse_ts(text: str | None) -> float:
         return 0.0
 
 
-def parse_arxiv_atom(xml_text: str, *, security_keywords: list[str] | None = None) -> list[dict]:
-    """解析 arXiv Atom XML 并严格按关键词过滤（仅保留聚焦方向论文）。"""
+def parse_arxiv_atom(xml_text: str, *, security_keywords: list[str] | None = None,
+                     categories: set[str] | None = SEC_CATS) -> list[dict]:
+    """解析 arXiv Atom XML 并严格按关键词过滤（仅保留聚焦方向论文）。categories=None 时不限分类（D73 按目标查询）。"""
     kws = [str(k).strip() for k in (security_keywords if security_keywords is not None else DEFAULT_SECURITY_KEYWORDS) if str(k).strip()]
     root = ET.fromstring(xml_text)
     items: list[dict] = []
@@ -74,7 +75,7 @@ def parse_arxiv_atom(xml_text: str, *, security_keywords: list[str] | None = Non
         cat_set = set(cats)
         haystack = f"{title}\n{summary}"
         kw_hits = match_keywords(haystack, kws)
-        allowed_cat = (not cat_set) or bool(cat_set & SEC_CATS)
+        allowed_cat = categories is None or (not cat_set) or bool(cat_set & categories)
         if not (allowed_cat and kw_hits):
             continue
 
@@ -121,6 +122,32 @@ async def fetch_arxiv(keywords: list[str] | None = None, *, max_results: int = 3
         if isinstance(xml_text, bytes):
             xml_text = xml_text.decode("utf-8", errors="replace")
     return parse_arxiv_atom(xml_text, security_keywords=keywords)
+
+
+async def fetch_arxiv_window(keywords: list[str], since: datetime, until: datetime, *, max_results: int = 50,
+                             opener=None) -> list[dict]:
+    """D73 ⑥：一个科研目标每周用自己的检索词查一次 arXiv 官方 API（只读，只取这段时间里提交的）。
+
+    不限分类：用户的课题不一定在 cs.CR / cs.CL 里；关键词门槛照旧由代码在标题 + 摘要上再过一遍。
+    时间窗按 UTC 写进 submittedDate（arXiv 的约定）。"""
+    kws = [str(k).strip() for k in keywords if str(k).strip()][:8]
+    if not kws:
+        return []
+    utc = lambda d: d.astimezone(timezone.utc).strftime("%Y%m%d%H%M")
+    kw_clause = " OR ".join(f'all:"{k}"' for k in kws)
+    q = urllib.parse.urlencode({
+        "search_query": f"({kw_clause}) AND submittedDate:[{utc(since)} TO {utc(until)}]",
+        "start": 0, "max_results": int(max_results), "sortBy": "submittedDate", "sortOrder": "descending",
+    })
+    url = f"https://export.arxiv.org/api/query?{q}"
+    if opener is None:
+        xml_text = await asyncio.to_thread(_urlopen_text, url)
+    else:
+        res = opener(url)
+        xml_text = await res if inspect.isawaitable(res) else res
+        if isinstance(xml_text, bytes):
+            xml_text = xml_text.decode("utf-8", errors="replace")
+    return parse_arxiv_atom(xml_text, security_keywords=kws, categories=None)
 
 
 def _norm(title: str) -> str:

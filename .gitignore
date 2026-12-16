@@ -13,3 +13,6 @@ desktop/node_modules/
 desktop/dist/
 # 完整对话归档，含个人信息，不进公开仓库
 .agents/claude-sessions/
+
+# D73 评测：用户拿真实研究卡片标的论文（未发表的课题内容，不进仓库也不进公开导出）
+eval/goal_papers_labeled.jsonl

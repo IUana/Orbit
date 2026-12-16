@@ -337,10 +337,46 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .step { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
 .step.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, var(--line)); }
+.step.today { border-color: var(--accent); color: var(--text); }
+
+/* 目标页（D73 ⑰） */
+.goal { border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
+.goal:hover { background: var(--side); }
+.goal.active { background: var(--side-active); }
+.goal.dim { opacity: .6; }
+.goal-top { display: flex; gap: 8px; align-items: center; }
+.goal-top .title { flex: 1; min-width: 0; font-size: 14.5px; overflow-wrap: anywhere; }
+.goal-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: -6px 0 8px; }
+.goal-actions .grow { flex: 1; }
+.goal-actions select.level { width: auto; padding: 2px 8px; font-size: 13px; }
+.goal-actions .btn { display: inline-flex; align-items: center; gap: 2px; }
+.goal-sec { margin-top: 6px; }
+.goal-sec .empty { font-size: 13.5px; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 16px; font-size: 13.5px; }
+.kv > div { display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.alert-card { border: 1px solid color-mix(in srgb, var(--bad) 30%, var(--line)); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.alert-text { white-space: pre-wrap; font: inherit; font-size: 13.5px; margin: 6px 0 8px; overflow-wrap: anywhere; }
+.card-secs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13.5px; margin: 8px 0 0; }
+.card-secs dt { color: var(--muted); }
+.card-secs dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.papers { display: flex; flex-direction: column; gap: 8px; }
+.paper { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
+.paper.rel-overlap { border-left-color: var(--bad); }
+.paper.rel-method { border-left-color: var(--accent); }
+.paper-top { display: flex; gap: 8px; align-items: baseline; }
+.paper-top .title { font-size: 14px; overflow-wrap: anywhere; }
+.paper .evidence { font-size: 13px; font-style: italic; margin: 2px 0; overflow-wrap: anywhere; }
+.timeline { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.timeline .dec { border-left: 2px solid var(--good); padding-left: 10px; }
+.timeline .dec.st-review { border-left-color: var(--warn); }
+.timeline .dec.st-superseded, .timeline .dec.st-retracted { border-left-color: var(--line); opacity: .7; }
+table.runs { border-collapse: collapse; font-size: 13px; width: 100%; }
+table.runs th, table.runs td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.runs th { color: var(--muted); font-weight: 500; }
 
 /* ---------- 知识库 ---------- */
 .split { display: flex; gap: 20px; flex: 1; min-height: 0; }
-#kb-list { width: 330px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
+#kb-list, #goals-list { width: 330px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
 .spot { border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
 .spot:hover { background: var(--side); }
 .spot.active { background: var(--side-active); }
@@ -348,10 +384,10 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .spot-top .title { flex: 1; min-width: 0; font-size: 14.5px; }
 .spot-top .lvl { font-size: 12px; color: var(--muted); }
 .spot-meta { display: flex; gap: 6px; margin-top: 2px; }
-#kb-detail { flex: 1; min-width: 0; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 26px; }
-#kb-detail h2 { margin: 0 0 8px; font-size: 24px; }
-#kb-detail .meta { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 13px; }
-#kb-detail h4 { display: flex; align-items: center; gap: 6px; margin: 22px 0 6px; color: var(--muted); font-size: 14px; }
+#kb-detail, #goals-detail { flex: 1; min-width: 0; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 26px; }
+#kb-detail h2, #goals-detail h2 { margin: 0 0 8px; font-size: 24px; }
+#kb-detail .meta, #goals-detail .meta { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 13px; }
+#kb-detail h4, #goals-detail h4 { display: flex; align-items: center; gap: 6px; margin: 22px 0 6px; color: var(--muted); font-size: 14px; }
 .events { margin: 0; padding-left: 1.2em; font-size: 13.5px; }
 
 /* ---------- 设置 ---------- */
@@ -408,7 +444,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
   .field { grid-template-columns: 1fr; }
   .field .help { grid-column: 1; }
   .split { flex-direction: column; }
-  #kb-list { width: auto; max-height: 40vh; }
+  #kb-list, #goals-list { width: auto; max-height: 40vh; }
 }
 
 /* ---------- 启动页与标语（D72 Orbit） ---------- */

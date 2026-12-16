@@ -113,7 +113,7 @@ async def run_personal(foreground: bool = True):
         print(f"已经有一个网关在用 {cfg.home}（orbit status 查看）。")
         return
     log_path = setup_logging(cfg.home)
-    if cfg.vault:       # 内置知识库（D70 ⑤）：首启建好 agent 的四个目录；已有 Vault 只补缺的目录，别的不碰
+    if cfg.vault:       # 内置知识库（D70 ⑤）：首启建好 agent 的五个目录；已有 Vault 只补缺的目录，别的不碰
         from .personal.vault.kb import ensure_knowledge_base
         try:
             ensure_knowledge_base(cfg.vault)
@@ -144,8 +144,11 @@ async def run_personal(foreground: bool = True):
         channels["feishu"] = FeishuChannel(cfg.feishu_app_id, cfg.feishu_app_secret, cfg.owner_open_id)
     channels["local"] = LocalServer(cfg.home, cfg.local_port)
     from .personal.daily.venue_pool import VenuePool
+    from .personal.daily.sources.arxiv import fetch_arxiv_window
+    papers_on = "papers" in getattr(cfg, "modules", {"papers"})        # 论文模块关了就不按目标查 arXiv
     gateway = Gateway(cfg, main_llm, memory, clock, channels, quarantine_llm=quarantine_llm,
-                      venue_pool_factory=VenuePool, setup_missing=missing)
+                      venue_pool_factory=VenuePool, goal_arxiv=fetch_arxiv_window if papers_on else None,
+                      setup_missing=missing)
     try:
         await gateway.run_forever()
     finally:

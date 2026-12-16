@@ -118,7 +118,8 @@ class FeishuChannel:
             if fut:
                 self.loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(choice))
             return P2CardActionTriggerResponse({"toast": {"type": "info", "content": LABELS.get(choice, "已处理")}})
-        if kind in ("brief_feedback", "vault_preview", "path_preview", "suggestion", "config_undo"):
+        if kind in ("brief_feedback", "vault_preview", "path_preview", "suggestion", "config_undo",
+                    "goal_preview", "decision_preview"):
             # 不阻塞飞书 3 秒回调窗口：立即交回事件循环处理并返 toast
             self.loop.call_soon_threadsafe(self.gateway.on_card_action, dict(value))
             action = value.get("action", "")
