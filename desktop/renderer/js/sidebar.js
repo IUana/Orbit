@@ -13,6 +13,8 @@ export function initSidebar(pageSwitcher) {
     navItem('chat', '对话', 'chat'),
     navItem('tasks', '任务', 'tasks'),
     navItem('goals', '目标', 'target'),
+    navItem('memory', '记忆', 'memory'),
+    navItem('labels', '论文标注', 'tag'),
     navItem('kb', '知识库', 'book'));
   $('#settings-btn').replaceChildren(icon('gear', 18));
   $('#settings-btn').addEventListener('click', () => showPage('settings'));
@@ -29,6 +31,9 @@ function navItem(page, label, ic) {
   } },
     icon(ic, 18), h('span', { text: label }));
 }
+
+// 别的页面要跳页（比如记忆页“打开那次对话”）时用，和点侧栏一样
+export function openPage(page) { showPage(page); }
 
 export function markPage(page) {
   for (const b of document.querySelectorAll('.nav-item')) b.classList.toggle('active', b.dataset.page === page);

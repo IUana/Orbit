@@ -11,6 +11,7 @@
 
     python -m eval.goal_tracking --out runs/goal/run1.jsonl          # 20 + 标注条数 次隔离模型调用
     python -m eval.goal_tracking --rescore runs/goal/run1.jsonl
+    python -m eval.goal_tracking --from-db --out runs/goal/run2.jsonl   # D74：用户标注集改从桌面端标注页取
 """
 import argparse
 import asyncio
@@ -150,12 +151,30 @@ def all_cases(papers: Path = PAPER_CASES) -> list[dict]:
             + [{**c, "set": "papers", "id": f"paper-{c['id']}"} for c in load(papers)])
 
 
+def export_from_db(path: Path) -> None:
+    """把标注页的“目标相关度”标注拼成用例写进 path（覆盖），只读真实库（拷到临时目录再开）。"""
+    from eval.recommend import snapshot_store
+    from myagent.personal.config import Config
+    from myagent.personal.daily.labeling import goal_cases
+    from myagent.personal.settings import load_env
+    load_env()
+    cfg = Config.from_env()
+    with snapshot_store(cfg.home / "memory.db") as store:
+        cases = goal_cases(store, cfg.vault)
+    path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases), encoding="utf-8")
+    print(f"从标注页导出 {len(cases)} 条到 {path}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("runs/goal/run.jsonl"))
     ap.add_argument("--papers", type=Path, default=PAPER_CASES)
     ap.add_argument("--rescore", type=Path)
+    ap.add_argument("--from-db", action="store_true",
+                    help="D74：用户标注集从 PA_HOME/memory.db 的标注页数据拼（研究卡片读 PA_VAULT），先写到 --papers")
     args = ap.parse_args()
+    if args.from_db:
+        export_from_db(args.papers)
     cases = all_cases(args.papers)
     if args.rescore:
         rows = rescore(args.rescore, cases)

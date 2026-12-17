@@ -51,16 +51,17 @@ class Retriever:
 
     async def search(self, query, *, k=8, kinds=("fact", "episode", "reflection"), include_expired=False,
                      min_relevance=0.0, touch=True, log=True, kind_caps: dict | None = None,
-                     spaces=_UNSET) -> list[Hit]:
+                     spaces=_UNSET, via: str = "recall") -> list[Hit]:
         """kind_caps 限制某一层最多出现几条（比如召回里反思最多 2 条），名额让给下一名。
-        spaces：只在这些空间里找（D40）。不传时取当前任务的 READ_SPACES（space_scope 设定），默认不过滤。"""
+        spaces：只在这些空间里找（D40）。不传时取当前任务的 READ_SPACES（space_scope 设定），默认不过滤。
+        via：记进召回日志，区分每轮自动召回（recall）和模型自己调 memory_search（tool），D74 ⑦。"""
         if spaces is _UNSET:
             spaces = READ_SPACES.get()
         spaces = tuple(spaces) if spaces is not None else None
         ids, matrix = self.store.vectors(kinds, include_expired, spaces=spaces)
         if not ids:
             if log:   # 空库也记一笔：召回命中率（D46）的分母要包含没命中的请求
-                self.store.log_recall(query, [], spaces)
+                self.store.log_recall(query, [], spaces, via=via)
             return []
         qv = (await self.embedder.embed([query]))[0]
         cos = matrix @ qv
@@ -95,7 +96,7 @@ class Retriever:
         if log:
             self.store.log_recall(query, [{"id": h.id, "kind": h.kind, "text": h.text[:200], "space": h.space,
                                            "score": round(h.score, 3), **{k2: round(v, 3) for k2, v in h.parts.items()}}
-                                          for h in hits], spaces)
+                                          for h in hits], spaces, via=via)
         return hits
 
 

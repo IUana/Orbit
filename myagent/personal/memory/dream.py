@@ -218,6 +218,7 @@ async def generate_dream_proposal(
     *,
     min_new_memories: int = 3,
     force: bool = False,
+    embedder=None,
 ) -> dict | None:
     """分析近期可信记忆并生成待确认画像提案；无有效变更时返回 None。"""
     trusted = collect_trusted_memories(store)
@@ -236,6 +237,12 @@ async def generate_dream_proposal(
     data = parse_json(raw)
     valid_ids = {m["id"] for m in trusted}
     ops = _validate_ops(store, data.get("ops", []), lines_map=lines_map, valid_evidence_ids=valid_ids, today_str=today_str)
+    if embedder is not None and ops:
+        # D74 ⑥：和用户否认过的推断相似的画像条目不进提案（不调模型，只比向量）
+        from . import denials
+        texts = [op["text"] for op in ops if op.get("text")]
+        vecs = dict(zip(texts, await embedder.embed(texts))) if texts else {}
+        ops = [op for op in ops if not (op.get("text") and denials.check(store, op["text"], vecs[op["text"]], actor="dream"))]
 
     max_id = max(m["id"] for m in trusted)
     store.kv_set(_CURSOR_KEY, max_id)

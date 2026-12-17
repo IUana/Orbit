@@ -4,13 +4,15 @@ import { on, state } from './gw.js';
 import { closeMenus, loadHistory, renderPermission, sys } from './chat.js';
 import { loadGoals } from './goals.js';
 import { loadKb } from './kb.js';
+import { loadLabels } from './labels.js';
+import { loadMemory } from './memory.js';
 import { applyTheme, loadSettings, savedTheme } from './settings.js';
 import { initSidebar, markPage } from './sidebar.js';
 import { loadTasks } from './tasks.js';
 import { checkWizard } from './wizard.js';
 import { icon } from './dom.js';
 
-const loaders = { tasks: loadTasks, goals: loadGoals, kb: loadKb, settings: loadSettings };
+const loaders = { tasks: loadTasks, goals: loadGoals, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
 let current = 'chat';
 
 // 启动页（D72）：第一次收到 welcome 就淡出；连不上（error / disconnected）也收起，不然错误提示被盖住

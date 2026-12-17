@@ -15,13 +15,16 @@
 
     python -m eval.recommend                       # 读 PA_HOME/memory.db；hybrid 用 .env 的 EMB_*（只读 .env，不打印）
     python -m eval.recommend --no-hybrid           # 不调 embedding，只比 keyword / lexical
+    python -m eval.recommend --labels              # D74：在桌面端标注页的标注集上比五种排序（见 daily/labeling.py）
 """
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import random
 import sqlite3
+import tempfile
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -88,6 +91,42 @@ def labels(feedback: list[dict]) -> dict[int, int]:
         elif f["action"] in NEGATIVE:
             out[f["item_id"]] = 0
     return out
+
+
+@contextlib.contextmanager
+def snapshot_store(db_path: Path):
+    """把真实的 memory.db 只读拷一份到临时目录再开 MemoryStore（开库会跑迁移，不能碰原库），用完删掉，
+    免得用户的记忆库副本留在 runs/ 里。"""
+    from myagent.personal.clock import Clock
+    from myagent.personal.memory.store import MemoryStore
+    with tempfile.TemporaryDirectory() as tmp:
+        snap = Path(tmp) / "memory.db"
+        src = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+        dst = sqlite3.connect(snap)
+        try:
+            src.backup(dst)
+        finally:
+            src.close()
+            dst.close()
+        store = MemoryStore(snap, Clock())
+        try:
+            yield store
+        finally:
+            store.db.close()
+
+
+def run_labels(db_path: Path, home: Path, embedder, out: Path) -> str:
+    """D74 A3：标注集评测。门槛和读表说明都在 labeling.report 里。"""
+    from myagent.personal.daily import labeling
+    from myagent.personal.daily.sources import load_sources_config
+    with snapshot_store(db_path) as store:
+        res = asyncio.run(labeling.evaluate(store, keywords=load_sources_config(home)["keywords"], embedder=embedder))
+    text = labeling.report(res)
+    from myagent.personal.clock import Clock
+    stamp = Clock().now().strftime("%Y%m%d-%H%M%S")
+    (out / f"labels-{stamp}.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / f"labels-{stamp}.md").write_text(text, encoding="utf-8")
+    return text
 
 
 # ---------------- 回放 ----------------
@@ -219,6 +258,7 @@ def main():
     ap.add_argument("--db", help="默认 PA_HOME/memory.db（只读打开）")
     ap.add_argument("--no-hybrid", action="store_true")
     ap.add_argument("--positive-only", action="store_true", help="画像只用正反馈（D63 顶会论文池的线上配置）")
+    ap.add_argument("--labels", action="store_true", help="D74：改用标注页的标注集评测五种排序")
     ap.add_argument("--out", default="runs/rec")
     args = ap.parse_args()
     from dotenv import load_dotenv
@@ -234,6 +274,9 @@ def main():
         from myagent.personal.memory.store import MemoryStore
         from eval.robust import Robust
         embedder = Robust(OpenAICompatEmbedder(cache=MemoryStore(out / "emb_cache.db", Clock())))   # 缓存在 runs/ 下，不碰 PA_HOME
+    if args.labels:
+        print(run_labels(Path(args.db) if args.db else home / "memory.db", home, embedder, out))
+        return
     rows = asyncio.run(replay(data, embedder=embedder, positive_only=args.positive_only))
     lab = labels(data["feedback"])
     meta = {"数据": f"{len(data['briefs'])} 份早报，{len(lab)} 篇论文有标注（正例 {sum(lab.values())}，"

@@ -457,3 +457,54 @@ table.runs th { color: var(--muted); font-weight: 500; }
 .splash-name { font-family: var(--serif); font-size: 34px; letter-spacing: 6px; text-transform: uppercase; }
 .slogan { font-family: var(--serif); font-style: italic; color: var(--muted); font-size: 15px; letter-spacing: .3px; margin: 0; }
 .dialog .slogan { margin: -2px 0 12px; }
+
+/* 论文标注页（D74 A3） */
+.faint { color: var(--faint); }
+.pill.good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
+#labels-stats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 18px; font-size: 13px; }
+.label-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 13px; }
+.label-progress .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--side-active); overflow: hidden; }
+.label-progress .bar i { display: block; height: 100%; background: var(--text); opacity: .55; }
+.label-paper { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 26px; }
+.label-paper h2 { margin: 6px 0 12px; font-size: 22px; line-height: 1.35; }
+.label-paper .abstract { white-space: pre-wrap; line-height: 1.7; margin: 0 0 10px; }
+.label-paper .faint { word-break: break-all; }
+.label-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 0; font-size: 13.5px; }
+.label-goal select { max-width: 260px; }
+.btn.toggle.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.label-actions { margin-top: 16px; align-items: center; }
+.label-actions .undo { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.label-intro p { margin: 6px 0; }
+.label-intro .btn { margin-top: 10px; }
+
+/* 记忆页（D74 ④） */
+#memory-tools { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 16px; }
+.memory-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.memory-filters select { width: auto; }
+.memory-filters input[type=search] { flex: 1; min-width: 180px; max-width: 360px; }
+#memory-body { display: flex; flex-direction: column; gap: 10px; }
+.mem-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px; }
+.mem-card.dim { opacity: .6; }
+.mem-text { white-space: pre-wrap; line-height: 1.6; }
+.mem-quote { margin: 6px 0 0; padding: 2px 0 2px 10px; border-left: 3px solid var(--line); color: var(--muted); font-size: 13.5px; white-space: pre-wrap; }
+.mem-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
+.mem-actions { margin-top: 8px; }
+.mem-actions select { width: auto; font-size: 13px; padding: 3px 8px; }
+.mem-evidence { margin-top: 6px; color: var(--muted); }
+.mem-evidence ul, .mem-block ul, .mem-section ol, .mem-denials ul { margin: 4px 0; padding-left: 20px; }
+.mem-section { background: var(--side); border-radius: 14px; padding: 12px 18px; }
+.mem-section h4, .mem-sub { margin: 6px 0; font-size: 14px; color: var(--muted); }
+.mem-block { margin: 6px 0; }
+.mem-denials { font-size: 13.5px; }
+.mem-denials li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.mem-edit { width: 100%; resize: vertical; margin-bottom: 6px; }
+button.link { border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.btn.danger { color: var(--bad); }
+#memory-body .more { align-self: center; }
+
+/* 对话里的“本轮参考了 N 条记忆”（D74 ⑦） */
+.tools.refs { margin-top: -4px; }
+.refs-detail .ref { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 3px 0; }
+.refs-detail .ref-text { flex: 1; min-width: 200px; }
+.mem-card { transition: box-shadow .3s; }
+.mem-card.hl { box-shadow: 0 0 0 2px var(--accent); }

@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS recalls(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, query TEXT NOT NULL, results TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS emb_cache(key TEXT PRIMARY KEY, vec BLOB NOT NULL);
+-- D74 ⑥ 用户否认过的推断：文本 + 单位向量，归纳和 /dream 产出相似的结论时由代码挡掉（memory/denials.py）
+CREATE TABLE IF NOT EXISTS memory_denials(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, memory_id INTEGER, text TEXT NOT NULL, embedding BLOB NOT NULL,
+  space TEXT, reason TEXT, created_at REAL NOT NULL, hits INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS concepts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL,
@@ -195,6 +200,17 @@ CREATE TABLE IF NOT EXISTS goal_runs(
   status TEXT, error TEXT, digest TEXT, briefed_at REAL
 );
 
+-- D74 A3 论文标注：只给评测用，不进推荐画像（排序永远读不到这两张表）。origin 记这篇是怎么抽到的
+-- （random / pool:<排序方式>），界面不显示；goal 标注导出成 G2 评测集
+CREATE TABLE IF NOT EXISTS paper_labels(
+  key TEXT PRIMARY KEY, interest TEXT NOT NULL CHECK(interest IN ('yes','no','skip')),
+  origin TEXT NOT NULL, batch TEXT, ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_goal_labels(
+  key TEXT NOT NULL, goal_id TEXT NOT NULL, label TEXT NOT NULL CHECK(label IN ('alert','digest','unrelated')),
+  ts REAL NOT NULL, PRIMARY KEY(key, goal_id)
+);
+
 -- 第三阶段 R3：记账（D39）。账目不是记忆：不进 facts 抽取，undo 直接删最近一笔
 CREATE TABLE IF NOT EXISTS ledger(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, amount REAL NOT NULL,
@@ -282,6 +298,11 @@ class MemoryStore:
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if "space" not in cols:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN space TEXT NOT NULL DEFAULT 'study'")
+        # D74 ⑦：召回日志对上是哪个会话的哪一轮、是自动召回还是模型自己 memory_search 查的
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(recalls)")}
+        for col, typ in (("session", "TEXT"), ("turn", "INTEGER"), ("via", "TEXT")):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE recalls ADD COLUMN {col} {typ}")
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(mastery_events)")}
         for col, typ in MASTERY_COLUMNS.items():
             if col not in cols:
@@ -521,6 +542,13 @@ class MemoryStore:
             if self.fts:
                 self.db.execute("DELETE FROM memories_fts WHERE rowid = ?", (mem_id,))
             self.db.execute("UPDATE memory_events SET old_text = NULL, new_text = NULL WHERE memory_id = ?", (mem_id,))
+            # D74：召回日志里每条命中存着 200 字的文本快照，否认表存着原文和向量——都要一起抹掉，否则“真删”不真
+            for r in self.db.execute("SELECT id, results FROM recalls WHERE results LIKE ?", (f'%"id": {int(mem_id)}%',)).fetchall():
+                hits = json.loads(r["results"] or "[]")
+                if any(h.get("id") == mem_id for h in hits):
+                    hits = [{**h, "text": "[已遗忘]"} if h.get("id") == mem_id else h for h in hits]
+                    self.db.execute("UPDATE recalls SET results = ? WHERE id = ?", (json.dumps(hits, ensure_ascii=False), r["id"]))
+            self.db.execute("DELETE FROM memory_denials WHERE memory_id = ?", (mem_id,))
             self.version += 1
             self.log("FORGET", mem_id, None, None, actor)
 
@@ -600,16 +628,18 @@ class MemoryStore:
         return [dict(r) for r in self.db.execute("SELECT * FROM memory_events ORDER BY id DESC LIMIT ?", (limit,))]
 
     # ---------- 召回日志：/inspect 用来展示“这次请求注入了哪些记忆、各自几分” ----------
-    def log_recall(self, query, hits, spaces=None):
+    def log_recall(self, query, hits, spaces=None, *, via="recall"):
         """spaces 是这次召回的过滤条件（逗号拼接）；空间泄漏率（D46）拿它和每条结果的 space 对比。
 
         query 是用户这一轮的原话：命中密钥 / 证件号 / 公司边界词时脱敏后再落库（不变量 10）。
         12-12 防呆测试发现：用户说“记住我的 API key：sk-…”时模型拒绝了、记忆也没写，但召回日志把原话明文存进了 memory.db。"""
+        from ...agent import CURRENT_RUN
         query = self.redact_sensitive(query)
+        run = CURRENT_RUN.get() or {}
         with self.db:
-            self.db.execute("INSERT INTO recalls(ts, query, results, space) VALUES (?, ?, ?, ?)",
+            self.db.execute("INSERT INTO recalls(ts, query, results, space, session, turn, via) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             (self.clock.time(), query, json.dumps(hits, ensure_ascii=False),
-                             ",".join(spaces) if spaces is not None else "*"))
+                             ",".join(spaces) if spaces is not None else "*", run.get("session"), run.get("turn"), via))
 
     def recalls(self, limit=20) -> list[dict]:
         rows = self.db.execute("SELECT * FROM recalls ORDER BY id DESC LIMIT ?", (limit,)).fetchall()

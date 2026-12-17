@@ -114,7 +114,7 @@ COMMANDS = [
     ("/new", "开始新会话，旧会话后台整理进长期记忆"),
     ("/stop", "停止正在运行的任务"),
     ("/space", "查看或切换空间：/space 学习|生活|差旅"),
-    ("/memory", "记忆：search 词 | off | on | disable id | enable id | edit id 文本 | space id 空间 | export | forget id"),
+    ("/memory", "记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 空间 | export | forget id"),
     ("/profile", "用户画像：查看、编号编辑、init 冷启动、import"),
     ("/dream", "画像归并提案：生成、查看、确认"),
     ("/brief", "立即生成一份早报（不发送）；/brief show [YYYY-MM-DD] 看已发的"),
@@ -668,8 +668,10 @@ class Gateway:
                 path = hist.session_path(sessions_dir, msg.get("session") or None, current)
                 events = self.main_agent().session.events if path == current else Session(path).events
                 before = msg.get("before")
+                from .memory_view import refs_by_turn
+                refs = refs_by_turn(self.memory.store, path.name)
                 out = {"type": "history", "session": None if path == current else path.name,
-                       **hist.page(hist.items(events), int(before) if before is not None else None,
+                       **hist.page(hist.items(events, refs), int(before) if before is not None else None,
                                    int(msg.get("limit") or hist.PAGE))}
             elif kind == "history_sessions":
                 out = {"type": "history_sessions", "sessions": hist.list_sessions(sessions_dir, current)}
@@ -729,6 +731,93 @@ class Gateway:
                 out = {"type": "goal_result", "text": text, **goal_view.overview(store, self.clock, self.autonomy.permission())}
             else:
                 raise ValueError(f"不认识的目标请求：{kind}")
+        except (ValueError, ToolError) as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
+
+    async def _send_refs(self, channel: str, agent, turn: int):
+        """D74 ⑦：回复发出去之后告诉桌面端这一轮参考了几条记忆（只有本机渠道接这个；飞书不发）。"""
+        ch = self.channels.get(channel)
+        if not hasattr(ch, "send_refs"):
+            return
+        from .memory_view import refs_by_turn
+        try:
+            n = refs_by_turn(self.memory.store, agent.session.path.name).get(turn, 0)
+            if n:
+                await ch.send_refs(agent.session.path.name, turn, n)
+        except Exception:       # 只是个展示，失败不影响对话
+            log.exception("发送记忆引用数失败")
+
+    MEMORY_ACTIONS = ("edit", "disable", "enable", "space", "forget", "deny")
+
+    async def memory_request(self, msg: dict) -> dict:
+        """D74 ④ 记忆页：列表和按钮。按钮是用户亲手点的，等同敲 /memory、/dream、/决定（同一段代码，不再弹审批）；
+        “忘掉”是物理删除，前端先弹确认。"""
+        from . import memory_view
+        kind, req = msg.get("type"), msg.get("req")
+        store = self.memory.store
+        view = {k: msg.get(k) for k in ("tab", "space", "q", "show", "offset") if msg.get(k) is not None}
+        try:
+            text = None
+            if kind == "memory_action":
+                action, mid = str(msg.get("action") or ""), msg.get("id")
+                if action in self.MEMORY_ACTIONS:
+                    if not isinstance(mid, int):
+                        raise ValueError("缺少记忆 id")
+                    arg = str(msg.get("arg") or "").strip()
+                    if action in ("edit", "space") and not arg:
+                        raise ValueError("缺少新内容" if action == "edit" else "缺少目标空间")
+                    text = await self.memory_command(f"{action} {mid} {arg}".strip())
+                elif action == "decision_retract":
+                    text = await self.actions.call("decision_retract", decision_id=int(mid))
+                elif action in ("dream_accept", "dream_discard"):
+                    text = await self._dream_command("accept" if action == "dream_accept" else "discard")
+                else:
+                    raise ValueError(f"不认识的记忆操作：{action}")
+            elif kind == "memory_refs":       # D74 ⑦ 对话里“本轮参考了 N 条记忆”展开
+                from .history import NAME_RE
+                session = msg.get("session") or self.main_agent().session.path.name
+                if not NAME_RE.match(str(session)):
+                    raise ValueError("没有这个会话")
+                out = {"type": "memory_refs", "session": session, "turn": int(msg.get("turn")),
+                       "items": memory_view.turn_refs(store, session, int(msg.get("turn")))}
+                if req is not None:
+                    out["req"] = req
+                return out
+            elif kind != "memory_overview":
+                raise ValueError(f"不认识的记忆请求：{kind}")
+            out = {"type": "memory_overview", **memory_view.overview(store, **view),
+                   "current_session": self.main.session.path.name if self.main else None}
+            if text is not None:
+                out["text"] = text
+        except (ValueError, TypeError, ToolError) as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
+
+    async def labels_request(self, msg: dict) -> dict:
+        """D74 A3 论文标注页：取下一篇、标注、撤回、抽新的一组。标注只进评测，不进画像。"""
+        from .daily import labeling
+        from .daily.sources import load_sources_config
+        kind, req = msg.get("type"), msg.get("req")
+        store = self.memory.store
+        try:
+            if "papers" not in (getattr(self.cfg, "modules", None) or {"papers"}):
+                raise ValueError("论文早报模块没开，标注页用不了。")
+            if kind == "labels_set":
+                labeling.label(store, self.clock, str(msg.get("key") or ""), str(msg.get("interest") or ""),
+                               goal_id=msg.get("goal_id") or None, goal_label=msg.get("goal_label") or None)
+            elif kind == "labels_undo":
+                labeling.undo_last(store)
+            elif kind == "labels_batch":
+                src = load_sources_config(self.cfg.home, getattr(self.cfg, "modules", None))
+                await labeling.make_batch(store, self.clock, keywords=src["keywords"], embedder=self.memory.embedder)
+            elif kind != "labels_overview":
+                raise ValueError(f"不认识的标注请求：{kind}")
+            out = {"type": "labels_overview", **labeling.overview(store)}
         except (ValueError, ToolError) as e:
             out = {"type": "error", "text": str(e)}
         if req is not None:
@@ -988,6 +1077,7 @@ class Gateway:
                 if skill_res and skill_res["ok"] == 0:
                     reply = f"{reply}\n\n[Skill「{skill_res['skill']}」执行出现拦截或异常，已记录修订提议：{skill_res['error']}]"
                 await self.channels[channel].reply(reply)
+                await self._send_refs(channel, agent, start_idx)
                 if local is not None and hasattr(local, "relay") and via:
                     await local.relay("assistant", reply, via)
                 await self._send_undo_cards(channel)
@@ -1873,10 +1963,21 @@ class Gateway:
         if sub in ("disable", "enable") and re.fullmatch(r"[fer]?\d+", rest):
             mem_id = int(rest.lstrip("fer"))
             ok = store.disable(mem_id) if sub == "disable" else store.enable(mem_id)
+            if ok and sub == "enable":
+                from .memory import denials
+                denials.retract(store, mem_id)      # 恢复被否认的推断 = 改主意了，否认一起撤掉
             if ok:
                 return f"已{'停用' if sub == 'disable' else '恢复'}记忆 {rest}（可以用 /memory {'enable' if sub == 'disable' else 'disable'} {rest} 撤回）。"
             return (f"记忆 {rest} 不存在或已经失效。" if sub == "disable" else
                     f"记忆 {rest} 不存在、仍在生效、已被新版本取代或已彻底删除，无法恢复。")
+        if sub == "deny" and re.fullmatch(r"[fer]?\d+", rest.strip()):
+            from .memory import denials
+            try:
+                d = await denials.deny(store, self.memory.embedder, int(rest.strip().lstrip("fer")))
+            except ValueError as e:
+                return str(e)
+            return (f"已否认这条推断并停用：{d['text']}\n之后换个说法推出类似的结论也会被挡掉"
+                    f"（改主意了发 /memory enable {rest.strip()}）。")
         if sub == "edit":
             return await self._memory_edit(rest)
         if sub == "space":
@@ -1897,7 +1998,7 @@ class Gateway:
         facts = store.select(("fact",), limit=15)
         lines = [f"- f{m['id']} {m['text']}" for m in facts]
         state = "" if self.memory.recall_enabled else "【记忆召回已关闭，/memory on 恢复】\n"
-        usage = ("\n\n用法：/memory search 词 | off | on | disable id | enable id | edit id 新文本 | "
+        usage = ("\n\n用法：/memory search 词 | off | on | disable id | enable id | deny id（否认推断）| edit id 新文本 | "
                  "space id 空间 | export [md|json] | forget id（彻底删除）")
         return state + self.memory.core_prompt() + "\n\n最近的事实：\n" + ("\n".join(lines) or "（无）") + usage
 

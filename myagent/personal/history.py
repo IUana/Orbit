@@ -14,12 +14,18 @@ NAME_RE = re.compile(r"^main-\d{8}-\d{6}\.jsonl$")     # 只允许读主会话�
 _NOTE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
 
 
-def items(events: list[dict]) -> list[dict]:
-    """会话事件 → [{role: user | assistant | proactive, text, ts, via?, tools?, source?}]。"""
+def items(events: list[dict], refs: dict[int, int] | None = None) -> list[dict]:
+    """会话事件 → [{role: user | assistant | proactive, text, ts, turn?, via?, tools?, source?, refs?}]。
+
+    turn = 这一轮用户消息在日志里的下标（D74 ⑦：召回日志按它对上）；refs = {turn: 参考了几条记忆}，
+    只挂在每轮最后一条回复上（中途的 interim 回复不挂）。
+    """
     out: list[dict] = []
     tools: list[str] = []
     via = None
-    for e in events:
+    turn = None
+    last_ai: dict[int, dict] = {}
+    for i, e in enumerate(events):
         if e.get("type") != "message":
             continue
         m = e["message"]
@@ -29,7 +35,8 @@ def items(events: list[dict]) -> list[dict]:
                 continue
             via = e.get("via")
             tools = []
-            out.append({"role": "user", "text": e["raw"], "ts": e["ts"], **({"via": via} if via else {})})
+            turn = i
+            out.append({"role": "user", "text": e["raw"], "ts": e["ts"], "turn": i, **({"via": via} if via else {})})
         elif role == "assistant":
             for call in m.get("tool_calls") or []:
                 name = (call.get("function") or {}).get("name")
@@ -44,12 +51,18 @@ def items(events: list[dict]) -> list[dict]:
                             "source": note.group(2).strip(), "reminder": note.group(1) == "提醒"})
                 continue
             item = {"role": "assistant", "text": text, "ts": e["ts"]}
+            if turn is not None:
+                item["turn"] = turn
+                last_ai[turn] = item
             if via:
                 item["via"] = via
             if tools:
                 item["tools"] = tools
                 tools = []
             out.append(item)
+    for t, item in last_ai.items():
+        if (refs or {}).get(t):
+            item["refs"] = refs[t]
     return out
 
 

@@ -6,11 +6,17 @@
 3. 取消：/stop 会 cancel 运行 run 的 Task，CancelledError 和同步版的 KeyboardInterrupt 一样要补齐 tool 结果。
 """
 import asyncio
+import contextvars
 import inspect
 import json
 
 from .compaction import compact, estimate_tokens
 from .tools import ToolError
+
+
+# 当前这一轮 run 属于哪个会话、用户消息落在日志第几条（D74 ⑦）。内核只负责设，钩子和工具（比如召回日志）
+# 读它把记录对到具体某一轮；同一个 Task 里的工具调用都看得到，run 结束就复位。
+CURRENT_RUN = contextvars.ContextVar("current_run", default=None)
 
 
 async def maybe_await(x):
@@ -70,6 +76,7 @@ class Agent:
         meta：随用户消息一起落进日志的附加字段（比如消息来自哪个渠道），不进模型上下文。"""
         self.running = True
         self.run_state = {"start": len(self.session.events), "tainted": False}
+        run_token = CURRENT_RUN.set({"session": self.session.path.name, "turn": self.run_state["start"], "agent": self.name})
         try:
             prefix = ""
             for fn in self.hooks["before_run"]:  # 记忆召回：写进 user 消息，跟着日志走，system prompt 保持稳定
@@ -101,6 +108,7 @@ class Agent:
             self.drain_inbox()  # 用户在 /stop 之前发的话也是原话，留在日志里给记忆抽取
             raise
         finally:
+            CURRENT_RUN.reset(run_token)
             self.running = False
             self.emit("agent_end")
             for fn in self.hooks["run_end"]:  # 必须是同步函数，只负责登记后台任务；取消时也要执行

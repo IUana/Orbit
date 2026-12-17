@@ -18,6 +18,7 @@ from collections import Counter
 import numpy as np
 
 from ...llm import parse_json
+from . import denials
 from .write_filter import log_blocked
 
 log = logging.getLogger("myagent.memory.reflect")
@@ -85,6 +86,8 @@ async def reflect(llm, store, retriever, embedder, *, since_id: int = 0, min_new
                 log_blocked(text, reason=blocked, where="reflect", logger=log)
                 continue
             vec = (await embedder.embed([text]))[0]
+            if denials.check(store, text, vec, actor="reflection"):    # D74 ⑥：用户否认过的推断换个说法也不再写
+                continue
             if existing is not None and len(existing_ids) and float(np.max(existing @ vec)) > dedup_threshold:
                 store.log("NOOP", None, None, text, "reflection", "与已有洞察重复")
                 continue

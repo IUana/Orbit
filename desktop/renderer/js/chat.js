@@ -2,6 +2,7 @@
 import { $, dayKey, h, icon, when } from './dom.js';
 import { on, request, send, state } from './gw.js';
 import { parse, render } from './markdown.js';
+import { focusMemory } from './memory.js';
 
 const list = $('#messages');
 const scroller = $('#scroller');
@@ -77,6 +78,39 @@ function toolsFold(names, errors = new Set()) {
   return h('div', { class: `tools${errors.size ? ' has-error' : ''}` }, head, detail);
 }
 
+// D74 ⑦：这一轮参考了哪些记忆（自动召回 + 它自己查的）。只说“参考了”，不声称一定用了；点开才去网关取，
+// 文本是记忆库里的现状（改写过、停用、忘掉的都标出来），不是当时的快照。
+function refsChip(session, turnNo, count) {
+  const detail = h('div', { class: 'tools-detail refs-detail', hidden: true });
+  let loaded = false;
+  const head = h('button', { class: 'tools-head', onclick: async () => {
+    detail.hidden = !detail.hidden;
+    head.classList.toggle('open');
+    if (loaded || detail.hidden) return;
+    loaded = true;
+    detail.replaceChildren(h('div', { class: 'muted', text: '加载中…' }));
+    try {
+      const res = await request({ type: 'memory_refs', session: session || undefined, turn: turnNo });
+      detail.replaceChildren(...(res.items.length ? res.items.map(refRow) : [h('div', { class: 'muted', text: '这些记忆已经不在了。' })]));
+      detail.scrollIntoView({ block: 'nearest' });
+    } catch (e) {
+      loaded = false;
+      detail.replaceChildren(h('div', { class: 'bad', text: e.message }));
+    }
+  } }, icon('memory', 14), `本轮参考了 ${count} 条记忆`, icon('chevron', 14));
+  return h('div', { class: 'tools refs' }, head, detail);
+}
+
+function refRow(it) {
+  if (it.state === 'forgotten') return h('div', { class: 'ref faint', text: '（这条记忆已经被你忘掉了）' });
+  return h('div', { class: 'ref' },
+    h('span', { class: 'pill', text: { fact: '事实', episode: '经历', reflection: '推断' }[it.kind] || it.kind }),
+    h('span', { class: 'ref-text', text: it.text }),
+    it.state !== 'active' ? h('span', { class: 'faint', text: it.state === 'superseded' ? '（后来改写过）' : '（已停用）' }) : null,
+    it.via.includes('tool') && !it.via.includes('recall') ? h('span', { class: 'faint', text: '· 它主动查的' }) : null,
+    h('button', { class: 'link', text: '在记忆页看', onclick: () => focusMemory(it) }));
+}
+
 function proactiveBubble(text, source, mirror) {
   const label = proactiveLabel(source);
   const b = h('div', { class: 'bubble ai proactive' },
@@ -121,6 +155,7 @@ function historyNodes(items) {
       const fold = toolsFold(it.tools || []);
       if (fold) out.push(fold);
       out.push(assistantBubble(it.text, { via: it.via, error: it.text.startsWith('[出错了]') }));
+      if (it.refs) out.push(refsChip(viewing, it.turn, it.refs));
     }
   }
   return { out, last: prev };
@@ -287,6 +322,14 @@ on('reply', (msg) => {
   finalize(msg.text || '');
   endTurn();
   setRunning(false);
+});
+on('refs', (msg) => {
+  if (viewing || !msg.count) return;
+  // 回复已经定稿：挂在最后一条助手回复（不是主动消息）下面
+  const rows = [...list.querySelectorAll(':scope > .row.ai')].filter((r) => !r.querySelector('.proactive'));
+  const row = rows[rows.length - 1];
+  if (row) row.after(refsChip(null, msg.turn, msg.count));
+  toBottom();
 });
 on('error', (msg) => {
   if (msg.req) return;

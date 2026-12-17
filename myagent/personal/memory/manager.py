@@ -133,7 +133,7 @@ class MemoryManager:
                     raise ToolError(f"未知空间 {space}，可选：学习 / 生活 / 差旅 / all")
                 spaces = visible(target)
             hits = await self.retriever.search(query, k=k, kinds=ks or self.layers, include_expired=include_expired,
-                                               spaces=spaces)
+                                               spaces=spaces, via="tool")
             return render_hits(hits) or "没有找到相关记忆。"
 
         def kg_query(concept: str = "") -> str:
@@ -277,7 +277,7 @@ class MemoryManager:
 
     async def dream(self, *, force: bool = False, min_new_memories: int = 3) -> dict | None:
         return await generate_dream_proposal(
-            self.llm, self.store, self.clock, min_new_memories=min_new_memories, force=force
+            self.llm, self.store, self.clock, min_new_memories=min_new_memories, force=force, embedder=self.embedder
         )
 
     async def nightly(self):

@@ -1,0 +1,166 @@
+"""桌面端“记忆”页（D74 ④）：只读拼数据，按钮的执行在 gateway.memory_request（等同用户亲手敲 /memory）。
+
+四栏：
+- me（关于我）：核心块原文、待确认的 /dream 提案、归纳（= 它对你的推断，带依据）、否认过的推断；
+- facts（事实）：带核对过的原话（D74 ⑤）、来自哪次对话；
+- decisions（决定）：结论、理由、前提（都是原话）；
+- episodes（经历）：事件层。
+每条都给“最近被哪次对话参考”：从召回日志（recalls，D74 ⑦ 起带会话和轮次）倒着找。
+不过滤空间：这是用户自己看自己的记忆，不是召回（不变量 11 管的是模型能看到什么）；页面上可以按空间筛。
+"""
+import json
+
+from .history import NAME_RE
+from .memory import decisions as dec
+from .memory.denials import list_denials
+from .memory.dream import get_pending_dream
+from .memory.scope import LABEL
+
+TABS = {"me": "关于我", "facts": "事实", "decisions": "决定", "episodes": "经历"}
+KIND_OF = {"me": "reflection", "facts": "fact", "episodes": "episode"}
+PAGE = 40
+RECALL_SCAN = 5000          # 只看最近这么多条召回日志，个人规模够用
+BLOCK_LABELS = {"user_profile": "画像", "current_focus": "当前关注", "proactive_prefs": "主动消息偏好"}
+
+
+def recall_index(store) -> dict[int, dict]:
+    """记忆 id → {last: 最近一次被参考的 {ts, session, turn, via}, count: 被参考次数}。"""
+    out: dict[int, dict] = {}
+    cols = {r["name"] for r in store.db.execute("PRAGMA table_info(recalls)")}
+    extra = ", session, turn, via" if "session" in cols else ""
+    for r in store.db.execute(f"SELECT ts, results{extra} FROM recalls ORDER BY ts DESC, id DESC LIMIT ?", (RECALL_SCAN,)):
+        try:
+            hits = json.loads(r["results"] or "[]")
+        except ValueError:
+            continue
+        for h in hits:
+            mid = h.get("id")
+            if not isinstance(mid, int):
+                continue
+            slot = out.setdefault(mid, {"count": 0, "last": None})
+            slot["count"] += 1
+            if slot["last"] is None:
+                session = r["session"] if extra else None
+                slot["last"] = {"ts": r["ts"], "session": session if session and NAME_RE.match(session) else None,
+                                "turn": r["turn"] if extra else None, "via": (r["via"] if extra else None) or "recall"}
+    return out
+
+
+def refs_by_turn(store, session: str) -> dict[int, int]:
+    """这个会话里每一轮参考了几条（不重复的）记忆：自动召回 + 模型自己 memory_search 查到的。"""
+    cols = {r["name"] for r in store.db.execute("PRAGMA table_info(recalls)")}
+    if "session" not in cols or not session:
+        return {}
+    ids: dict[int, set] = {}
+    for r in store.db.execute("SELECT turn, results FROM recalls WHERE session = ? AND turn IS NOT NULL", (session,)):
+        try:
+            hits = json.loads(r["results"] or "[]")
+        except ValueError:
+            continue
+        ids.setdefault(r["turn"], set()).update(h["id"] for h in hits if isinstance(h.get("id"), int))
+    return {t: len(s) for t, s in ids.items() if s}
+
+
+def turn_refs(store, session: str, turn: int) -> list[dict]:
+    """某一轮参考了哪些记忆。文本取记忆库里的现状（不用召回日志里的快照）：改写过的标出来，
+    被忘掉的只留一句“已忘掉”，停用的照样列出但标明。"""
+    seen: dict[int, dict] = {}
+    for r in store.db.execute("SELECT results, via FROM recalls WHERE session = ? AND turn = ? ORDER BY id",
+                              (session, int(turn))):
+        for h in json.loads(r["results"] or "[]"):
+            mid = h.get("id")
+            if not isinstance(mid, int):
+                continue
+            slot = seen.setdefault(mid, {"via": set()})
+            slot["via"].add(r["via"] or "recall")
+    idx = recall_index(store)
+    out = []
+    for mid, slot in seen.items():
+        m = store.get(mid)
+        via = sorted(slot["via"])
+        if m is None or m["text"] == "[已遗忘]":
+            out.append({"id": mid, "state": "forgotten", "text": None, "via": via})
+            continue
+        state = "active" if m["valid_to"] is None else ("superseded" if m["superseded_by"] else "disabled")
+        out.append({**memory_item(store, m, idx), "state": state, "via": via, "superseded_by": m["superseded_by"]})
+    return out
+
+
+def _space(space) -> dict:
+    s = space or "study"
+    return {"space": s, "space_label": LABEL.get(s, s)}
+
+
+def memory_item(store, m: dict, idx: dict) -> dict:
+    src = m.get("source") or {}
+    session = src.get("session")
+    out = {"id": m["id"], "kind": m["kind"], "text": m["text"], "importance": m["importance"],
+           "created_at": m["created_at"], "valid_from": m["valid_from"], **_space(m.get("space")),
+           "disabled": m["valid_to"] is not None, "quote": src.get("quote"),
+           "session": session if session and NAME_RE.match(session) else None,
+           "origin": src.get("origin"), "edited": src.get("via") == "memory_edit",
+           "used": idx.get(m["id"], {"count": 0, "last": None})}
+    if m["kind"] == "reflection":
+        ev = []
+        for eid in (m.get("evidence") or [])[:5]:
+            e = store.get(eid)
+            if e and e["text"] != "[已遗忘]":
+                ev.append({"id": e["id"], "kind": e["kind"], "text": e["text"][:200]})
+        out["evidence"] = ev
+    return out
+
+
+def _matches(q: str, *texts) -> bool:
+    return not q or any(q in str(t or "").lower() for t in texts)
+
+
+def _memories(store, kind: str, *, space, q, show) -> list[dict]:
+    """show=active 只看生效的；disabled 只看被停用 / 删除的（能恢复的那些：没被新版本取代、没被彻底遗忘）。"""
+    rows = store.select((kind,), include_expired=(show == "disabled"), spaces=[space] if space else None)
+    if show == "disabled":
+        rows = [m for m in rows if m["valid_to"] is not None and not m["superseded_by"] and m["text"] != "[已遗忘]"]
+    return [m for m in rows if _matches(q, m["text"], (m.get("source") or {}).get("quote"))]
+
+
+def _decision_item(d: dict, tz_fmt=None) -> dict:
+    return {"id": d["id"], "conclusion": d["conclusion"], "status": d["status"],
+            "status_label": {"active": "生效", "review": "待重新评估", "superseded": "已被取代", "retracted": "已撤回"}[d["status"]],
+            "reasons": d["reasons"], "premises": d["premises"], "quote": d["source"].get("conclusion_quote"),
+            "goal_id": d.get("goal_id"), "review_at": d.get("review_at"), "created_at": d["created_at"],
+            "superseded_by": d.get("superseded_by"), **_space(d.get("space"))}
+
+
+def overview(store, *, tab: str = "facts", space: str | None = None, q: str = "", show: str = "active",
+             offset: int = 0, limit: int = PAGE) -> dict:
+    if tab not in TABS:
+        raise ValueError(f"不认识的栏目：{tab}")
+    if space and space not in LABEL:
+        raise ValueError(f"不认识的空间：{space}")
+    show = "disabled" if show == "disabled" else "active"
+    q = (q or "").strip().lower()
+    counts = {t: len(store.select((k,))) for t, k in KIND_OF.items()}
+    counts["decisions"] = len(dec.list_decisions(store))
+    out = {"tab": tab, "tabs": TABS, "counts": counts, "space": space, "q": q, "show": show,
+           "spaces": {k: v for k, v in LABEL.items()}}
+    if tab == "decisions":
+        statuses = dec.CURRENT if show == "active" else ("superseded", "retracted")
+        rows = [d for d in dec.list_decisions(store, spaces=[space] if space else None, statuses=statuses)
+                if _matches(q, d["conclusion"], *[r.get("text") for r in d["reasons"]],
+                            *[p.get("text") for p in d["premises"]])]
+        items = [_decision_item(d) for d in rows]
+    else:
+        idx = recall_index(store)
+        items = [memory_item(store, m, idx) for m in _memories(store, KIND_OF[tab], space=space, q=q, show=show)]
+    offset = max(0, int(offset or 0))
+    out.update(total=len(items), offset=offset, more=offset + limit < len(items), items=items[offset:offset + limit])
+    if tab == "me":
+        out["blocks"] = [{"label": b["label"], "name": BLOCK_LABELS.get(b["label"], b["label"]),
+                          "lines": [x for x in (b["value"] or "").splitlines() if x.strip()]}
+                         for b in store.blocks() if b["label"] in BLOCK_LABELS]
+        prop = get_pending_dream(store)
+        out["dream"] = {"id": prop["id"], "date": prop.get("date"), "ops": [
+            {"n": i, "op": op["op"], "block": BLOCK_LABELS.get(op["block"], op["block"]), "text": op.get("text"),
+             "old_text": op.get("old_text"), "reason": op.get("reason")} for i, op in enumerate(prop["ops"], 1)]} if prop else None
+        out["denials"] = [{"memory_id": d["memory_id"], "text": d["text"], "created_at": d["created_at"], "hits": d["hits"]}
+                          for d in list_denials(store)]
+    return out

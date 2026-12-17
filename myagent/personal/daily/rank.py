@@ -86,6 +86,7 @@ def score_paper(
     focus_title_weight: float = 3.0,
     focus_body_weight: float = 2.0,
     mute_penalty: float = 6.0,
+    feedback_agg: str = "mean",
 ) -> dict:
     """为单篇论文计算 keyword_score、lexical_score、pref_score、vector_score 与 total_score。"""
     kws = [k.lower() for k in (security_keywords if security_keywords is not None else DEFAULT_SECURITY_KEYWORDS) if k]
@@ -143,7 +144,8 @@ def score_paper(
         elif action == "not_interested":
             fb_terms.append(-min(3.0, 0.8 * shared))
     if fb_terms:
-        lexical_raw += sum(fb_terms) / len(fb_terms)
+        # feedback_agg="sum" 是 D63 之前的累加公式，只给 D74 评测和标注抽样当对照，线上一律取平均
+        lexical_raw += sum(fb_terms) if feedback_agg == "sum" else sum(fb_terms) / len(fb_terms)
 
     # 3. 显式主动偏好（proactive_prefs：关注主题加权，屏蔽主题强降权且不被来源权重稀释）
     pref_raw = 0.0
@@ -290,6 +292,7 @@ def rank_papers(
     focus_title_weight: float = 3.0,
     focus_body_weight: float = 2.0,
     mute_penalty: float = 6.0,
+    feedback_agg: str = "mean",
 ) -> list[dict]:
     """按记忆画像 + 关键词对论文列表确定性重排（同步接口，向后兼容）。"""
     if store is not None:
@@ -317,6 +320,7 @@ def rank_papers(
             focus_title_weight=focus_title_weight,
             focus_body_weight=focus_body_weight,
             mute_penalty=mute_penalty,
+            feedback_agg=feedback_agg,
         )
         for i, it in enumerate(items)
     ]
@@ -342,6 +346,7 @@ async def rank_papers_async(
     focus_body_weight: float = 2.0,
     mute_penalty: float = 6.0,
     max_feedback_samples: int = 30,
+    feedback_agg: str = "mean",
 ) -> list[dict]:
     """异步论文重排：支持 keyword / lexical / hybrid 三模式，无 embedder 自动平滑降级。"""
     if store is not None:
@@ -381,6 +386,7 @@ async def rank_papers_async(
         focus_title_weight=focus_title_weight,
         focus_body_weight=focus_body_weight,
         mute_penalty=mute_penalty,
+        feedback_agg=feedback_agg,
     )
 
 

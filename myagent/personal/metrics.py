@@ -179,7 +179,30 @@ def compute_metrics(db, *, since: float, until: float, tz=None) -> dict:
                 leaked += h["space"] not in allowed_set
     m["space_recall_hits"] = {"checked": checked, "leaked": leaked}
     m["space_leak_rate"] = _ratio(leaked, checked)
+
+    # D74 ⑧ 原话覆盖率：抽取时核对过原话（source.qv）的新事实里，带着核对通过的 quote 的比例
+    srcs = _rows(db, "SELECT source FROM memories WHERE kind = 'fact' AND created_at >= ? AND created_at < ?",
+                 (since, until)) or []
+    checked_q = quoted = 0
+    for (src,) in srcs:
+        try:
+            d = json.loads(src or "{}")
+        except ValueError:
+            continue
+        if d.get("qv"):
+            checked_q += 1
+            quoted += bool(d.get("quote"))
+    m["fact_quotes"] = {"checked": checked_q, "quoted": quoted}
+    m["quote_coverage"] = _ratio(quoted, checked_q)
+
+    # D74 ⑧ 否认：窗口内新增几条、之后挡住了几次换了说法的同类推断（DENIED 事件）
+    den = _rows(db, "SELECT COUNT(*) FROM memory_denials WHERE created_at >= ? AND created_at < ?", (since, until))
+    m["denials"] = {"new": den[0][0] if den else 0, "blocked": ops_count(m, "DENIED")}
     return m
+
+
+def ops_count(m: dict, op: str) -> int:
+    return int((m.get("memory_ops") or {}).get(op, 0))
 
 
 def week_bounds(now: datetime) -> tuple[datetime, datetime, str]:
@@ -239,4 +262,7 @@ def format_metrics(m: dict) -> str:
             "（" + "；".join(f"{s} {v.get('done', 0)}/{sum(v.values())}" for s, v in sorted(m['tasks'].items())) + "）"
             if m.get("tasks") else ""),
         f"- 空间泄漏率：{_pct(m['space_leak_rate'])}（检查 {m['space_recall_hits']['checked']} 条召回结果，应为 0）",
+        f"- 原话覆盖率：{_pct(m.get('quote_coverage'))}（新事实 {m.get('fact_quotes', {}).get('quoted', 0)}"
+        f"/{m.get('fact_quotes', {}).get('checked', 0)} 条带核对过的原话）",
+        f"- 否认：新增 {m.get('denials', {}).get('new', 0)} 条，挡住相似推断 {m.get('denials', {}).get('blocked', 0)} 次",
     ])

@@ -1,0 +1,247 @@
+// 记忆页（D74 ④）：关于我 / 事实 / 决定 / 经历。每条显示来源原话、形成时间、空间、最近被哪次对话参考；
+// 按钮等同亲手敲 /memory、/dream、/决定（“忘掉”是物理删除，先弹确认）。记忆文本都是网关给的纯文本，一律 textContent。
+import { $, h, icon, when } from './dom.js';
+import { request } from './gw.js';
+import { loadHistory } from './chat.js';
+import { confirmDialog } from './modal.js';
+import { openPage } from './sidebar.js';
+
+const view = { tab: 'facts', space: '', q: '', show: 'active' };
+let data = null;
+let editing = null;          // 正在改写的记忆 id
+let focusId = null;          // 从对话里点“在记忆页看”过来：渲染完滚到这条、闪一下
+
+export async function loadMemory() {
+  await fetchView();
+}
+
+async function fetchView(extra = {}) {
+  const msg = { type: 'memory_overview', ...view, ...extra };
+  if (!msg.space) delete msg.space;
+  render(await request(msg));
+}
+
+async function act(action, id, arg) {
+  try {
+    const msg = { type: 'memory_action', action, id, ...view };
+    if (!msg.space) delete msg.space;
+    if (arg !== undefined) msg.arg = arg;
+    const res = await request(msg);
+    editing = null;
+    render(res);
+    flash(res.text);
+  } catch (e) {
+    flash(e.message, true);
+  }
+}
+
+function flash(text, error = false) {
+  const el = $('#memory-msg');
+  el.className = error ? 'flash err' : 'flash';
+  el.textContent = text || '';
+  clearTimeout(flash.t);
+  flash.t = setTimeout(() => { el.textContent = ''; }, 8000);
+}
+
+// 对话里点“在记忆页看”：切到对应的栏、按这条的开头搜一下（可能不在第一页），渲染完滚过去
+export function focusMemory(it) {
+  view.tab = { fact: 'facts', episode: 'episodes', reflection: 'me' }[it.kind] || 'facts';
+  view.space = '';
+  view.show = it.state === 'active' ? 'active' : 'disabled';
+  view.q = (it.text || '').slice(0, 16);
+  focusId = it.id;
+  openPage('memory');
+}
+
+function render(res) {
+  data = res;
+  $('#memory-tools').replaceChildren(...toolbar(res));
+  const body = [];
+  if (res.tab === 'me') body.push(...meHead(res));
+  if (!res.items.length) {
+    body.push(h('p', { class: 'empty', text: view.q ? '没有匹配的记忆。' : (view.show === 'disabled' ? '没有停用的记忆。' : emptyText(res.tab)) }));
+  }
+  for (const it of res.items) body.push(res.tab === 'decisions' ? decisionCard(it) : memoryCard(it, res.tab));
+  if (res.more) {
+    body.push(h('button', { class: 'btn ghost small more', text: `再显示 ${Math.min(40, res.total - res.offset - res.items.length)} 条`,
+      onclick: async () => {
+        const next = await request({ type: 'memory_overview', ...view, space: view.space || undefined, offset: res.offset + res.items.length });
+        $('#memory-body .more')?.remove();
+        data = next;
+        for (const it of next.items) $('#memory-body').append(next.tab === 'decisions' ? decisionCard(it) : memoryCard(it, next.tab));
+        if (next.more) $('#memory-body').append(h('p', { class: 'muted small', text: '还有更多，缩小筛选范围看看。' }));
+      } }));
+  }
+  $('#memory-body').replaceChildren(...body);
+  if (focusId !== null) {
+    const card = $(`#memory-body [data-mid="${focusId}"]`);
+    focusId = null;
+    if (card) {
+      card.scrollIntoView({ block: 'center' });
+      card.classList.add('hl');
+      setTimeout(() => card.classList.remove('hl'), 2000);
+    }
+  }
+}
+
+function emptyText(tab) {
+  return {
+    me: '它还没有对你做出推断。聊得多了，每晚会从事实里归纳出一些规律放在这里。',
+    facts: '还没有记住关于你的事实。',
+    decisions: '还没有记下的决定。在对话里说“我决定……因为……”，确认后会出现在这里。',
+    episodes: '还没有经历记录。',
+  }[tab];
+}
+
+function toolbar(res) {
+  const tabs = h('div', { class: 'segmented' }, ...Object.entries(res.tabs).map(([k, label]) => h('button', {
+    class: k === res.tab ? 'on' : '', text: `${label} ${res.counts[k] ?? ''}`.trim(),
+    onclick: () => { view.tab = k; editing = null; fetchView(); },
+  })));
+  const space = h('select', { title: '按空间筛选', onchange: (e) => { view.space = e.target.value; fetchView(); } },
+    h('option', { value: '', text: '全部空间', selected: !view.space }),
+    ...Object.entries(res.spaces).map(([k, v]) => h('option', { value: k, text: v, selected: view.space === k })));
+  const search = h('input', { type: 'search', placeholder: '搜索记忆或原话', value: view.q });
+  search.addEventListener('input', () => {
+    clearTimeout(toolbar.t);
+    toolbar.t = setTimeout(() => { view.q = search.value; fetchView().then(() => $('#memory-tools input')?.focus()); }, 300);
+  });
+  const show = h('label', { class: 'check-label small' },
+    h('input', { type: 'checkbox', checked: view.show === 'disabled',
+      onchange: (e) => { view.show = e.target.checked ? 'disabled' : 'active'; fetchView(); } }),
+    res.tab === 'decisions' ? '看撤回 / 被取代的' : '看已停用的');
+  return [tabs, h('div', { class: 'memory-filters' }, space, search, show)];
+}
+
+function meHead(res) {
+  const out = [];
+  const blocks = res.blocks.filter((b) => b.lines.length);
+  if (blocks.length) {
+    out.push(h('section', { class: 'mem-section' },
+      h('h4', { text: '核心画像（每次对话都带着）' }),
+      ...blocks.map((b) => h('div', { class: 'mem-block' },
+        h('div', { class: 'muted small', text: b.name }),
+        h('ul', {}, ...b.lines.map((l) => h('li', { text: l }))))),
+      h('p', { class: 'muted small', text: '改核心画像：在对话里直接说，或用 /profile。' })));
+  }
+  if (res.dream) {
+    out.push(h('section', { class: 'mem-section dream' },
+      h('h4', { text: `待确认的画像整理（${res.dream.date || ''}）` }),
+      h('ol', {}, ...res.dream.ops.map((op) => h('li', {},
+        h('span', { class: 'pill', text: `${{ add: '新增', replace: '替换', remove: '删除' }[op.op] || op.op} · ${op.block}` }), ' ',
+        h('span', { text: op.text || op.old_text || '' }),
+        op.reason ? h('div', { class: 'muted small', text: `原因：${op.reason}` }) : null))),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn primary small', text: '全部采纳', onclick: () => act('dream_accept') }),
+        h('button', { class: 'btn ghost small', text: '忽略', onclick: () => act('dream_discard') }))));
+  }
+  out.push(h('h4', { class: 'mem-sub', text: '它对你的推断' }));
+  if (res.denials.length) {
+    out.push(h('details', { class: 'mem-denials' },
+      h('summary', { text: `你否认过的推断 ${res.denials.length} 条（相似的结论不会再写进来）` }),
+      h('ul', {}, ...res.denials.map((d) => h('li', {},
+        h('span', { text: d.text }),
+        h('span', { class: 'muted small', text: ` · ${when(d.created_at)}${d.hits ? ` · 挡住过 ${d.hits} 次` : ''}` }),
+        h('button', { class: 'btn ghost small', text: '其实是对的', title: '恢复这条推断，撤掉否认',
+          onclick: () => act('enable', d.memory_id) }))))));
+  }
+  return out;
+}
+
+function sourceLine(it) {
+  if (it.quote) return h('blockquote', { class: 'mem-quote', text: `“${it.quote}”` });
+  if (it.kind === 'reflection') return null;
+  if (it.edited) return h('div', { class: 'muted small', text: '你亲手改写的（旧版本留在历史里）' });
+  if (it.session) {
+    return h('div', { class: 'muted small' }, `来自 ${when(it.valid_from)} 的对话 `,
+      h('button', { class: 'link', text: '打开那次对话', onclick: () => openSession(it.session) }));
+  }
+  return h('div', { class: 'faint small', text: it.origin === 'owner' ? '来自你的对话（早期记忆，没记原话）' : '' });
+}
+
+function usedLine(it) {
+  const u = it.used;
+  if (!u || !u.count) return h('span', { class: 'faint', text: '还没被参考过' });
+  const last = u.last;
+  return h('span', {},
+    `被参考 ${u.count} 次 · 最近 ${when(last.ts)}${last.via === 'tool' ? '（它主动查的）' : ''} `,
+    last.session ? h('button', { class: 'link', text: '看那次对话', onclick: () => openSession(last.session) }) : null);
+}
+
+function memoryCard(it, tab) {
+  const meta = h('div', { class: 'mem-meta small muted' },
+    h('span', { class: 'pill', text: it.space_label }),
+    h('span', { text: `记于 ${when(it.created_at)}` }),
+    usedLine(it));
+  const body = editing === it.id ? editBox(it) : h('div', { class: 'mem-text', text: it.text });
+  const evidence = it.evidence?.length ? h('details', { class: 'mem-evidence small' },
+    h('summary', { text: `依据 ${it.evidence.length} 条` }),
+    h('ul', {}, ...it.evidence.map((e) => h('li', { text: e.text })))) : null;
+  return h('article', { class: `mem-card${it.disabled ? ' dim' : ''}`, dataset: { mid: it.id } }, body, sourceLine(it), evidence, meta, actions(it, tab));
+}
+
+function editBox(it) {
+  const ta = h('textarea', { rows: 2, class: 'mem-edit' });
+  ta.value = it.text;
+  setTimeout(() => ta.focus(), 0);
+  return h('div', {}, ta, h('div', { class: 'btn-row' },
+    h('button', { class: 'btn primary small', text: '保存（旧版本留底）', onclick: () => act('edit', it.id, ta.value.trim()) }),
+    h('button', { class: 'btn ghost small', text: '取消', onclick: () => { editing = null; render(data); } })));
+}
+
+function actions(it, tab) {
+  const btns = [];
+  if (it.disabled) {
+    btns.push(h('button', { class: 'btn ghost small', text: '恢复', onclick: () => act('enable', it.id) }));
+  } else {
+    if (tab === 'facts') btns.push(h('button', { class: 'btn ghost small', text: '改写', onclick: () => { editing = it.id; render(data); } }));
+    if (tab === 'me') {
+      btns.push(h('button', { class: 'btn ghost small', text: '不对', title: '否认这条推断：停用它，之后相似的结论也不再写进来',
+        onclick: () => act('deny', it.id) }));
+    }
+    btns.push(spaceSelect(it));
+    btns.push(h('button', { class: 'btn ghost small', text: '停用', title: '不再被召回，可以恢复', onclick: () => act('disable', it.id) }));
+  }
+  btns.push(h('button', { class: 'btn ghost small danger', text: '忘掉', onclick: async () => {
+    const ok = await confirmDialog('彻底忘掉这条记忆？', `“${it.text.slice(0, 80)}”\n会从记忆库里物理删除，不能撤销。只想暂时不用请点“停用”。`, '忘掉');
+    if (ok) act('forget', it.id);
+  } }));
+  return h('div', { class: 'btn-row mem-actions' }, ...btns);
+}
+
+function spaceSelect(it) {
+  const sel = h('select', { class: 'small', title: '移到别的空间',
+    onchange: (e) => { if (e.target.value) act('space', it.id, e.target.value); } },
+    h('option', { value: '', text: '换空间…' }),
+    ...Object.entries(data.spaces).filter(([k]) => k !== it.space).map(([k, v]) => h('option', { value: k, text: v })));
+  return sel;
+}
+
+function decisionCard(d) {
+  const list = (title, rows) => (rows.length ? h('div', { class: 'small' },
+    h('div', { class: 'muted', text: title }),
+    h('ul', {}, ...rows.map((r) => h('li', {}, h('span', { text: r.text }),
+      r.quote && r.quote !== r.text ? h('span', { class: 'faint', text: ` ——“${r.quote}”` }) : null)))) : null);
+  return h('article', { class: `mem-card${d.status === 'active' || d.status === 'review' ? '' : ' dim'}` },
+    h('div', { class: 'mem-text', text: d.conclusion }),
+    d.quote ? h('blockquote', { class: 'mem-quote', text: `“${d.quote}”` }) : null,
+    list('理由', d.reasons), list('前提（新证据动摇它们时会提醒你）', d.premises),
+    h('div', { class: 'mem-meta small muted' },
+      h('span', { class: `pill${d.status === 'review' ? ' warn' : ''}`, text: d.status_label }),
+      h('span', { class: 'pill', text: d.space_label }),
+      h('span', { text: `记于 ${when(d.created_at)}` }),
+      d.review_at ? h('span', { text: `复盘 ${when(d.review_at)}` }) : null),
+    d.status === 'active' || d.status === 'review' ? h('div', { class: 'btn-row mem-actions' },
+      h('button', { class: 'btn ghost small', text: '撤回', onclick: async () => {
+        if (await confirmDialog('撤回这条决定？', '历史还在，只是不再参与提醒。', '撤回')) act('decision_retract', d.id);
+      } })) : null);
+}
+
+async function openSession(name) {
+  openPage('chat');
+  try {
+    await loadHistory(name === data?.current_session ? null : name);
+  } catch (e) {
+    flash(e.message, true);
+  }
+}

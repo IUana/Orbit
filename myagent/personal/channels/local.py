@@ -169,6 +169,11 @@ class LocalConn:
         self.write({"type": "status", **self.server.gateway.status_snapshot()})
         await self.flush()
 
+    async def send_refs(self, session: str, turn: int, count: int):
+        """D74 ⑦：刚才那一轮参考了几条记忆。桌面端挂在这一轮最后一条回复下面；TUI 不认识这个类型，忽略。"""
+        self.write({"type": "refs", "session": session, "turn": turn, "count": count})
+        await self.flush()
+
     async def send(self, text):
         self.write({"type": "proactive", "text": text, "source": "direct", "mirror": False})
         await self.flush()
@@ -412,6 +417,12 @@ class LocalServer:
             await conn.flush()
         elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页
             conn.write(await gw.goals_request(msg))
+            await conn.flush()
+        elif kind in ("memory_overview", "memory_action", "memory_refs"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
+            conn.write(await gw.memory_request(msg))
+            await conn.flush()
+        elif kind in ("labels_overview", "labels_set", "labels_undo", "labels_batch"):     # D74 A3 论文标注页
+            conn.write(await gw.labels_request(msg))
             await conn.flush()
         elif isinstance(kind, str) and kind.startswith("wizard_"):
             conn.write(await gw.wizard_request(msg))
