@@ -11,6 +11,7 @@ import inspect
 import json
 
 from .compaction import compact, estimate_tokens
+from .progress import PROGRESS
 from .tools import ToolError
 
 
@@ -31,6 +32,8 @@ class Agent:
         self.hooks = {"event": [], "before_run": [], "before_tool": [], "after_tool": [], "run_end": []}
         self.last_prompt_tokens = 0
         self.inbox: list[str] = []      # steering：run 进行中到达的用户消息
+        self.unanswered: list[str] = [] # 已经插进日志、但模型还没回过一条完整回复的 steering 消息
+        self.hold_inbox = False         # 用户中断且渠道能退回输入框时由网关设：取消时不把 inbox 写进日志，留给 take_unanswered
         self.running = False
         self.run_state: dict = {}       # 本次 run 的临时状态：起点、是否接触过不可信内容
         self.set_system_prompt(system_prompt)
@@ -68,7 +71,15 @@ class Agent:
         while self.inbox:
             text = self.inbox.pop(0)
             self.session.add_message({"role": "user", "content": text}, raw=text, steered=True)
+            self.unanswered.append(text)
             self.emit("steered", text=text)
+
+    def take_unanswered(self) -> list[str]:
+        """取走这一轮里用户插的、还没得到回应的话（12-22 issue：Esc 中断后这些消息就消失了）。
+        已经插进日志的也算：用户看到的是“发出去了、没人理、输入框也空了”。重发会在日志里多一条，比丢掉好。"""
+        texts, self.unanswered, self.inbox = self.unanswered + self.inbox, [], []
+        self.hold_inbox = False
+        return texts
 
     # ---- 主循环 ----
     async def run(self, user_text: str, *, from_user: bool = True, meta: dict | None = None) -> str:
@@ -76,6 +87,7 @@ class Agent:
         meta：随用户消息一起落进日志的附加字段（比如消息来自哪个渠道），不进模型上下文。"""
         self.running = True
         self.run_state = {"start": len(self.session.events), "tainted": False}
+        self.unanswered, self.hold_inbox = [], False
         run_token = CURRENT_RUN.set({"session": self.session.path.name, "turn": self.run_state["start"], "agent": self.name})
         try:
             prefix = ""
@@ -95,6 +107,7 @@ class Agent:
                 self.last_prompt_tokens = reply.prompt_tokens or 0
                 # 接触过不可信内容之后的回复打上 tainted：episode 摘要不会把它当成可信内容记下来
                 self.session.add_message(reply.message, **({"tainted": True} if self.run_state["tainted"] else {}))
+                self.unanswered.clear()     # 模型看过这些话之后给出了完整的一步，不算没人理
                 calls = reply.message.get("tool_calls") or []
                 if not calls:
                     if self.inbox:  # 收尾时又来了新消息：不结束，下一个 step 先处理它
@@ -105,7 +118,8 @@ class Agent:
                 await self.run_tools(calls, truncated=reply.finish_reason == "length")
             return f"[达到 max_steps={self.max_steps} 上限，已停止]"
         except asyncio.CancelledError:
-            self.drain_inbox()  # 用户在 /stop 之前发的话也是原话，留在日志里给记忆抽取
+            if not self.hold_inbox:
+                self.drain_inbox()  # 用户在 /stop 之前发的话也是原话，留在日志里给记忆抽取
             raise
         finally:
             CURRENT_RUN.reset(run_token)
@@ -153,6 +167,7 @@ class Agent:
             if reason:
                 return f"调用被拦截: {reason}", True
         self.emit("tool_start", name=name, args=args)
+        token = PROGRESS.set(lambda **data: self.emit("tool_progress", name=name, **data))   # 只给人看，不进日志
         try:
             result, is_error = await tool.call(**args), False
         except ToolError as e:
@@ -161,6 +176,8 @@ class Agent:
             result, is_error = f"参数错误: {e}", True
         except Exception as e:  # 兜底：工具崩溃也不能让循环崩溃（CancelledError 不是 Exception，会继续往上抛）
             result, is_error = f"{type(e).__name__}: {e}", True
+        finally:
+            PROGRESS.reset(token)
         if tool.untrusted and not is_error:
             self.run_state["tainted"] = True  # 之后的记忆写入需要审批，见 personal/approval.py
         for hook in self.hooks["after_tool"]:

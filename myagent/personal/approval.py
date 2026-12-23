@@ -22,6 +22,7 @@ class ApprovalRequest:
     args: dict
     summary: str
     allow_task_grant: bool   # 卡片上是否出现“本任务内总是允许”
+    preface: str = ""        # 模型发起调用前说的那句话：不显示流式输出的渠道（飞书）要写进卡片，不然用户看不到
 
 
 main_policy = _BUILTIN.policy("main")          # 只读自动；写记忆未 tainted 自动；其余确认
@@ -40,6 +41,15 @@ def summarize(name: str, args: dict, describe=None) -> str:
         if head:
             return f"{head}\n{line}"
     return line
+
+
+def last_words(agent) -> str:
+    """这次调用所在的那条 assistant 消息里的正文。"""
+    session = getattr(agent, "session", None)
+    for e in reversed(getattr(session, "events", None) or []):
+        if e.get("type") == "message" and e["message"].get("role") == "assistant":
+            return str(e["message"].get("content") or "").strip()
+    return ""
 
 
 class Approvals:
@@ -61,7 +71,8 @@ class Approvals:
             if channel is None:
                 return "没有可用的审批渠道，按拒绝处理"
             summary = summarize(tool.name, args, getattr(tool, "describe", None))
-            req = ApprovalRequest(f"a{next(self.counter)}", tool.name, args, summary, task_grants)
+            req = ApprovalRequest(f"a{next(self.counter)}", tool.name, args, summary, task_grants,
+                                  last_words(agent))
             try:
                 choice = await asyncio.wait_for(channel.ask_approval(req), self.timeout)
             except TimeoutError:

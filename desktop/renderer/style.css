@@ -508,3 +508,8 @@ button.link { border: none; background: none; padding: 0; color: var(--accent); 
 .refs-detail .ref-text { flex: 1; min-width: 200px; }
 .mem-card { transition: box-shadow .3s; }
 .mem-card.hl { box-shadow: 0 0 0 2px var(--accent); }
+
+/* 下载 / clone 的实时进度条（12-22） */
+.thinking .prog { width: 160px; height: 5px; border-radius: 3px; background: var(--side-active); overflow: hidden; }
+.thinking .prog[hidden] { display: none; }
+.thinking .prog i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }

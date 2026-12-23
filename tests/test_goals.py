@@ -151,7 +151,7 @@ def test_decision_tool_checks_user_quotes_then_card_and_confirm(tmp_path):
     asyncio.run(say(gw, said))
     tools_out = [m["content"] for m in llm.seen[-1] if m["role"] == "tool"]
     assert "不是用户原话" in tools_out[0] and "A 太难了" in tools_out[0]
-    assert "决定预览已发给用户" in tools_out[1]
+    assert "决定预览会跟在你这条回复后面" in tools_out[1]
     value = chans["fake"].cards[-1]["elements"][1]["actions"][0]["value"]
     assert value["kind"] == "decision_preview" and not chans["fake"].asked            # 自动档：不弹审批
     assert not dec.list_decisions(memory.store)

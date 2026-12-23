@@ -215,7 +215,8 @@ function welcomeBlock() {
 // ---------- 进行中的一轮 ----------
 function ensureTurn() {
   if (!turn) {
-    const status = h('div', { class: 'thinking' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', { class: 'what', text: '正在想…' }));
+    const status = h('div', { class: 'thinking' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', { class: 'what', text: '正在想…' }),
+      h('span', { class: 'prog', hidden: true }, h('i')));
     turn = { status, tools: [], errors: new Set(), bubble: null, text: '', fold: null };
     addLive(status);
   }
@@ -229,6 +230,26 @@ function ensureBubble(t) {
     list.insertBefore(t.bubble.row, t.status);
   }
   return t.bubble;
+}
+
+// 这一段话说完了（接下来是工具调用或审批卡片）：把还没画出来的尾巴补上，之后的文字另起一个气泡，排在卡片下面
+function settleBubble(t) {
+  if (!t.bubble) return;
+  if (t.text) t.bubble.box.replaceChildren(md(t.text));
+  else {
+    if (t.firstBubble === t.bubble.row) t.firstBubble = null;
+    t.bubble.row.remove();
+  }
+  t.bubble = null;
+  t.text = '';
+}
+
+// 下载、git clone 的实时进度：有百分比就画进度条，没有就只写已下载多少
+function setStatus(t, text, percent = null) {
+  t.status.querySelector('.what').textContent = text;
+  const bar = t.status.querySelector('.prog');
+  bar.hidden = percent === null;
+  if (percent !== null) bar.firstChild.style.width = `${Math.max(0, Math.min(100, percent))}%`;
 }
 
 let rafPending = false;
@@ -282,7 +303,7 @@ function setRunning(on) {
 on('delta', (msg) => {
   const t = ensureTurn();
   setRunning(true);
-  if (msg.kind === 'thinking') { t.status.querySelector('.what').textContent = '正在想…'; return; }
+  if (msg.kind === 'thinking') { setStatus(t, '正在想…'); return; }
   const b = ensureBubble(t);
   if (!t.firstBubble) t.firstBubble = b.row;
   t.text += msg.text || '';
@@ -291,21 +312,27 @@ on('delta', (msg) => {
 on('tool_start', (msg) => {
   const t = ensureTurn();
   setRunning(true);
-  if (t.bubble && !t.text) {
-    if (t.firstBubble === t.bubble.row) t.firstBubble = null;
-    t.bubble.row.remove();
-    t.bubble = null;
-  }
-  else if (t.bubble) { t.bubble = null; t.text = ''; }
+  settleBubble(t);
   t.tools.push(msg.name || '?');
-  t.status.querySelector('.what').textContent = `正在${verb(msg.name)}…`;
+  setStatus(t, `正在${verb(msg.name)}…`);
   list.append(t.status);
   toBottom();
 });
 on('tool_end', (msg) => {
   if (!turn) return;
   if (msg.is_error) turn.errors.add(turn.tools.lastIndexOf(msg.name));
-  turn.status.querySelector('.what').textContent = '正在想…';
+  setStatus(turn, '正在想…');
+});
+on('tool_progress', (msg) => {
+  if (!turn) return;
+  const p = Number.isFinite(msg.percent) ? msg.percent : null;
+  setStatus(turn, `${msg.text || ''}${p === null ? '' : ` · ${p}%`}`, p);
+});
+on('input_returned', (msg) => {        // 中断时还没得到回应的插话：放回输入框，不覆盖正在打的草稿
+  const back = (msg.texts || []).join('\n');
+  if (!back) return;
+  input.value = input.value ? `${back}\n${input.value}` : back;
+  autosize();
 });
 on('interim', (msg) => {
   const t = ensureTurn();
@@ -401,6 +428,7 @@ on('approval_request', (msg) => {
       msg.allow_task_grant ? h('button', { class: 'btn', text: CHOICE.task, onclick: () => answer('task') }) : null,
       h('button', { class: 'btn ghost', text: CHOICE.deny, onclick: () => answer('deny') })));
   pendingApprovals.add(el);
+  if (turn) settleBubble(turn);        // 审批前说的话先定稿：拒绝后的新回复不能写回卡片上面的旧气泡
   const anchor = turn?.status;
   if (!viewing && anchor && anchor.isConnected) list.insertBefore(el, anchor);
   else if (!viewing) list.append(el);

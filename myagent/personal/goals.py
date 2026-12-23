@@ -269,7 +269,7 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
         pid = res["preview_id"]
         hint = f"\n\n发 `/决定 confirm {pid}` 记下，或 `/决定 discard {pid}` 不记。"
         if await show_card(res["card"], res["markdown"] + hint):
-            return f"决定预览已发给用户（id={pid}）。用一句话请用户点卡片确认，不要复述整张卡片。"
+            return f"决定预览会跟在你这条回复后面发给用户（id={pid}）。用一句话请用户点卡片确认，不要复述整张卡片。"
         return res["markdown"] + hint
 
     def decision_list(goal_id: str = "") -> str:
@@ -318,7 +318,7 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
         pid = res["preview_id"]
         hint = f"\n\n发 `/目标 confirm {pid}` 开始，或 `/目标 discard {pid}` 丢弃。"
         if await show_card(res["card"], res["markdown"] + hint):
-            return f"目标草稿已发给用户（id={pid}）。用一句话请用户看一下、点卡片开始，不要复述整张卡片。"
+            return f"目标草稿会跟在你这条回复后面发给用户（id={pid}）。用一句话请用户看一下、点卡片开始，不要复述整张卡片。"
         return res["markdown"] + hint
 
     def goal_list() -> str:

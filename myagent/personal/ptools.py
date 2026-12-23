@@ -1,5 +1,7 @@
 """Personal Agent 自己的工具：学习目录（只读）、写笔记（要审批）、arXiv 检索（结果不可信）。定时任务和提醒的工具在 reminders.py。"""
 import asyncio
+import itertools
+import os
 import re
 import shutil
 import urllib.parse
@@ -11,6 +13,8 @@ from ..tools import Tool, ToolError, params, truncate
 
 TEXT_SUFFIXES = {".md", ".txt", ".html", ".py", ".json", ".canvas"}
 FORK_DIR = "_forks"     # 写入目录下放“能读不能写”的文件的工作副本
+# 学习目录里混着代码项目时不进去的目录：不是笔记，又大又深（pnpm 的 node_modules 里还有断开的链接和超长路径）
+SKIP_DIRS = {"node_modules", ".git", "dist", "__pycache__", ".venv", "venv", ".pnpm-store", ".next"}
 
 
 def fork_name(path: Path) -> str:
@@ -28,6 +32,38 @@ def _plain(path: Path) -> str:
     return text
 
 
+def walk_files(root: Path, *, keep: set[str] = frozenset()):
+    """逐个给出 root 下的文件，跳过 SKIP_DIRS（keep 里点名要的除外）。
+    不用 Path.rglob：它碰到一个打不开的子目录（断开的链接、超过 260 字符的路径）就整个抛 FileNotFoundError，
+    12-22 起学习目录里多了一个前端项目，search_notes / list_notes 就全都用不了。os.walk 默认跳过打不开的目录。"""
+    for base, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS or d.lower() in keep)
+        for name in sorted(files):
+            yield Path(base) / name
+
+
+def glob_regex(pattern: str) -> re.Pattern:
+    """glob → 正则，匹配相对路径（/ 分隔，不分大小写）。`**/` 匹配任意层目录（含零层），`*` 不跨目录。"""
+    pat, out, i = pattern.strip().replace("\\", "/"), "", 0
+    pat = pat.removeprefix("./")
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out, i = out + r"(?:.*/)?", i + 3
+        elif pat.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pat[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pat[i] == "?":
+            out, i = out + "[^/]", i + 1
+        elif pat[i] == "[" and "]" in pat[i + 2:]:
+            end = pat.index("]", i + 2)
+            body = pat[i + 1:end].replace("[", r"\[")
+            out, i = out + "[" + ("^" + body[1:] if body.startswith("!") else body) + "]", end + 1
+        else:
+            out, i = out + re.escape(pat[i]), i + 1
+    return re.compile(out, re.I)
+
+
 def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
     roots = [r.resolve() for r in roots]
 
@@ -40,7 +76,13 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
         raise ToolError(f"{path} 不在可读的学习目录里，或文件不存在。可读目录: {', '.join(map(str, roots))}")
 
     def list_notes(pattern: str = "**/*.md") -> str:
-        files = [f for r in roots for f in sorted(r.glob(pattern)) if f.is_file()][:200]
+        try:
+            rx = glob_regex(pattern)
+        except re.error as e:
+            raise ToolError(f"看不懂的 glob 模式 {pattern}（{e}）")
+        keep = {p.lower() for p in re.split(r"[\\/]", pattern)} & SKIP_DIRS
+        found = (f for r in roots for f in walk_files(r, keep=keep) if rx.fullmatch(f.relative_to(r).as_posix()))
+        files = list(itertools.islice(found, 200))
         return "\n".join(str(f) for f in files) or "没有匹配的文件。"
 
     def read_note(path: str, offset: int = 1, limit: int = 400) -> str:
@@ -52,10 +94,16 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
     def search_notes(query: str, limit: int = 20) -> str:
         hits = []
         for r in roots:
-            for f in r.rglob("*"):
-                if f.suffix.lower() not in TEXT_SUFFIXES or not f.is_file() or f.stat().st_size > 2_000_000:
+            for f in walk_files(r):
+                if f.suffix.lower() not in TEXT_SUFFIXES:
                     continue
-                for n, line in enumerate(_plain(f).splitlines(), 1):
+                try:            # 单个文件读不了（断开的链接、路径过长、被占用）只跳过它，不让整次搜索失败
+                    if f.stat().st_size > 2_000_000:
+                        continue
+                    text = _plain(f)
+                except OSError:
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
                     if query.lower() in line.lower():
                         hits.append(f"{f}:{n}: {line.strip()[:160]}")
                         if len(hits) >= limit:
@@ -63,7 +111,7 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
         return "\n".join(hits) or "没有找到。"
 
     tools = [
-        Tool("list_notes", "列出学习目录里的文件（glob 模式，默认 **/*.md）。", params([], pattern="string"),
+        Tool("list_notes", "列出学习目录里的文件（glob 模式，默认 **/*.md；node_modules、.git、dist 这类目录不列）。", params([], pattern="string"),
              list_notes, read_only=True),
         Tool("read_note", "读学习目录里的一个文件（HTML 会转成纯文本）。", params(["path"], path="string",
              offset="integer", limit="integer"), read_note, read_only=True),

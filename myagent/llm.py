@@ -3,7 +3,10 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
+
+from .shadow import Shadow
 
 log = logging.getLogger("myagent.llm")
 
@@ -36,6 +39,8 @@ class OpenAICompatLLM:
     prefix 决定读哪组环境变量：前台对话用 LLM_*，后台的记忆抽取、反思用 BG_LLM_*。
     BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。"""
 
+    shadow = None   # Shadow | None；类属性兜底，绕过 __init__ 构造的对象（测试里有）也能调 complete()
+
     def __init__(self, model=None, api_key=None, base_url=None, *, prefix="LLM", context_window=128_000):
         from openai import AsyncOpenAI
 
@@ -45,6 +50,7 @@ class OpenAICompatLLM:
         self.client = AsyncOpenAI(api_key=api_key or env("API_KEY"), base_url=base_url or env("BASE_URL"))
         self.context_window = context_window
         self.on_usage = None             # callable(dict)：每次调用结束后报告 token 用量
+        self.shadow = Shadow.from_env(prefix, primary_model=self.model)   # 没配 {prefix}_SHADOW 时是 None
 
     async def stream(self, messages, tools, on_delta=lambda kind, text: None) -> Reply:
         kwargs = dict(model=self.model, messages=messages, stream=True,
@@ -88,7 +94,24 @@ class OpenAICompatLLM:
 
     async def complete(self, messages, *, json_mode=False) -> str:
         """非流式的一次性调用：压缩摘要、记忆抽取、反思都走这里。
-        json_mode 要求 prompt 里出现 "json" 字样（DeepSeek 和 OpenAI 都这样规定）。"""
+        json_mode 要求 prompt 里出现 "json" 字样（DeepSeek 和 OpenAI 都这样规定）。
+        配了 {prefix}_SHADOW 时，同一个请求还会发给影子服务，只记日志（见 shadow.py）。"""
+        call = None
+        if self.shadow:
+            f = sys._getframe(1)
+            call = self.shadow.begin(messages, json_mode=json_mode,
+                                     caller=f"{f.f_globals.get('__name__')}.{f.f_code.co_name}")
+        try:
+            text, usage = await self._complete(messages, json_mode)
+        except BaseException as e:
+            if call:
+                call.done(error=f"{type(e).__name__}: {e}"[:500])
+            raise
+        if call:
+            call.done(text=text, usage=usage)
+        return text
+
+    async def _complete(self, messages, json_mode):
         kwargs = dict(model=self.model, messages=messages)
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
@@ -97,7 +120,7 @@ class OpenAICompatLLM:
             if getattr(r, "usage", None):
                 _report_usage(self, "complete", r.usage.prompt_tokens, r.usage.completion_tokens)
             if getattr(r, "choices", None):
-                return r.choices[0].message.content or ""
+                return r.choices[0].message.content or "", getattr(r, "usage", None)
             # 有的 OpenAI 兼容网关在限流 / 内容审查时回 200 但不带 choices（R6 跑 LongMemEval 时遇到）：退避后重试
             await asyncio.sleep(2 * (attempt + 1))
         err = getattr(r, "error", None) or getattr(r, "model_extra", None) or {}

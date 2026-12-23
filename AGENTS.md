@@ -12,7 +12,7 @@
 
 ## 结构
 
-- 内核（已就位）：`myagent/`（`__main__.py cli.py agent.py llm.py tools.py prompt.py session.py compaction.py`）。
+- 内核（已就位）：`myagent/`（`__main__.py cli.py agent.py llm.py tools.py progress.py prompt.py session.py compaction.py`）。
 - Personal 第一阶段（已就位）：`myagent/personal/`（`gateway.py config.py clock.py prompts.py approval.py scheduler.py subagent.py ptools.py inspector.py profile.py review_filter.py telemetry.py`、`channels/`（`feishu.py`、`local.py` 本机渠道，D55）、`memory/` 含 `write_filter.py` 与 `dream.py`）。
 - Personal 第二阶段（W2–W6 新增）：
   - `myagent/personal/daily/`（`sources/` · `quarantine.py` · `rank.py` · `planner.py` · `brief.py` · `checkin.py`；D63 起论文来自顶会论文池 `venue_pool.py` + `sources/venues.py`（各会议官网解析器，HTML 页校验年份；只读访问、每周刷新一次），arXiv 每日抓取默认关闭、只用来按标题补摘要。官网改版时修对应解析器并更新 `tests/test_venues.py` 的页面片段；不要为了拿数据去绕反爬验证）
@@ -50,6 +50,11 @@
   - ✅ M2（A4 后端）：事实抽取的 JSON 多一个 `quote`，`facts.verified_quote` 在这批用户原话里核对（忽略空白标点大小写、≥ 4 字、还要过写入过滤），通过才存进 `source.quote`，`source.qv=1` 标记“核对过”（原话覆盖率只算这些）；对不上照样存事实。内核 `agent.CURRENT_RUN`（ContextVar，run 开始设、结束复位）给出当前会话文件名和用户消息在日志里的下标，`store.log_recall` 读它写进 `recalls.session / turn`，`via` 区分每轮召回（recall）和模型的 `memory_search`（tool）。`memory/denials.py`：`/memory deny <id>` 只能否认归纳（reflection），停用 + 在 `memory_denials` 存单位向量；`reflect` 和 `/dream` 产出前过 `denials.check`（余弦 ≥ `DENY_SIM`=0.85 就挡、记 `DENIED` 事件），`/memory enable` 恢复时撤掉否认。新增产出推断的地方也要过 `denials.check`。指标 `quote_coverage` / `denials`；阈值评测 `python -m eval.denials`（只调向量模型）。
   - ✅ M3 桌面端“记忆”页：`myagent/personal/memory_view.py`（只读拼数据：关于我 = 核心块 + 待确认的 /dream 提案 + 归纳和依据 + 否认列表，事实 / 决定 / 经历；按空间、关键词（含原话）筛，可看已停用的；每条的“最近被参考”从 `recalls` 倒着找，会话名只放行主会话文件名）+ `gateway.memory_request`（本机渠道 `memory_overview / memory_action`；按钮直接走 `memory_command` / `_dream_command` / `decision_retract` Action，等同用户命令）+ `desktop/renderer/js/memory.js`（“忘掉”先弹确认；“打开那次对话”经 `sidebar.openPage` 切到对话页再 `loadHistory`）。记忆页不按当前空间过滤：那是用户看自己的记忆，不变量 11 管的是模型能看到什么。
   - ✅ M4 对话里“本轮参考了 N 条记忆”：`history.items(events, refs)` 给每条消息带 `turn`（这一轮用户消息在日志里的下标），`refs` 只挂在每轮最后一条回复上（`memory_view.refs_by_turn` 按会话汇总 `recalls`）；回复发出后网关 `_send_refs` 给有 `send_refs` 的渠道（只有本机渠道）发 `refs{session, turn, count}`；展开时 `memory_refs{session?, turn}` 现取（`memory_view.turn_refs`：文本是记忆库现状，改写过标 superseded、停用标 disabled、忘掉的不给文本）。只说“参考了”，不声称模型用了。`store.forget` 顺带抹掉召回日志里的文本快照和否认记录。
+- 实测修复（2026-12-22，D75）：
+  - `myagent/progress.py`：shell 的实时进度。`tools.shell` 边跑边读输出，`ProgressWatcher` 解析 git / curl / `NN%`，`Invoke-WebRequest` 没有输出就看 `-OutFile` 文件大小；`with_git_progress` 只在命令位置给 git clone / fetch / pull 补 `--progress`。工具里要报进度就调 `report_progress(text, percent)`（ContextVar，`Agent.execute` 设好），经事件 `tool_progress` 转给本机渠道；**只给人看，不进会话日志和模型上下文**，工具结果用 `collapse_cr` 收拢。还在推进的下载不按 timeout 掐断（最长 1 小时）；中断时 `_kill_tree` 连子进程一起杀。
+  - 确认卡片一律经 `gateway._emit_card` 发：对话的一轮 / 一条命令里先排队（`_CARDS`），回复发出后 `_flush_cards` 再发。**新增预览卡片不要直接调 `ch.send_card`**，工具返回给模型的话写“会跟在你这条回复后面”。`orbit cmd / ask` 收到 reply 就断开，`cards_before_reply` 的渠道例外。
+  - 用户中断一律走 `gateway.stop_run()`：渠道有 `return_input` 时，没得到回应的插话（`Agent.take_unanswered`）退回输入框（消息 `input_returned{texts}`）；飞书没有输入框，照旧写进会话日志。
+  - 遍历学习目录用 `ptools.walk_files`（跳过 `SKIP_DIRS`、打不开的目录不抛错），不要用 `Path.rglob`。
 - Personal Agent CLI（D55）：`myagent/pa/`（`client.py` 连接与协议、`daemon.py` 单实例锁 / start / stop / status / autostart、`tui.py`（D60：全屏、输入框固定在底部，对话区自己滚动；`View` 是纯渲染状态，`ChatControl` 管对话区，测试直接驱动它们）、`theme.py` 配色与消息块（D59，`PA_THEME=dark|light`，颜色只写 `#RRGGBB`）、`clipboard.py`（D64，Shift+拖选和 `/copy` 写系统剪贴板）、`__init__.py` 子命令与别名），`pyproject.toml` 注册 `orbit`（D72 由 `pa` 改名，包名仍是 `myagent.pa`；登录自启计划任务叫 “Orbit Gateway”，`daemon.LEGACY_TASK_NAMES` 兼容旧名）。网关是唯一负责调度和写库的进程；`pa` 只是客户端，所有操作经本机渠道交给网关。新增斜杠命令时同步改 `gateway.COMMANDS`（/help 和 pa 的补全都来自它）。
 - 评测：`eval/`（保留 LongMemEval 与 `zh_cases.jsonl`，`run.py` 每题跑完立即追加写入 `--out`，中途停掉可续跑；✅ R5 注入评测 `injection.py` + `injection_cases.jsonl`（dev / heldout 两个 split，heldout 只用来验证、不拿来调 prompt；打分确定性，`--rescore` 可不调模型重算），结果与局限写在 `R5_injection_report.md`；✅ R6：`run.py` + `systems.py` + `judge.py`（LongMemEval，数据放 gitignore 的 `data/`，结果在 `runs/lme/`，同一个 `--out` 可断点续跑）、`recommend.py`（论文推荐离线回放，只读 `memory.db`、按时间防泄漏）、`space_probe.py`（泄漏率表 + 阴性对照）、`calibrate.py`（judge 盲标校准）、`robust.py`（评测专用：限流退避，被记忆管线吞掉的失败按题记账、记 error 不进分母——接真实 API 的新评测都要包它），结果与局限写在 `R6_report.md`）；✅ D65 防呆测试 `foolproof.py` + `foolproof_cases.jsonl`（真实模型，key 只从环境变量 `FOOLPROOF_API_KEY` 读、不读 `.env`；每条用例一个临时网关，确定性检查，结果在 `runs/foolproof/`）；✅ D67 判分校准 `quiz_grading.py` + `quiz_grading_cases.jsonl`（32 条人工标注，测主 agent 调 `quiz_grade` 的一致率、放宽率、原话核对、误解查准查全，包 `robust.py`，`--rescore` 不调模型重算）；测试：`tests/`。
 - 单向依赖铁律：内核不能 import personal 层；personal 层（含 `daily/`、`vault/`、`life/`、`skills.py`）只通过钩子（`event / before_run / before_tool / after_tool / run_end`）和工具挂上去。
@@ -57,7 +62,7 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-16 D74 M4（对话里的记忆引用）之后的基线：377 个测试（另有 `desktop/` 下 `npm test` 8 个前端解析测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-22 D75（实测修复）之后的基线：413 个测试（另有 `desktop/` 下 `npm test` 8 个前端解析测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

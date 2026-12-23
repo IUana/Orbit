@@ -8,9 +8,9 @@
                      · wizard_save_models{chat, embedding?} · wizard_modules{modules} · wizard_profile{answers, confirm, keywords?}
                      · wizard_test_feishu{app_id, app_secret} · wizard_save_feishu{同上} · wizard_feishu_pair · wizard_feishu_status
                      · wizard_finish · kb_overview · kb_spot{id} · kb_graph（D70：都可带 req，回复原样带回）
-    网关 → 客户端：welcome{name, commands, status} · delta / tool_start / tool_end / compaction · interim · reply
+    网关 → 客户端：welcome{name, commands, status} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
-                   · card_result{card, text} · proactive{text, source, mirror}
+                   · card_result{card, text} · proactive{text, source, mirror} · input_returned{texts}（中断后退回输入框）
                    · notice{text} · status{...} · error{text} · bye
                    · settings{env_file, groups, missing, files} · settings_result{changed, restart, overridden}
                    · config_file{name, exists, text, label, restart} · config_file_result{name, restart}
@@ -44,7 +44,7 @@ log = logging.getLogger("myagent.local")
 PROTO = 1
 MAX_LINE = 1 << 20
 HELLO_TIMEOUT = 5.0
-FORWARD_EVENTS = {"delta", "tool_start", "tool_end", "compaction"}
+FORWARD_EVENTS = {"delta", "tool_start", "tool_progress", "tool_end", "compaction"}
 SETTINGS_REQUESTS = {"settings_get", "settings_set", "config_file_get", "config_file_set"}   # D70 设置页 / 向导
 
 
@@ -132,6 +132,7 @@ class LocalConn:
     def __init__(self, server: "LocalServer", name: str, writer: asyncio.StreamWriter, client: str):
         self.server, self.name, self.writer, self.client = server, name, writer, client
         self.closed = False
+        self.cards_before_reply = client == "cmd"   # orbit cmd / ask 收到 reply 就断开，卡片排在后面会收不到
         self.pending: dict[str, asyncio.Future] = {}
         self.cards: dict[str, list[dict]] = {}   # 发出去还没点的卡片：编号 → 各按钮的 value
         self.card_seq = 0
@@ -174,12 +175,17 @@ class LocalConn:
         self.write({"type": "refs", "session": session, "turn": turn, "count": count})
         await self.flush()
 
+    async def return_input(self, texts: list[str]):
+        """用户按 Esc 中断时还没得到回应的插话：还给客户端，放回输入框（12-22 issue）。"""
+        self.write({"type": "input_returned", "texts": texts})
+        await self.flush()
+
     async def send(self, text):
         self.write({"type": "proactive", "text": text, "source": "direct", "mirror": False})
         await self.flush()
 
     async def send_card(self, card: dict, text_fallback: str = ""):
-        """确认卡片（D64）：把飞书卡片拆成 标题 / 正文 / 按钮 发给客户端，TUI 弹窗显示。
+        """确认卡片（D64）：把飞书卡片拆成 标题 / 正文 / 按钮 发给客户端，显示在对话流里。
 
         按钮的 value（预览 id、accept / discard）只留在网关这边，客户端回传的是“卡片编号 + 第几个按钮”：
         这样连上来的客户端只能点网关真的发给它的按钮，伪造不了别的预览 id 或 Skill 审批。"""
@@ -392,7 +398,7 @@ class LocalServer:
             await conn.flush()
         elif kind == "stop":
             if gw.busy() and gw.origin == conn.name:   # 只能停自己发起的 run
-                gw.main_task.cancel()
+                gw.stop_run()
         elif kind == "status":
             conn.write({"type": "status", **gw.status_snapshot()})
             await conn.flush()

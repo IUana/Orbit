@@ -165,7 +165,8 @@ class FeishuChannel:
         buttons.append(("拒绝", "deny", "danger"))
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": f"需要审批：{req.tool}"}, "template": "orange"},
-                "elements": [{"tag": "markdown", "content": f"```\n{req.summary}\n```"},
+                "elements": ([{"tag": "markdown", "content": req.preface[:1000]}] if req.preface else []) +
+                            [{"tag": "markdown", "content": f"```\n{req.summary}\n```"},
                              {"tag": "action", "actions": [
                                  {"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": kind,
                                   "value": {"kind": "approval", "approval_id": req.id, "choice": choice}}

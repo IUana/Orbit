@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .progress import ProgressWatcher, collapse_cr, with_git_progress
+
 MAX_OUTPUT = 30_000  # 单个工具结果的字符上限
+PROGRESS_GRACE = 60      # 秒：下载 / clone 还在往前走时，最后一次有进展之后再等这么久才算超时
+PROGRESS_MAX = 3600      # 秒：有进展也不能无限跑
 
 
 class ToolError(Exception):
@@ -67,6 +71,24 @@ def decode(raw: bytes) -> str:
     return text.replace("\r\n", "\n")
 
 
+async def _kill_tree(proc):
+    """连子进程一起杀。Windows 上只杀 PowerShell 的话，它启动的 git / curl 会变成孤儿，用户按了 Esc 还在后台继续下载。"""
+    if os.name == "nt" and proc.returncode is None:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/F", "/T", "/PID", str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await killer.wait()
+        except OSError:
+            pass
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    await proc.wait()
+
+
 def make_tools(cwd: Path) -> dict[str, Tool]:
     """coding agent 的四个工具。Personal Agent 的 coding sub-agent 原样复用它们。"""
 
@@ -104,23 +126,35 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
 
     async def shell(command: str, timeout: int = 120) -> str:
         if os.name == "nt":
-            argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+            argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", with_git_progress(command)]
         else:
-            argv = ["bash", "-lc", command]
+            argv = ["bash", "-lc", with_git_progress(command)]
         env = {**os.environ, "PYTHONUTF8": "1"}  # 让 Python 子进程输出 UTF-8
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = bytearray(), bytearray()
+        watch = ProgressWatcher(command, cwd)
+
+        async def pump(stream, buf, name):      # 边跑边读：进度要实时给用户看，不能等命令结束一次性拿
+            while chunk := await stream.read(65536):
+                buf += chunk
+                watch.feed(chunk, name)
+        work = asyncio.gather(pump(proc.stdout, out, "out"), pump(proc.stderr, err, "err"), proc.wait())
+        loop = asyncio.get_running_loop()
+        start = loop.time()
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise ToolError(f"命令超时（{timeout}s）。长任务请加大 timeout 或放到后台")
-        except asyncio.CancelledError:  # 用户 /stop：先杀子进程，别留孤儿进程
-            proc.kill()
-            await proc.wait()
-            raise
-        out, err = decode(out), decode(err)
+            while not (await asyncio.wait({work}, timeout=0.3))[0]:
+                watch.poll()
+                # 看得到进展的下载 / clone 不按 timeout 掐断：眼看着进度条走到一半被杀掉最没道理
+                deadline = max(start + timeout, min(watch.last_advance + PROGRESS_GRACE, start + PROGRESS_MAX))
+                if loop.time() > deadline:
+                    raise ToolError(f"命令超时（{timeout}s）。长任务请加大 timeout 或放到后台")
+            work.result()
+        finally:        # 超时，或用户 /stop：先杀子进程，别留孤儿进程
+            if not work.done():
+                work.cancel()
+                await _kill_tree(proc)
+        out, err = collapse_cr(decode(bytes(out))), collapse_cr(decode(bytes(err)))
         return truncate(out + (f"\n[stderr]\n{err}" if err else "") + f"\n[exit code {proc.returncode}]")
 
     tools = [
@@ -131,7 +165,8 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
         Tool("edit_file", "精确替换：old_text 必须与文件内容逐字一致且只出现一次。",
              params(["path", "old_text", "new_text"], path="string", old_text="string", new_text="string"),
              edit_file),
-        Tool("shell", "在工作区执行 shell 命令（Windows 上是 PowerShell）。用于搜索、运行测试、git 等。",
+        Tool("shell", "在工作区执行 shell 命令（Windows 上是 PowerShell）。用于搜索、运行测试、git 等。"
+             "下载文件用 curl.exe -L -o 文件名 URL（用户能看到实时进度），大文件和 git clone 把 timeout 设大。",
              params(["command"], command="string", timeout="integer"), shell),
     ]
     return {t.name: t for t in tools}

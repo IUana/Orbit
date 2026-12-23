@@ -524,7 +524,7 @@ def make_travel_tools(planner, reviser, show=None) -> list[Tool]:
         tail = (f"[预览 {res['preview_id']}：请用户发 `/trip confirm {res['preview_id']}` 确认存为行程，"
                 "或 `/trip discard` 丢弃；想改就用 travel_revise。不要替用户确认。]")
         if show is not None and await show(res):
-            return (res["markdown"][:1500] + "\n…\n\n[完整行程预览卡已经发给用户，回复里只需概括要点、提醒没查到的信息，"
+            return (res["markdown"][:1500] + "\n…\n\n[完整行程预览卡会跟在这条回复后面发给用户，回复里只需概括要点、提醒没查到的信息，"
                     "不要重复全文。]\n" + tail)
         return res["markdown"][:6000] + "\n\n" + tail
 

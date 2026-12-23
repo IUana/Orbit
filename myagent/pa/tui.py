@@ -21,9 +21,11 @@
 
 交互：
 - 运行中也能输入：普通消息会被网关当成 steering 插进正在跑的那一轮（跑完了就排到下一轮），斜杠命令立即执行；
-- Esc 中断自己发起的 run；有待答审批时 y / t / n 直接作答（Esc 也算拒绝）；
-- 确认卡片（D64，Playbook / Spot / 行程预览等）弹窗显示，数字键选按钮，Esc 收起，/card 重新打开；
+- Esc 中断自己发起的 run；有待答审批时 y / t / n 直接作答（Esc 也算拒绝）。中断时还没得到回应的插话会退回输入框；
+- 确认卡片（D64，Playbook / Spot / 行程预览等）贴在对话流里、跟在回复后面，输入框空着时按数字键选按钮，Esc 收起，
+  /card 重新打开。原来是居中弹窗，会压住正在看的内容（12-22 用户实测），已取消；
   按钮的具体值留在网关，客户端只回传“卡片编号 + 第几个按钮”；
+- 下载、git clone 这类命令运行时，工具块里有实时进度条（网关的 tool_progress）；
 - 按住 Shift 用鼠标拖选对话区文字，松开即复制；/copy 复制上一条回复，/copy all 复制整段对话；
 - Ctrl+C：有输入先清空，在运行就中断，空闲时连按两次退出；Ctrl+D 空输入时退出。
 
@@ -45,7 +47,7 @@ from prompt_toolkit.formatted_text import ANSI, FormattedText, to_formatted_text
 from prompt_toolkit.formatted_text.utils import split_lines
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import ConditionalContainer, FloatContainer, Float, HSplit, Layout, Window
+from prompt_toolkit.layout import FloatContainer, Float, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenu
@@ -109,7 +111,7 @@ class View:
         self.thinking: list[str] = []
         self.pending: list[dict] = []       # 运行中的工具
         self.approval: dict | None = None   # 待答的审批请求
-        self.card: dict | None = None       # 弹窗里的确认卡片 {id, title, text, buttons}
+        self.card: dict | None = None       # 等用户选的确认卡片 {id, title, text, buttons}
         self.card_hidden: dict | None = None   # Esc 收起、还没处理的卡片（/card 重新打开）
         self.texts: list[tuple[str, str]] = []   # (谁, 纯文本)：/copy 用，rich 块里取不回原文
         self.running = False                # 自己发起的输入还没收到回复
@@ -158,7 +160,7 @@ class View:
     def handle(self, msg: dict) -> list:
         th = self.theme
         t = msg.get("type")
-        if t in ("delta", "tool_start", "tool_end", "interim", "approval_request", "compaction"):
+        if t in ("delta", "tool_start", "tool_progress", "tool_end", "interim", "approval_request", "compaction"):
             self.waiting_since = None
             if not self.running:        # 比如排队的后续消息开始跑了
                 self.running, self.started = True, self.clock()
@@ -174,6 +176,11 @@ class View:
             self.thinking.clear()
             self.pending.append({"name": msg.get("name") or "?", "args": msg.get("args") or {}})
             return out
+        if t == "tool_progress":
+            p = next((p for p in reversed(self.pending) if p["name"] == msg.get("name")), None)
+            if p is not None:
+                p["progress"] = (msg.get("text") or "", msg.get("percent"))
+            return []
         if t == "tool_end":
             return [self._finish_tool(msg.get("name") or "?", msg.get("result"), bool(msg.get("is_error")))]
         if t == "compaction":
@@ -270,7 +277,7 @@ class View:
         if self.thinking and not text:
             parts.append(Text("💭 " + "".join(self.thinking)[-200:].replace("\n", " "), style=f"italic {th['thinking']}"))
         for p in self.pending:
-            parts += [Text(""), tool_block(p["name"], p["args"], th, state="pending")]
+            parts += [Text(""), tool_block(p["name"], p["args"], th, state="pending", progress=p.get("progress"))]
         if text:
             parts += [Text(""), assistant_block(text)]
         if self.approval:
@@ -281,16 +288,16 @@ class View:
 
     def card_keys(self) -> str:
         n = len(self.card["buttons"]) if self.card else 0
-        return f"按 1{'-' + str(n) if n > 1 else ''} 选择 · Esc 收起（之后输入 /card 重新打开）"
+        return f"输入框空着时按 1{'-' + str(n) if n > 1 else ''} 选择 · Esc 收起（之后输入 /card 重新打开）"
 
     def footer_hint(self) -> str:
-        if self.card and not self.approval:
-            return "确认卡片：" + self.card_keys()
         if self.approval:
             return "等待审批：y 允许一次 · n 拒绝" + (" · t 本任务内总是允许" if self.approval.get("allow_task_grant") else "")
         if self.running:
             sec = int(self.clock() - (self.started or self.clock()))
             return f"运行中 {sec}s · Esc 中断 · 可以继续输入（会插进这一轮）"
+        if self.card:
+            return "确认卡片：" + self.card_keys()
         return ""
 
 
@@ -590,6 +597,9 @@ class Tui:
         if text == "/card":
             if self.view.card_hidden:
                 self.view.card, self.view.card_hidden = self.view.card_hidden, None
+                card = self.view.card       # 原来那张可能早翻上去了：在底部再贴一份
+                await self.emit([card_panel(card["title"], card["text"], card["buttons"], self.theme)])
+                self.scroll = 0
             elif not self.view.card:
                 self.notice = "没有待处理的确认卡片"
             self._invalidate()
@@ -662,6 +672,17 @@ class Tui:
             self.notice = "已发送中断（只能中断自己发起的任务；排队中的命令停不了）"
             self._invalidate()
 
+    def restore_input(self, texts: list[str]):
+        """中断时没得到回应的插话放回输入框；正在打的草稿接在后面，不覆盖。"""
+        back = "\n".join(t for t in texts if t)
+        if not back or self.buffer is None:
+            return
+        draft = self.buffer.text
+        self.buffer.text = f"{back}\n{draft}" if draft else back
+        self.buffer.cursor_position = len(self.buffer.text)
+        self.notice = "已中断：刚才还没处理的消息放回输入框了，改完按 Enter 重发"
+        self._invalidate()
+
     def on_ctrl_c(self, buffer) -> str:
         """返回动作：clear / stop / arm / exit（测试用）。"""
         if buffer.text:
@@ -690,7 +711,10 @@ class Tui:
     def _bindings(self) -> KeyBindings:
         kb = KeyBindings()
         approval = Condition(lambda: self.view.approval is not None)
+        # 卡片贴在对话流里，不占焦点：输入框里有字时数字键就是打字；还在运行时 Esc 先管中断
         card_open = Condition(lambda: self.view.card is not None and self.view.approval is None)
+        card_pick = card_open & Condition(lambda: self.buffer is None or not self.buffer.text)
+        card_esc = card_open & Condition(lambda: not self.view.running)
 
         @kb.add("enter")
         def _(event):
@@ -715,15 +739,15 @@ class Tui:
             asyncio.ensure_future(self.answer("n"))
 
         for digit in "123456789":
-            @kb.add(digit, filter=card_open, eager=True)
+            @kb.add(digit, filter=card_pick, eager=True)
             def _(event, digit=digit):
                 asyncio.ensure_future(self.choose_card(int(digit) - 1))
 
-        @kb.add("escape", filter=card_open, eager=True)
+        @kb.add("escape", filter=card_esc, eager=True)
         def _(event):
             self.hide_card()
 
-        @kb.add("escape", filter=~approval & ~card_open)
+        @kb.add("escape", filter=~approval & ~card_esc)
         def _(event):
             asyncio.ensure_future(self.stop())
 
@@ -747,27 +771,6 @@ class Tui:
 
         return kb
 
-    def popup_ansi(self) -> str:
-        """确认卡片弹窗：正文太长时截断（完整内容在对话区里也有一份）。"""
-        card = self.view.card
-        if card is None:
-            return ""
-        cols, rows = self._size()
-        body_lines = card["text"].splitlines()
-        room = max(4, rows - 14)
-        body = card["text"]
-        if len(body_lines) > room:
-            body = "\n".join(body_lines[:room]) + "\n\n…（完整内容在对话区：Esc 收起后可以翻看）"
-        panel = card_panel(card["title"], body, card["buttons"], self.theme, hint=self.view.card_keys())
-        return render_ansi([panel], self._popup_width())
-
-    def _popup_width(self) -> int:
-        return max(30, min(96, self._size()[0] - 6))
-
-    def _popup_rows(self) -> Dimension:
-        rows = len(_to_lines(self.popup_ansi())) if self.view.card else 1
-        return Dimension.exact(max(1, min(rows, self._size()[1] - 4)))
-
     def build(self, commands: list[dict]) -> Application:
         """全屏布局：对话区（自己滚动）→ 上边框 → 输入框 → 下边框 → 状态栏。补全菜单浮在光标旁边。"""
         accent = self.theme["accent"]
@@ -784,12 +787,7 @@ class Tui:
             Window(height=1, char="─", style=f"fg:{accent}"),
             Window(FormattedTextControl(self.footer), height=self._footer_height),
         ])
-        popup = ConditionalContainer(
-            Window(FormattedTextControl(lambda: ANSI(self.popup_ansi())), width=lambda: Dimension.exact(self._popup_width()),
-                   height=self._popup_rows, wrap_lines=False, always_hide_cursor=True),
-            filter=Condition(lambda: self.view.card is not None))
         root = FloatContainer(body, floats=[
-            Float(content=popup),                                                    # 不给位置 = 居中
             Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=8, scroll_offset=1))])
         self.app = Application(
             layout=Layout(root, focused_element=input_window), key_bindings=self._bindings(),
@@ -808,6 +806,8 @@ class Tui:
                 msg = {"type": "_closed"}
             if msg.get("type") in ("reply", "error"):
                 self.notice = ""
+            if msg.get("type") == "input_returned":
+                self.restore_input([str(t) for t in msg.get("texts") or []])
             await self.emit(self.view.handle(msg))
             self._invalidate()
             if self.view.closed:

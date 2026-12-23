@@ -116,7 +116,7 @@ def test_travel_plan_tool_only_previews_without_approval(tmp_path):
     asyncio.run(say(gw, "我 12-20 要去上海开 3 天会，帮我排一下"))
     tool_msg = llm.seen[1][-1]["content"]
     assert "/trip confirm trip-" in tool_msg and "不要替用户确认" in tool_msg
-    assert "预览卡已经发给用户" in tool_msg and chans["fake"].cards                # 全文走卡片，主 agent 只拿摘要
+    assert "预览卡会跟在这条回复后面" in tool_msg and chans["fake"].cards                # 全文走卡片，主 agent 只拿摘要
     assert chans["fake"].asked == [] and active_trips(memory.store) == []
 
 

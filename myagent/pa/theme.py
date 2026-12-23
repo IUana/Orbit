@@ -62,14 +62,24 @@ def _args_preview(args) -> str:
     return text if len(text) <= TOOL_ARGS_CHARS else text[:TOOL_ARGS_CHARS] + "…"
 
 
-def tool_block(name: str, args, theme: dict, *, state: str = "pending", result: str = "") -> Padding:
+def progress_line(text: str, percent, theme: dict, width: int = 24) -> Text:
+    """实时进度：有百分比画进度条，没有（服务器没给总大小、只知道下了多少）就只写文字。"""
+    if percent is None:
+        return Text(f"  ↓ {text}", style=theme["muted"])
+    percent = max(0, min(100, int(percent)))
+    done = percent * width // 100
+    return Text.assemble(("  " + "█" * done, theme["accent"]), ("░" * (width - done), theme["muted"]),
+                         (f" {percent:>3}%", "bold"), (f"  {text}", theme["muted"]))
+
+
+def tool_block(name: str, args, theme: dict, *, state: str = "pending", result: str = "", progress=None) -> Padding:
     """state: pending（运行中，只在 Live 区里出现）/ success / error（定稿进滚动历史）。"""
     bg = theme[{"pending": "tool_pending_bg", "success": "tool_success_bg", "error": "tool_error_bg"}[state]]
     head = Text.assemble(("→ ", theme["muted"]), (name, f"bold {theme['tool_title']}"), " ",
                          (_args_preview(args), theme["muted"]))
     parts = [head]
     if state == "pending":
-        parts.append(Text("  运行中…", style=theme["muted"]))
+        parts.append(progress_line(*progress, theme) if progress else Text("  运行中…", style=theme["muted"]))
     else:
         lines = [ln for ln in str(result or "").strip().splitlines() if ln.strip()] or ["（无输出）"]
         mark, style = ("✗", theme["error"]) if state == "error" else ("✓", theme["muted"])
@@ -93,13 +103,11 @@ def approval_panel(summary: str, theme: dict) -> Panel:
     return Panel(summary, title="需要审批", title_align="left", border_style=theme["approval_border"])
 
 
-def card_panel(title: str, body: str, buttons: list[str], theme: dict, *, hint: str = "") -> Panel:
-    """确认卡片（D64）：对话区里留一份，弹窗里再显示一份带按键提示的。"""
+def card_panel(title: str, body: str, buttons: list[str], theme: dict) -> Panel:
+    """确认卡片（D64）：贴在对话流里；按键提示在状态栏。"""
     parts = [Markdown(body or "（空）")]
     if buttons:
         parts += [Text(""), Text("   ".join(f"[{i + 1}] {b}" for i, b in enumerate(buttons)), style=f"bold {theme['accent']}")]
-    if hint:
-        parts.append(Text(hint, style=theme["muted"]))
     return Panel(Group(*parts), title=title or "确认卡片", title_align="left", border_style=theme["approval_border"])
 
 

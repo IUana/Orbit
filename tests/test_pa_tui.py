@@ -235,20 +235,21 @@ def test_theme_colors_parse_in_rich_and_prompt_toolkit():
             assert val.startswith("#") and len(val) == 7, (name, key)
 
 
-# ---------- 确认卡片弹窗与复制（D64） ----------
-def test_card_popup_choose_hide_reopen_and_result(tmp_path):
+# ---------- 确认卡片与复制（D64） ----------
+def test_card_inline_choose_hide_reopen_and_result(tmp_path):
     tui = _tui(tmp_path)
     card = {"type": "card", "id": "c1", "title": "Playbook 复盘预览：GPU 排错", "text": "## 触发场景\n- 容器里 CUDA 不可用",
             "buttons": ["确认写入 Playbook", "丢弃"]}
     _feed(tui, [card])
     assert tui.view.card["id"] == "c1" and "按 1-2 选择" in tui.view.footer_hint()
-    assert "容器里 CUDA 不可用" in _text(tui.emitted)                     # 对话区留一份
-    popup = render_ansi([], 10) + tui.popup_ansi()
-    assert "[1] 确认写入 Playbook" in popup and "[2] 丢弃" in popup and "Esc 收起" in popup
+    inline = _text(tui.emitted)                                            # 只贴在对话流里，没有浮层
+    assert "容器里 CUDA 不可用" in inline and "[1] 确认写入 Playbook" in inline and "[2] 丢弃" in inline
+    assert "Esc 收起" in tui.view.footer_hint()
     tui.hide_card()
     assert tui.view.card is None and "/card" in tui.notice
     asyncio.run(tui.submit("/card"))
     assert tui.view.card["id"] == "c1" and tui.client.sent == []          # /card 是本地命令
+    assert _text(tui.emitted).count("[1] 确认写入 Playbook") == 2          # 在底部重新贴一份，不用往上翻
     asyncio.run(tui.choose_card(5))                                        # 没有第 6 个按钮
     assert tui.client.sent == []
     asyncio.run(tui.choose_card(0))

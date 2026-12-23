@@ -12,6 +12,7 @@
 - 一次只跑一个主 run；cron 任务可以和它并发，因为它们不写主会话。
 """
 import asyncio
+import contextvars
 import inspect
 import logging
 import re
@@ -107,6 +108,10 @@ from .vault.spots import (
 )
 
 log = logging.getLogger("myagent.gateway")
+
+# 当前这一轮对话 / 这条命令里等着发的确认卡片：[(渠道, 卡片, 文字版)]，回复发出后再发，见 Gateway._emit_card。
+# 用 ContextVar 而不是实例字段：对话跑着的时候用户还能敲斜杠命令，两边的卡片不能混
+_CARDS = contextvars.ContextVar("pending_cards", default=None)
 STOP = Inbound("system", "\x00stop")
 
 # 斜杠命令目录：/help 文本和 pa 的补全列表（握手时下发，D55）都来自这里，新增命令只改一处
@@ -180,6 +185,7 @@ class Gateway:
         self.scheduler = Scheduler(cfg.home / "cron.json", clock, self.on_due, is_busy=self.busy)
         self.main: Agent | None = None
         self.main_task: asyncio.Task | None = None
+        self.stopped: list[Agent] = []       # 用户中断的那一轮里的 agent：停下来之后从这里取没人回答的消息
         self.active: list[Agent] = []        # 正在运行的 agent 栈；steering 发给最里层
         self.origin: str | None = None        # 当前主 run 来自哪个渠道
         self.pending_notes: list[str] = []    # 主 run 进行中发出的主动消息，run 结束后补进主会话
@@ -354,8 +360,8 @@ class Gateway:
             ch = self.channels.get(self.origin or "")
             if ch is not None and hasattr(ch, "send_card"):
                 try:
-                    await ch.send_card(res["card"], text_fallback=f"{res['body']}\n发送 /复盘 confirm {pid} 确认写入。")
-                    return (f"预览已生成（id={pid}，目标 {res['rel_path']}），确认卡片已经发给用户。"
+                    await self._emit_card(ch, res["card"], f"{res['body']}\n发送 /复盘 confirm {pid} 确认写入。")
+                    return (f"预览已生成（id={pid}，目标 {res['rel_path']}），确认卡片会跟在你这条回复后面发给用户。"
                             f"请用一两句话告诉用户点卡片上的按钮确认写入或丢弃（也可以发 /复盘 confirm {pid}），不要再复述正文。")
                 except Exception:
                     log.exception("发送 Playbook 预览卡失败（渠道 %s）", self.origin)
@@ -413,8 +419,8 @@ class Gateway:
             ch = self.channels.get(self.origin or "")
             if ch is not None and hasattr(ch, "send_card"):
                 try:
-                    await ch.send_card(res["card"], text_fallback=res["markdown"] + hint)
-                    return (f"路径预览已发给用户（id={pid}，{len(res['steps'])} 步，尚未沉淀 {len(res['missing'])} 个）。"
+                    await self._emit_card(ch, res["card"], res["markdown"] + hint)
+                    return (f"路径预览会跟在你这条回复后面发给用户（id={pid}，{len(res['steps'])} 步，尚未沉淀 {len(res['missing'])} 个）。"
                             "用一两句话说明顺序的思路，提醒用户点卡片确认，不要复述整张卡片。")
                 except Exception:
                     log.exception("发送学习路径预览卡失败（渠道 %s）", self.origin)
@@ -1066,6 +1072,8 @@ class Gateway:
             self.active_skill_state.clear()
             start_idx = len(agent.session.events)
             run_err = None
+            _CARDS.set([])      # 这一轮跑在自己的 Task 里，不用复位
+            self.stopped = []
             try:
                 self.pending_undo.clear()
                 reply = await agent.run(text, from_user=from_user, meta={"via": via} if via else None)
@@ -1080,12 +1088,14 @@ class Gateway:
                 await self._send_refs(channel, agent, start_idx)
                 if local is not None and hasattr(local, "relay") and via:
                     await local.relay("assistant", reply, via)
+                await self._flush_cards()
                 await self._send_undo_cards(channel)
                 if from_user:
                     await self._maybe_suggest(channel, text, agent.session.events[start_idx:])
             except asyncio.CancelledError:
                 run_err = "cancelled"
                 await self.channels[channel].reply("[已停止]")
+                await self._return_unanswered(channel)
             except Exception as e:  # 模型或网络出错：告诉用户，进程不退出
                 run_err = f"{type(e).__name__}: {e}"
                 sp.set_status("error", run_err)
@@ -1096,6 +1106,7 @@ class Gateway:
                 except Exception:   # 渠道自己也挂了（比如飞书发送失败）：至少别让异常从 run 里漏出去
                     log.exception("发送错误提示也失败了（渠道 %s）", channel)
             finally:
+                await self._flush_cards()       # 中断或出错时，已经生成的预览照样给用户看
                 if self.active_skill_state.get("name"):
                     finish_skill_run(
                         self.memory.store, self.clock, self.active_skill_state,
@@ -1109,6 +1120,24 @@ class Gateway:
                     switch_space(agent.session, self.memory.store, target, reason="自然语言（space_switch）")
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
+
+    def stop_run(self) -> bool:
+        """用户中断正在跑的一轮（Esc / 停止按钮 / /stop）。发起的渠道有输入框时，先让 agent 把没回答的插话留着，
+        停下来之后退回输入框；没有输入框的（飞书）照旧写进会话日志。"""
+        if not self.busy():
+            return False
+        if hasattr(self.channels.get(self.origin), "return_input"):
+            self.stopped = list(self.active)     # 停止过程中 coder 会从 active 里摘掉，先记下来
+            for a in self.stopped:
+                a.hold_inbox = True
+        self.main_task.cancel()
+        return True
+
+    async def _return_unanswered(self, channel: str):
+        agents, self.stopped = self.stopped, []
+        texts = [t for a in agents for t in a.take_unanswered()]
+        if texts:
+            await self.channels[channel].return_input(texts)
 
     async def _maybe_suggest(self, channel: str, text: str, new_events):
         """顺带建议（D70 ⑧）：时机由代码判断，跟在回复后面发一张带按钮的卡片。出错只记日志，不影响对话。"""
@@ -1217,20 +1246,11 @@ class Gateway:
         if text.startswith("/"):
             # 先执行命令，再找回复对象：pa 的连接可能在排队期间断开了（2026-12-08：这里抛 KeyError 把网关整个带崩，
             # 那笔 /记账 也没记上）。命令照常执行，回复对象不在就只记日志
+            token = _CARDS.set([])
             try:
-                result = await self.command(text, channel=item.channel)
-            except NotConfigured as e:     # 设置模式下要用模型的命令（/brief、/dream……）
-                result = str(e)
-            ch = self.channels.get(item.channel)
-            if ch is None:
-                log.warning("命令 %s 已执行，但发起的渠道 %s 已断开，结果没有送达：%s",
-                            self.memory.store.redact_sensitive(text[:40]), item.channel,
-                            str(result)[:120].replace("\n", " "))
-                return
-            await ch.reply(result)
-            kickoff, self._kickoff = self._kickoff, None
-            if kickoff is not None and not self.busy():   # /复盘 这类命令：回完提示后由 agent 接着往下聊
-                self._start_main(kickoff, item.channel, from_user=False)
+                await self._handle_command(text, item)
+            finally:
+                _CARDS.reset(token)
             return
         if self.setup_missing:
             await self.channels[item.channel].reply(setup_hint(self.setup_missing))
@@ -1246,6 +1266,23 @@ class Gateway:
                 self.followups.append(item)   # agent 已经停了、回复还在发送：等这个 run 结束后当新消息处理
             return
         self._start_main(text, item.channel)
+
+    async def _handle_command(self, text: str, item: Inbound):
+        try:
+            result = await self.command(text, channel=item.channel)
+        except NotConfigured as e:     # 设置模式下要用模型的命令（/brief、/dream……）
+            result = str(e)
+        ch = self.channels.get(item.channel)
+        if ch is None:
+            log.warning("命令 %s 已执行，但发起的渠道 %s 已断开，结果没有送达：%s",
+                        self.memory.store.redact_sensitive(text[:40]), item.channel,
+                        str(result)[:120].replace("\n", " "))
+            return
+        await ch.reply(result)
+        await self._flush_cards()
+        kickoff, self._kickoff = self._kickoff, None
+        if kickoff is not None and not self.busy():   # /复盘 这类命令：回完提示后由 agent 接着往下聊
+            self._start_main(kickoff, item.channel, from_user=False)
 
     def _start_main(self, text: str, channel: str, *, from_user: bool = True):
         if self.needs_reset(self.main_agent().session):
@@ -1273,10 +1310,7 @@ class Gateway:
         if cmd == "/trip":
             return await self._trip_command(arg, channel=channel)
         if cmd == "/stop":
-            if not self.busy():
-                return "没有正在运行的任务。"
-            self.main_task.cancel()
-            return "正在停止…"
+            return "正在停止…" if self.stop_run() else "没有正在运行的任务。"
         if cmd == "/new":
             if self.busy():
                 return "有任务在运行，先 /stop。"
@@ -1418,13 +1452,37 @@ class Gateway:
             trips_mod.discard_preview(store, trip_id)      # 旧预览作废，只留最新的一份
         return trips_mod.save_preview(store, p, markdown, replaces=replaces)
 
+    async def _emit_card(self, ch, card: dict, text_fallback: str):
+        """确认卡片一律跟在回复后面（12-22 issue：以前工具一执行就发，卡片总是抢在 agent 说话之前弹出来）。
+        主会话的一轮、一条斜杠命令各有自己的队列（_CARDS），回复发出去之后由 _flush_cards 发；
+        不在这两种场景里（早报、定时任务），或者对方收到回复就断开（orbit cmd / ask），就立即发。"""
+        queue = _CARDS.get()
+        if queue is None or getattr(ch, "cards_before_reply", False):
+            await ch.send_card(card, text_fallback=text_fallback)
+        else:
+            queue.append((ch, card, text_fallback))
+
+    async def _flush_cards(self):
+        """发排队的卡片。发不出去就退回纯文本（正文里有 confirm / discard 命令），不能让预览悄悄消失。"""
+        queue = _CARDS.get()
+        while queue:
+            ch, card, text = queue.pop(0)
+            try:
+                await ch.send_card(card, text_fallback=text)
+            except Exception as e:
+                log.warning("卡片发送失败，改发文字：%r", e)
+                try:
+                    await ch.reply(text)
+                except Exception:
+                    log.exception("卡片的文字版也没发出去")
+
     async def _show_card(self, card: dict, text_fallback: str) -> bool:
         """工具出了预览卡（决定、目标）：发给发起这一轮的渠道；渠道不支持或发送失败返回 False，由主 agent 转述。"""
         ch = self.channels.get(self.origin) if self.origin else None
         if ch is None or not hasattr(ch, "send_card"):
             return False
         try:
-            await ch.send_card(card, text_fallback=text_fallback)
+            await self._emit_card(ch, card, text_fallback)
         except Exception as e:
             log.warning("预览卡发送失败：%r", e)
             return False
@@ -1437,7 +1495,7 @@ class Gateway:
             return False
         hint = f"\n\n发 `/trip confirm {res['preview_id']}` 存为行程，或 `/trip discard {res['preview_id']}` 丢弃。"
         try:
-            await ch.send_card(res["card"], text_fallback=res["markdown"] + hint)
+            await self._emit_card(ch, res["card"], res["markdown"] + hint)
         except Exception as e:      # 卡片发不出去就退回让主 agent 转述
             log.warning("行程预览卡发送失败：%r", e)
             return False
@@ -1476,7 +1534,7 @@ class Gateway:
         hint = f"\n\n发 `/trip confirm {res['preview_id']}` 存为行程，或 `/trip discard {res['preview_id']}` 丢弃。"
         ch = self.channels.get(channel) if channel else None
         if ch is not None and hasattr(ch, "send_card"):   # 有卡片的渠道：草稿在卡片里，回复只留操作提示，免得发两遍
-            await ch.send_card(res["card"], text_fallback=res["markdown"] + hint)
+            await self._emit_card(ch, res["card"], res["markdown"] + hint)
             return f"行程预览已发出（{res['preview_id']}）。" + hint.strip()
         return res["markdown"] + hint
 
@@ -1504,10 +1562,14 @@ class Gateway:
         )
         if preview.get("rejected"):
             return f"「{preview.get('title', '')}」不是可复习概念（环境变量/路径/工具名/配置项），不生成 Spot。"
-        if channel and channel in self.channels and hasattr(self.channels[channel], "send_card"):
-            await self.channels[channel].send_card(preview["card"], text_fallback=preview["markdown"])
-        return (f"已生成 Spot 预览（{preview['op']}，id=`{preview['preview_id']}`）→ `{preview['rel_path']}`\n\n"
-                f"{preview['markdown']}\n发送 `/沉淀 confirm {preview['preview_id']}` 确认写入。")
+        head = f"已生成 Spot 预览（{preview['op']}，id=`{preview['preview_id']}`）→ `{preview['rel_path']}`"
+        hint = f"发送 `/沉淀 confirm {preview['preview_id']}` 确认写入。"
+        ch = self.channels.get(channel) if channel else None
+        if ch is not None and hasattr(ch, "send_card"):
+            await self._emit_card(ch, preview["card"], f"{preview['markdown']}\n{hint}")
+            if not getattr(ch, "cards_before_reply", False):   # 正文在卡片里，回复不再贴一遍
+                return f"{head}\n\n点下面卡片上的按钮确认，或{hint}"
+        return f"{head}\n\n{preview['markdown']}\n{hint}"
 
     def _review_command(self, arg: str, *, channel: str | None = None) -> str:
         """/复盘 [主题]：登记访谈、回一句提示，然后由主 agent 用自然语言提问（D64）。
@@ -1926,7 +1988,7 @@ class Gateway:
             return f"生成 Skill 失败：{type(e).__name__}: {e}"
 
         if channel and channel in self.channels and hasattr(self.channels[channel], "send_card"):
-            await self.channels[channel].send_card(res["card"], text_fallback=f"审批新 Skill：{res['name']}")
+            await self._emit_card(self.channels[channel], res["card"], f"审批新 Skill：{res['name']}")
         skill_md = Path(res["path"]).read_text(encoding="utf-8")
         note = f"\n（起草时剔除了未注册的工具：{draft['rejected_tools']}）" if draft["rejected_tools"] else ""
         return (f"已生成 Skill 提议「{res['name']}」（待审批，审批前不会出现在 system prompt 里，也不能 skill_load）。{note}\n\n"
