@@ -113,7 +113,7 @@ def detail(store, clock, goal_id: str, *, vault=None, permission: str = "standar
             path_id=c.get("path_id"), acceptance=c.get("acceptance"),
             progress={k: st[k] for k in ("done", "total", "days_left", "quota", "cap", "behind", "path_ok", "passed",
                                          "overdue", "overloaded")},
-            steps=[{"title": s["title"], "ok": bool(s["ok"]), "today": s["id"] in today, "level": int(s["level"] or 0),
+            steps=[{"title": s["title"], "ok": bool(s["ok"]), "today": s["id"] in today, "seen": s["last_review"] is not None, "level": int(s["level"] or 0),
                     "retention": round(float(s["R"]), 3), "blocking": bool(s["blocking"])} for s in st["states"]],
             skipped_steps=len(c.get("skipped") or []))
     return out

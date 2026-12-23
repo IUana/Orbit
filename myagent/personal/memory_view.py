@@ -6,6 +6,7 @@
 - decisions（决定）：结论、理由、前提（都是原话）；
 - episodes（经历）：事件层。
 每条都给“最近被哪次对话参考”：从召回日志（recalls，D74 ⑦ 起带会话和轮次）倒着找。
+轨道图（graph，D78）：同一批记忆按四层画成四圈，连线只用库里真实记着的依据，不推测。
 不过滤空间：这是用户自己看自己的记忆，不是召回（不变量 11 管的是模型能看到什么）；页面上可以按空间筛。
 """
 import json
@@ -14,7 +15,7 @@ from .history import NAME_RE
 from .memory import decisions as dec
 from .memory.denials import list_denials
 from .memory.dream import get_pending_dream
-from .memory.scope import LABEL
+from .memory.scope import GLOBAL, LABEL, SPACES
 
 TABS = {"me": "关于我", "facts": "事实", "decisions": "决定", "episodes": "经历"}
 KIND_OF = {"me": "reflection", "facts": "fact", "episodes": "episode"}
@@ -164,3 +165,71 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
         out["denials"] = [{"memory_id": d["memory_id"], "text": d["text"], "created_at": d["created_at"], "hits": d["hits"]}
                           for d in list_denials(store)]
     return out
+
+
+# ---------------- 轨道图（D78） ----------------
+# 从里到外四圈：越靠里越精炼，越靠外越接近原始经历
+LAYERS = (("core", "核心画像"), ("reflection", "归纳"), ("fact", "事实"), ("episode", "经历"))
+GRAPH_TEXT = 160
+
+
+def _core_nodes(store) -> list[dict]:
+    return [{"id": f"core:{b['label']}:{i}", "layer": "core", "text": ln.strip()[:GRAPH_TEXT], "space": GLOBAL,
+             "group": BLOCK_LABELS[b["label"]], "ts": b["updated_at"], "used": None}
+            for b in store.blocks() if b["label"] in BLOCK_LABELS
+            for i, ln in enumerate((b["value"] or "").splitlines()) if ln.strip()]
+
+
+def _core_links(store, nodes: list[dict], resolve) -> list[tuple]:
+    """核心画像只有经 /dream 采纳的行记着依据：提案留在 kv 里，按文字对上现在还在的那一行。手写和对话里改的没有依据，不连。"""
+    out = []
+    for r in store.db.execute("SELECT value FROM kv WHERE key LIKE 'dream_proposal:%'"):
+        try:
+            prop = json.loads(r["value"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(prop, dict) or prop.get("status") != "applied":
+            continue
+        for op in prop.get("ops") or []:
+            text = (op.get("text") or "").strip()[:80]
+            node = next((n for n in nodes if text and text in n["text"]), None)
+            if node:
+                out += [(node["id"], f"m:{t}") for t in map(resolve, op.get("evidence") or []) if t is not None]
+    return out
+
+
+def graph(store) -> dict:
+    """四层记忆的全部生效条目和它们之间的依据。
+
+    links：a 由 b 得来（核心画像 ← 记忆、归纳 ← 事实 / 经历 / 更早的归纳）。依据后来改写过，就连到现在生效的新版本；
+    停用或忘掉的不画。同一次对话产生的事实和经历用 session 编号表示（只给序号，不给文件名），前端悬停时一起亮。"""
+    idx = recall_index(store)
+    rows = store.select()
+    alive = {m["id"] for m in rows}
+    newer = {r["id"]: r["superseded_by"] for r in store.db.execute(
+        "SELECT id, superseded_by FROM memories WHERE superseded_by IS NOT NULL")}
+
+    def resolve(mid):
+        seen = set()
+        while isinstance(mid, int) and mid not in alive and mid in newer and mid not in seen:
+            seen.add(mid)
+            mid = newer[mid]
+        return mid if mid in alive else None
+
+    nodes, links, sessions = _core_nodes(store), [], {}
+    for m in rows:
+        src = m.get("source") or {}
+        session = src.get("session")
+        talk = sessions.setdefault(session, len(sessions)) if session and m["kind"] != "reflection" else None
+        nodes.append({"id": f"m:{m['id']}", "mid": m["id"], "layer": m["kind"], "text": m["text"][:GRAPH_TEXT],
+                      "space": m.get("space") or SPACES[0], "ts": m["valid_from"], "importance": m["importance"],
+                      "used": idx.get(m["id"], {"count": 0})["count"], "talk": talk})
+        if m["kind"] == "reflection":
+            links += [(f"m:{m['id']}", f"m:{t}") for t in map(resolve, m.get("evidence") or []) if t is not None and t != m["id"]]
+    links += _core_links(store, nodes, resolve)
+    counts = {k: 0 for k, _ in LAYERS}
+    for n in nodes:
+        counts[n["layer"]] += 1
+    return {"layers": [{"id": k, "name": name, "count": counts[k]} for k, name in LAYERS],
+            "spaces": {s: LABEL[s] for s in (*SPACES, GLOBAL)},
+            "nodes": nodes, "links": [list(x) for x in dict.fromkeys(links)]}

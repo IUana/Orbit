@@ -33,7 +33,7 @@ DEFAULTS = {"extract": {"facts": []}, "update": {"ops": []}, "episode": {"episod
             "insights": {"insights": []}, "summary": "## Goal\n(fake summary)", "dream": {"ops": []},
             "skill_draft": {"name": "", "description": "", "steps": [], "tools": [], "stop": ""},
             "trip_params": {"start": None, "days": None, "place": None, "purpose": None},
-            "spot_evidence": {"evidences": []}, "path": {"prerequisites": []}}
+            "spot_evidence": {"evidences": []}, "path": {"topic": "", "outcome": "", "steps": [], "dropped": []}}
 
 
 class Router:

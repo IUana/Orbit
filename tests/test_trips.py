@@ -43,7 +43,7 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     router = Router()
     gw, llm, memory, clock, chans = _gw(tmp_path, router)
     reply = asyncio.run(gw.command("/trip 12-20 去上海 3 天 参加会议", channel="fake"))
-    assert "/trip confirm" in reply and gw.current_space() == "travel"
+    assert "/trip confirm" in reply and gw.current_space() == "life"
     card_md = chans["fake"].cards[0]["elements"][0]["content"]
     assert "导师组会" in card_md and "12-20 09:00–10:00" in card_md and "未核实" in card_md
     prompt = "\n".join(str(m["content"]) for m in gw.travel_llm.seen[0])   # 差旅 agent 看到的全部内容（D58）
@@ -53,7 +53,7 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     pid = _pid(memory)
     out = asyncio.run(gw.command(f"/trip confirm {pid}"))
     trip = active_trips(memory.store)[0]
-    assert trip["id"] in out and trip["space"] == "travel" and trip["constraints"]["end"] == "2026-12-22"
+    assert trip["id"] in out and trip["space"] == "life" and trip["constraints"]["end"] == "2026-12-22"
     draft = (gw.cfg.home / "trips" / f"{trip['id']}.md").read_text(encoding="utf-8")
     assert UNVERIFIED in draft and trip["artifacts"] == [f"trips/{trip['id']}.md"]
     assert "找不到待确认" in asyncio.run(gw.command(f"/trip confirm {pid}"))
@@ -64,13 +64,13 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     clock.set(datetime(2026, 12, 19, 9, 0))
     assert due_departures(memory.store, clock) == []
 
-    # 回来：行程期间的账自动关联到差旅；晚间问一次
+    # 回来：行程期间的账自动关联到这次行程；晚间问一次
     clock.set(datetime(2026, 12, 22, 20, 0))
     asyncio.run(gw.command("/space 学习"))
     rec = asyncio.run(gw.command("/记账 12-21 打车 60"))
     assert f"关联行程 {trip['id']}" in rec
     row = memory.store.db.execute("SELECT space, trip_id FROM ledger").fetchone()
-    assert (row["space"], row["trip_id"]) == ("travel", trip["id"])
+    assert (row["space"], row["trip_id"]) == ("life", trip["id"])
     first = asyncio.run(gw.run_evening_checkin(deliver=False))["text"]
     assert "出差回来了" in first and "已关联 60 元" in first
     assert "出差回来了" not in asyncio.run(gw.run_evening_checkin(deliver=False))["text"]

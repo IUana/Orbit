@@ -2,8 +2,9 @@
 import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
 import { confirmDialog } from './modal.js';
+import { currentSpace } from './space.js';
 
-const SPACE = { study: '学习', life: '生活', travel: '差旅' };
+const SPACE = { study: '学习', life: '生活' };
 const KIND = { trip: '行程', path: '学习路径' };
 
 export async function loadTasks() {
@@ -13,10 +14,11 @@ export async function loadTasks() {
 
 function render(res) {
   const root = $('#tasks-body');
-  root.replaceChildren(
+  root.replaceChildren(...[
     column('待办', 'tasks', res.tasks, taskRow, '没有进行中的任务。规划行程、确认学习路径后会出现在这里。'),
     column('提醒', 'bell', res.reminders, reminderRow, '没有待发的提醒。试试说“明天上午 9 点提醒我交作业”。'),
-    column('学习路径', 'study', res.paths, pathRow, '还没有学习路径。说“/路径 RLHF”让我规划一条。'));
+    // 学习路径只在学习空间里摆出来（D78）
+    currentSpace() === 'study' ? column('学习路径', 'study', res.paths, pathRow, '还没有学习路径。说“/路径 RLHF”让我规划一条。') : null].filter(Boolean));
 }
 
 function column(title, ic, items, row, empty) {
@@ -93,6 +95,6 @@ function pathRow(p) {
       h('div', { class: 'meta' }, h('span', { text: `${p.done} / ${p.total} 步达标` })),
       bar,
       h('div', { class: 'steps' }, p.steps.map((s) => h('span', {
-        class: `step${s.ok ? ' ok' : ''}`, title: `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%`,
+        class: `step${s.ok ? ' ok' : ''}`, title: s.seen ? `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%` : '还没学',
       }, s.ok ? icon('check', 12) : null, s.title)))));
 }

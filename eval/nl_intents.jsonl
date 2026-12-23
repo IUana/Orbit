@@ -36,4 +36,5 @@
 {"id": "path-plan-1", "text": "我想学 RLHF，该按什么顺序学？", "expect": ["learn_path"]}
 {"id": "path-plan-2", "text": "学 Diffusion Model 之前要先会什么？", "expect": ["learn_path"]}
 {"id": "path-plan-3", "text": "帮我规划一下学 Agent Security 的路线", "expect": ["learn_path"]}
+{"id": "path-plan-4", "text": "规划一条学习 Redis 的路径，一天时间学完，达到实习面试程度", "expect": ["learn_path"]}
 {"id": "path-show", "text": "我的学习路径进度怎么样了？", "expect": ["path_show", "task_list"]}

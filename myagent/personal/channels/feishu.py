@@ -121,11 +121,18 @@ class FeishuChannel:
         if kind in ("brief_feedback", "vault_preview", "path_preview", "suggestion", "config_undo",
                     "goal_preview", "decision_preview"):
             # 不阻塞飞书 3 秒回调窗口：立即交回事件循环处理并返 toast
-            self.loop.call_soon_threadsafe(self.gateway.on_card_action, dict(value))
+            self.loop.call_soon_threadsafe(self._path_card if kind == "path_preview" else self.gateway.on_card_action, dict(value))
             action = value.get("action", "")
             toast = FEEDBACK_TOASTS.get(action, "已处理")
             return P2CardActionTriggerResponse({"toast": {"type": "info", "content": toast}})
         return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已收到"}})
+
+    def _path_card(self, value: dict):
+        """确认路径可能同时建了学习目标、也可能没建成（D77 ⑥），toast 说不清，补发一条说明。"""
+        res = self.gateway.on_card_action(value)
+        if isinstance(res, dict) and (res.get("id") or res.get("reason")):
+            from ..vault.paths import describe_commit
+            self.gateway._spawn(self.reply(describe_commit(res)), name="path_card")
 
     # ---------- 发送 ----------
     def _create(self, msg_type: str, content: dict):

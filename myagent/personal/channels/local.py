@@ -7,7 +7,9 @@
                      · wizard_state · wizard_test_chat{provider, api_key, model?, base_url?} · wizard_test_embedding{同上}
                      · wizard_save_models{chat, embedding?} · wizard_modules{modules} · wizard_profile{answers, confirm, keywords?}
                      · wizard_test_feishu{app_id, app_secret} · wizard_save_feishu{同上} · wizard_feishu_pair · wizard_feishu_status
-                     · wizard_finish · kb_overview · kb_spot{id} · kb_graph（D70：都可带 req，回复原样带回）
+                     · wizard_finish · kb_overview · kb_spot{id} · kb_graph
+                     · profile_overview · profile_spot{id} · profile_calendar（D70：都可带 req，回复原样带回）
+                     · space_home · memory_graph（D78，只读）
     网关 → 客户端：welcome{name, commands, status} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
                    · card_result{card, text} · proactive{text, source, mirror} · input_returned{texts}（中断后退回输入框）
@@ -18,6 +20,8 @@
                    · wizard_test{what, ok, models?, dim?, error?} · wizard_saved{changed, restart, overridden} · wizard_profile{...}
                    · wizard_pair{running, code?, expires_at?, ttl?, hint?, bound?, pairing?}
                    · kb_overview{root, exists, counts, spots} · kb_spot{id, title, level, retention, text, events} · kb_graph{nodes, edges}
+                   · profile_overview{core, study, life, visibility} · profile_spot{events, prereqs} · profile_calendar{configured, days, error?}（D76，只读）
+                   · space_home{space, items} · memory_graph{layers, spaces, nodes, links}（D78，只读）
 
 为什么每条连接都是网关里一个独立渠道（名字 local:N）：Gateway 按 origin 渠道回复、转发流式事件、发审批，
 连接就是渠道之后，“回复和审批只发给发起的那条连接”不用额外记账，审批答复也只能从这条连接回来（D55 ③）。
@@ -106,9 +110,8 @@ def describe_card_result(value: dict, res) -> str:
     if kind == "suggestion" and isinstance(res, dict):
         return f"好，开始：{res['command']}" if res.get("suggestion") == "accepted" else "好，这几天不再提。"
     if kind == "path_preview" and isinstance(res, dict):
-        if res.get("id"):
-            return f"已存为学习路径 {res['id']}：{res.get('goal', '')}（{res.get('steps', 0)} 步）"
-        return "这份路径预览已经处理过了。"
+        from ..vault.paths import describe_commit
+        return describe_commit(res)
     if kind == "goal_preview" and isinstance(res, dict):
         if res.get("id"):
             return f"目标已开始：{res['id']} {res.get('goal', '')}"
@@ -136,9 +139,15 @@ class LocalConn:
         self.pending: dict[str, asyncio.Future] = {}
         self.cards: dict[str, list[dict]] = {}   # 发出去还没点的卡片：编号 → 各按钮的 value
         self.card_seq = 0
+        self.tasks: set[asyncio.Task] = set()    # 这条连接上慢请求的任务（比如下载日历），断线时一起取消
 
     async def start(self, gateway):
         pass
+
+    def spawn(self, coro):
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     def write(self, obj: dict):
         """同步写入缓冲区：on_event 是同步回调，用同步写保证事件顺序。连接断了就静默丢弃。"""
@@ -229,6 +238,8 @@ class LocalConn:
         for fut in self.pending.values():   # 断线：没答的审批一律按拒绝
             if not fut.done():
                 fut.set_result("deny")
+        for task in list(self.tasks):
+            task.cancel()
         try:
             self.writer.close()
         except Exception:
@@ -368,6 +379,10 @@ class LocalServer:
             conn.close()
             self._prune()
 
+    async def _reply_profile(self, conn: LocalConn, msg: dict):
+        conn.write(await self.gateway.profile_request(msg))
+        await conn.flush()
+
     async def _dispatch(self, conn: LocalConn, msg: dict):
         gw = self.gateway
         kind = msg.get("type")
@@ -418,20 +433,28 @@ class LocalServer:
         elif kind in ("history", "history_sessions"):
             conn.write(gw.history_request(msg))
             await conn.flush()
-        elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "space_set")):
+        elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "space_set", "space_home")):
             conn.write(await gw.tasks_request(msg))
             await conn.flush()
         elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页
             conn.write(await gw.goals_request(msg))
             await conn.flush()
-        elif kind in ("memory_overview", "memory_action", "memory_refs"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
+        elif kind in ("memory_overview", "memory_action", "memory_refs", "memory_graph"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
             conn.write(await gw.memory_request(msg))
             await conn.flush()
+        elif kind in ("profile_overview", "profile_spot"):                                 # D76 我的画像（只读）
+            conn.write(await gw.profile_request(msg))
+            await conn.flush()
+        elif kind == "profile_calendar":      # 要下载日历：另起任务，不挡这条连接后面的消息（比如用户正要发话）
+            conn.spawn(self._reply_profile(conn, msg))
         elif kind in ("labels_overview", "labels_set", "labels_undo", "labels_batch"):     # D74 A3 论文标注页
             conn.write(await gw.labels_request(msg))
             await conn.flush()
         elif isinstance(kind, str) and kind.startswith("wizard_"):
             conn.write(await gw.wizard_request(msg))
+            await conn.flush()
+        elif msg.get("req") is not None:      # 等着回复的请求不能默默丢掉：页面会一直等到超时（12-23，页面比网关新）
+            conn.write({"type": "error", "req": msg["req"], "text": f"正在运行的网关不认识这个请求（{kind}），多半是更新后还没重启，重启网关再试"})
             await conn.flush()
 
 

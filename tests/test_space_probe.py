@@ -2,6 +2,7 @@
 import asyncio
 
 from eval.space_probe import load_probes, run_probes
+from myagent.personal.memory.scope import SPACES
 from myagent.personal.memory.embed import HashEmbedder
 
 
@@ -41,4 +42,4 @@ def test_persistent_recall_failure_is_reported_separately(tmp_path):
     probes = load_probes()[:2]
     # 不分空间：每次召回都要 embed 查询（分空间时空空间会直接短路、不调 embedding）
     res = asyncio.run(run_probes(Robust(_FlakyEmbedder(2, always=True)), probes, tmp_path, filtered=False))
-    assert res["errors"] == 2 * 3 and res["cross_space_checks"] == 0 and res["leaks"] == 0
+    assert res["errors"] == 2 * len(SPACES) and res["cross_space_checks"] == 0 and res["leaks"] == 0

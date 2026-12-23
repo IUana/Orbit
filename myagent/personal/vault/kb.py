@@ -44,7 +44,8 @@ def overview(store, clock, root: Path | None) -> dict:
     mis = _open_misconceptions(store)
     spots = []
     for r in store.db.execute("SELECT s.id, s.title, s.path, s.level, s.half_life_days, s.last_review, s.due,"
-                              " n.owner FROM spots s LEFT JOIN notes n ON n.note_id = s.id ORDER BY s.title"):
+                              " n.owner FROM spots s LEFT JOIN notes n ON n.note_id = s.id"
+                              " WHERE s.path IS NOT NULL ORDER BY s.title"):
         spots.append({"id": r["id"], "title": r["title"], "path": r["path"], "level": r["level"] or 0,
                       "retention": round(retention(r["half_life_days"] or 1.0, r["last_review"], now), 3),
                       "due": r["due"], "overdue": bool(r["due"] and r["due"] <= now), "owner": r["owner"] or "agent",
@@ -74,7 +75,7 @@ def spot_detail(store, clock, root: Path | None, spot_id: str) -> dict:
 def graph(store) -> dict:
     """节点是知识点；边有两种：wikilink（只表示“相关”）和确认过的先修（D66，curated / active）。"""
     nodes = [{"id": r["id"], "title": r["title"], "level": r["level"] or 0}
-             for r in store.db.execute("SELECT id, title, level FROM spots")]
+             for r in store.db.execute("SELECT id, title, level FROM spots WHERE path IS NOT NULL")]
     ids = {n["id"] for n in nodes}
     edges, seen = [], set()
     for r in store.db.execute("SELECT src_id, dst_id FROM links WHERE dst_id IS NOT NULL"):

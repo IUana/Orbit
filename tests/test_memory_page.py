@@ -79,7 +79,7 @@ def test_buttons_equal_memory_commands():
         res = act("edit", fid, "用户用 conda 和 uv 管理环境", tab="facts")
         edited = next(x for x in res["items"] if x["text"] == "用户用 conda 和 uv 管理环境")
         assert edited["edited"] and edited["quote"] is None and "current_session" in res
-        res = act("space", old, "差旅", tab="facts", space="travel")
+        res = act("space", old, "差旅", tab="facts", space="life")      # 老叫法“差旅”= 生活（D78）
         assert [x["id"] for x in res["items"]] == [old]
         res = act("deny", rid, tab="me")
         assert "已否认" in res["text"] and res["items"] == [] and res["denials"][0]["memory_id"] == rid
@@ -98,3 +98,28 @@ def test_buttons_equal_memory_commands():
         assert act("disable", None, tab="facts")["type"] == "error"
         assert act("rm", fid)["type"] == "error"
         assert asyncio.run(gw.memory_request({"type": "memory_overview", "tab": "nope"}))["type"] == "error"
+
+
+def test_graph_shows_four_layers_and_only_recorded_evidence(tmp_path):
+    """D78 轨道图：四层都在；归纳连到依据，改写过的依据连到新版本；核心画像只有 /dream 采纳的行有依据。"""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        gw, _, memory, clock, _ = make_gateway(tmp, [])
+        fid, old, eid, rid = _seed(memory, clock)
+        store = memory.store
+        new = store.supersede(fid, "用户用 conda 和 uv", importance=6, vec=None, source={"origin": "owner", "session": SESSION})
+        from myagent.personal.memory.dream import apply_dream_proposal
+        apply_dream_proposal(store, clock)
+        store.disable(old)
+        before = store.db.total_changes
+        g = asyncio.run(gw.memory_request({"type": "memory_graph", "req": 3}))
+        assert store.db.total_changes == before and g["req"] == 3                        # 只读
+        assert [x["id"] for x in g["layers"]] == ["core", "reflection", "fact", "episode"]
+        nodes = {n["id"]: n for n in g["nodes"]}
+        assert f"m:{fid}" not in nodes and f"m:{old}" not in nodes                       # 被取代、停用的不画
+        links = {tuple(x) for x in g["links"]}
+        assert {(f"m:{rid}", f"m:{new}"), (f"m:{rid}", f"m:{eid}")} <= links
+        core = next(n for n in g["nodes"] if n["layer"] == "core" and "偏好离线测试" in n["text"])
+        assert (core["id"], f"m:{new}") in links and core["space"] == "global"
+        assert all(a in nodes and b in nodes for a, b in links)
+        assert nodes[f"m:{new}"]["talk"] == nodes[f"m:{eid}"]["talk"] is not None        # 同一次对话
+        assert SESSION not in json.dumps(g, ensure_ascii=False)

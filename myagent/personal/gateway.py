@@ -74,10 +74,12 @@ from .life.travel_sources import TravelSources
 from .mcp_client import load_specs
 from .life.ledger import make_ledger_actions
 from .space import LABEL as SPACE_LABEL
+from .space import MODE as SPACE_MODE
 from .space import current_space, describe_spaces, implied_space, normalize, switch_space
 from .subagent import make_delegate_tool
 from .tasks import make_task_actions
 from . import goals as goals_mod
+from . import learning as learning_mod
 from . import research as research_mod
 from .memory import decisions as decisions_mod
 from .telemetry import Tracer, attach_usage_recorder, render_replay
@@ -118,7 +120,7 @@ STOP = Inbound("system", "\x00stop")
 COMMANDS = [
     ("/new", "开始新会话，旧会话后台整理进长期记忆"),
     ("/stop", "停止正在运行的任务"),
-    ("/space", "查看或切换空间：/space 学习|生活|差旅"),
+    ("/space", "查看或切换空间：/space 学习|生活"),
     ("/memory", "记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 空间 | export | forget id"),
     ("/profile", "用户画像：查看、编号编辑、init 冷启动、import"),
     ("/dream", "画像归并提案：生成、查看、确认"),
@@ -132,7 +134,7 @@ COMMANDS = [
     ("/沉淀", "把概念沉淀成 Spot（预览后确认）"),
     ("/复盘", "复盘访谈（agent 提问，可以随时追问或跳过），生成 Playbook 预览：/复盘 [主题] | cancel | confirm <id>"),
     ("/测验", "测验（agent 一题一题问，可要提示、可跳过）：/测验 [主题|路径] | cancel"),
-    ("/路径", "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> | discard <id>"),
+    ("/路径", "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> [不设期限] | discard <id>"),
     ("/目标", "目标（科研跟踪 / 学习目标）：/目标 看全部 · pause | resume | close <id> · level <id> <档位> · run <id> · deadline | skip | cap · confirm | discard <草稿 id>"),
     ("/决定", "决策记忆：/决定 看全部 · <结论> 因为 <理由>[；前提：…] · review <id> · retract <id> · confirm | discard <预览 id>"),
     ("/skill", "Skill：列表 · propose · approve · disable"),
@@ -169,6 +171,7 @@ class Gateway:
         # D73 ⑥：科研目标每周按检索词查 arXiv，(keywords, since, until) -> raw items。只有 cli 传真实的；测试不联网
         self.goal_arxiv = goal_arxiv
         self._goal_task: asyncio.Task | None = None
+        self._cal_texts: tuple[float, list[str]] | None = None     # 画像页的日历缓存（取到的时间, ICS 文本），只在内存里
         self.cal_fetcher = cal_fetcher       # 测试注入：url -> ICS 文本；None 时真的去下载
         # D63 顶会论文池：(store, clock) -> VenuePool。只有 cli 传真实的；不传时不自动建池、每周任务也不联网
         self.venue_pool_factory = venue_pool_factory
@@ -181,6 +184,7 @@ class Gateway:
         self.pairing = Pairing(clock)            # D70 ④：飞书配对码
         self.pending_undo: list[dict] = []       # D71 ⑨：这一轮直接执行的设置改动，回复后发“撤销”卡片
         self.memory.space_getter = self.current_space
+        self.memory.space_modes = SPACE_MODE
         self.memory.session_getter = lambda: self.main.session.path.name if self.main else "none"
         self.scheduler = Scheduler(cfg.home / "cron.json", clock, self.on_due, is_busy=self.busy)
         self.main: Agent | None = None
@@ -278,7 +282,7 @@ class Gateway:
         def space_switch(space: str) -> str:
             target = normalize(space)
             if target is None:
-                raise ToolError("空间只有：学习 / 生活 / 差旅")
+                raise ToolError("空间只有：学习 / 生活")
             if target == self.current_space() and self.pending_space is None:
                 return f"已经在{SPACE_LABEL[target]}空间。"
             if self.busy():   # 正在跑的这一轮不切（召回和抽取要对得上），这一轮结束后切
@@ -408,20 +412,21 @@ class Gateway:
         def quiz_cancel() -> str:
             return quiz_mod.cancel(self.memory.store)
 
-        async def learn_path(goal: str) -> str:
+        async def learn_path(goal: str, no_deadline: bool = False) -> str:
             try:
                 res = await paths_mod.plan_path(self.memory.llm, self.memory.store, self.clock, goal,
-                                                vault_root=self.cfg.vault)
+                                                vault_root=self.cfg.vault, no_deadline=bool(no_deadline))
             except ValueError as e:
                 raise ToolError(str(e))
             pid = res["preview_id"]
+            self._drop_cards(set(res["superseded"]))
             hint = f"\n\n发 `/路径 confirm {pid}` 确认，或 `/路径 discard {pid}` 丢弃。"
             ch = self.channels.get(self.origin or "")
             if ch is not None and hasattr(ch, "send_card"):
                 try:
                     await self._emit_card(ch, res["card"], res["markdown"] + hint)
-                    return (f"路径预览会跟在你这条回复后面发给用户（id={pid}，{len(res['steps'])} 步，尚未沉淀 {len(res['missing'])} 个）。"
-                            "用一两句话说明顺序的思路，提醒用户点卡片确认，不要复述整张卡片。")
+                    return (f"路径预览会跟在你这条回复后面发给用户（id={pid}）。卡片内容：\n{res['markdown']}\n\n"
+                            "用一两句话说明顺序的思路，提醒用户点卡片确认。不要复述整张卡片，也不要说卡片上没有的步骤。这份已经排好，不要为了微调再调一次 learn_path。")
                 except Exception:
                     log.exception("发送学习路径预览卡失败（渠道 %s）", self.origin)
             return res["markdown"] + hint
@@ -447,9 +452,9 @@ class Gateway:
             return {"item_id": int(w[0]), "action": w[1]}
 
         return [
-            Action("space_status", "看当前空间（学习 / 生活 / 差旅）和各空间的记忆数。", space_status, params([]), "/space",
+            Action("space_status", "看当前空间（学习 / 生活）和各空间的记忆数。", space_status, params([]), "/space",
                    empty, read_only=True),
-            Action("space_switch", "切换当前空间：用户明确说要切到学习 / 生活 / 差旅时用。召回和新记忆只在当前空间加全局。",
+            Action("space_switch", "切换当前空间：用户明确说要切到学习 / 生活时用（出差、旅行属于生活）。召回和新记忆只在当前空间加全局。",
                    space_switch, params(["space"], space="string"), "/space",
                    lambda arg: {"space": arg.strip()} if arg.strip() else None, auto=True),
             Action("brief_feedback", "记录用户对早报条目的反馈（item_id 见早报）：not_interested / to_read / deep_read / "
@@ -492,8 +497,11 @@ class Gateway:
                    ({"task_id": arg.split()[1] if len(arg.split()) > 1 else ""} if arg.split()[0] in ("show", "看") else None),
                    read_only=True),
             Action("learn_path", "规划学习路径：用户问“我想学 X 该怎么学”“学 X 要先会什么”时调用。只生成预览卡，"
-                   "确认要用户自己点（或发 /路径 confirm）。goal 是用户想学会的东西。", learn_path,
-                   params(["goal"], goal="string"), "/路径", parse_path_goal, auto=True),
+                   "确认要用户自己点（或发 /路径 confirm）。goal 照抄用户的要求：想学什么、多久学完、学到什么程度都要带上，"
+                   "不要概括掉，也不要把“三天”换算成日期（期限由代码从原话里认）。用户说了期限时，卡片确认后会一并建好学习目标，不用再调 goal_propose。"
+                   "用户说现在不学、以后再学时传 no_deadline=true。同一个请求只调一次。已经有这条路径、用户只是要开始学或定期限时，"
+                   "不要重新规划，用 path_show 拿到 id 再调 goal_propose。", learn_path,
+                   params(["goal"], goal="string", no_deadline="boolean"), "/路径", parse_path_goal, auto=True),
         ], {}
 
     def _build_tools(self, extra, arxiv):
@@ -707,7 +715,7 @@ class Gateway:
         for t in paths_mod.active_paths(store):
             states = paths_mod.path_states(store, self.clock, t)
             paths.append({"id": t["id"], "goal": t["goal"], "done": sum(1 for s in states if s["ok"]), "total": len(states),
-                          "steps": [{"title": s["title"], "ok": bool(s["ok"]), "level": int(s["level"] or 0),
+                          "steps": [{"title": s["title"], "ok": bool(s["ok"]), "seen": s["last_review"] is not None, "level": int(s["level"] or 0),
                                      "retention": round(float(s["R"]), 3)} for s in states]})
         return {"tasks": tasks, "reminders": reminders, "paths": paths}
 
@@ -792,6 +800,8 @@ class Gateway:
                 if req is not None:
                     out["req"] = req
                 return out
+            elif kind == "memory_graph":      # D78 轨道图：只读
+                return {"type": "memory_graph", **memory_view.graph(store), **({"req": req} if req is not None else {})}
             elif kind != "memory_overview":
                 raise ValueError(f"不认识的记忆请求：{kind}")
             out = {"type": "memory_overview", **memory_view.overview(store, **view),
@@ -803,6 +813,46 @@ class Gateway:
         if req is not None:
             out["req"] = req
         return out
+
+    CALENDAR_TTL = 600.0           # 画像页的日历缓存：来回切页面不重复下载
+
+    async def profile_request(self, msg: dict) -> dict:
+        """D76 我的画像（只读）：profile_overview / profile_spot 只读 memory.db；profile_calendar 要联网，
+        本机渠道把它放在单独的任务里跑。日历只给起止时间，出错只给错误类型（订阅链接本身就是凭证，不能带出去）。"""
+        from . import profile_view as pv
+        kind, req = msg.get("type"), msg.get("req")
+        store = self.memory.store
+        try:
+            if kind == "profile_overview":
+                out = {"type": kind, **pv.overview(store, self.clock, quiet=self.cfg.quiet_hours,
+                                                   modules=getattr(self.cfg, "modules", None),
+                                                   jobs=list(self.scheduler.jobs.values()),
+                                                   calendar=bool(self.cfg.cal_ics_urls))}
+            elif kind == "profile_spot":
+                out = {"type": kind, **pv.spot_detail(store, self.clock, str(msg.get("id") or ""))}
+            elif kind == "profile_calendar":
+                out = {"type": kind, **await self._profile_calendar()}
+            else:
+                raise ValueError(f"不认识的画像请求：{kind}")
+        except (ValueError, ToolError) as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
+
+    async def _profile_calendar(self) -> dict:
+        from . import profile_view as pv
+        if not self.cfg.cal_ics_urls:
+            return {"configured": False, "days": []}
+        now = self.clock.now()
+        try:
+            if self._cal_texts is None or self.clock.time() - self._cal_texts[0] >= self.CALENDAR_TTL:
+                self._cal_texts = (self.clock.time(), await trips_mod.fetch_ics_texts(self.cfg.cal_ics_urls, self.cal_fetcher))
+            days = await asyncio.to_thread(pv.week_calendar, self._cal_texts[1], now, quiet=self.cfg.quiet_hours)
+        except Exception as e:
+            log.warning("画像页读取日历失败：%s", type(e).__name__)
+            return {"configured": True, "error": type(e).__name__, "days": []}
+        return {"configured": True, "days": days}
 
     async def labels_request(self, msg: dict) -> dict:
         """D74 A3 论文标注页：取下一篇、标注、撤回、抽新的一组。标注只进评测，不进画像。"""
@@ -848,6 +898,11 @@ class Gateway:
             elif kind == "space_set":       # 桌面端侧栏点空间：和 /space 同一个 Action，不往对话里插一条命令
                 text = await self.actions.call("space_switch", space=str(msg.get("space") or ""))
                 out = {"type": "space_result", "text": text, "status": self.status_snapshot()}
+            elif kind == "space_home":      # D78：当前空间的摘要，只读
+                from . import space_view
+                out = {"type": "space_home", **space_view.home(self.memory.store, self.clock, self.current_space(),
+                                                               modules=getattr(self.cfg, "modules", None),
+                                                               jobs=list(self.scheduler.jobs.values()))}
             elif kind == "permission_set":
                 out = {"type": "permission", "text": self.set_permission(str(msg.get("mode") or "")),
                        "mode": self.autonomy.permission()}
@@ -1314,7 +1369,9 @@ class Gateway:
         if cmd == "/new":
             if self.busy():
                 return "有任务在运行，先 /stop。"
+            space = self.current_space()
             self.rotate("manual")
+            self._switch_space(space, "/new 留在原空间")      # 用户自己开新会话，不替他换空间（D78）
             return "已开始新会话，旧会话正在后台整理进长期记忆。"
         if cmd == "/memory":
             return await self.memory_command(arg)
@@ -1411,9 +1468,9 @@ class Gateway:
         conflicts, busy = await self._trip_context(p)
         overlaps = trips_mod.overlapping_trips(self.memory.store, p["start"], p["end"])
         prefs = extract_prefs(text)
-        try:   # 只看差旅空间和全局里的偏好（D40）
+        try:   # 只看生活空间和全局里的偏好（D40 / D78）
             hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
-                                                      spaces=("travel", "global"), touch=False, log=False,
+                                                      spaces=("life", "global"), touch=False, log=False,
                                                       min_relevance=self.memory.min_relevance)
             prefs += [h.text for h in hits]
         except Exception as e:
@@ -1461,6 +1518,15 @@ class Gateway:
             await ch.send_card(card, text_fallback=text_fallback)
         else:
             queue.append((ch, card, text_fallback))
+
+    @staticmethod
+    def _drop_cards(preview_ids: set[str]):
+        """同一轮里又出了一份同主题的预览：还在排队的旧卡片不再发（D77 ⑩）。"""
+        queue = _CARDS.get()
+        if queue and preview_ids:
+            queue[:] = [q for q in queue if not any(
+                (b.get("value") or {}).get("preview_id") in preview_ids
+                for e in q[1].get("elements", []) for b in e.get("actions", []))]
 
     async def _flush_cards(self):
         """发排队的卡片。发不出去就退回纯文本（正文里有 confirm / discard 命令），不能让预览悄悄消失。"""
@@ -1623,16 +1689,26 @@ class Gateway:
     def _path_command(self, arg: str) -> str:
         """/路径 confirm|discard <id>：只有用户能发（D66 ③），不做成工具；规划和查看走 Action。"""
         sub, _, rest = arg.partition(" ")
-        pid = rest.strip()
+        pid, _, option = rest.strip().partition(" ")
         if sub in ("confirm", "确认") and pid:
             try:
-                res = paths_mod.commit_path(self.cfg.vault, self.memory.store, self.clock, pid)
+                res = self._commit_path(pid, with_goal=option.strip() not in ("plain", "不设期限"))
             except ValueError as e:
                 return str(e)
-            return self._describe_path_commit(res)
+            return paths_mod.describe_commit(res)
         if sub in ("discard", "丢弃") and pid:
             return "已丢弃这份路径预览。" if paths_mod.discard_path(self.memory.store, pid) else f"找不到待确认的路径预览 {pid}。"
-        return "用法：/路径 <目标> | show [id] | confirm <预览 id> | discard <预览 id>"
+        return "用法：/路径 <目标> | show [id] | confirm <预览 id> [不设期限] | discard <预览 id>"
+
+    def _commit_path(self, pid: str, *, with_goal: bool) -> dict:
+        """路径确认（命令和卡片按钮共用）。说了期限就一并建学习目标；建不成（满 5 个、期限已过）不影响路径（D77 ⑥）。"""
+        res = paths_mod.commit_path(self.cfg.vault, self.memory.store, self.clock, pid)
+        if with_goal and res.get("id") and res.get("deadline"):
+            try:
+                res.update(learning_mod.start_for_path(self.memory.store, self.clock, res["id"], res["goal"], res["deadline"]))
+            except (ValueError, ToolError) as e:
+                res["goal_error"] = str(e)
+        return res
 
     def _goal_command(self, arg: str) -> str:
         """/目标 confirm|discard <草稿 id>：只有用户能发（D73 ⑭），不做成工具；查看、暂停、改档位走 Action。"""
@@ -1659,6 +1735,8 @@ class Gateway:
                 res["card"] = card.get("card")
             except Exception:
                 log.exception("研究卡片写入失败（目标 %s）", res["id"])
+        elif res.get("id") and res["template"] == "learning":
+            learning_mod.fit_cap(self.memory.store, self.clock, res["id"])
         return res
 
     def _start_goal_run(self, goal_id: str) -> str:
@@ -1742,20 +1820,6 @@ class Gateway:
             return f"这份预览已经处理过了（{res.get('reason')}）。"
         tail = f"，取代了 #{res['replaced']}" if res.get("replaced") else ""
         return f"已记下决定 #{res['id']}：{res['conclusion']}{tail}。前提有变时我会提醒你重新考虑。"
-
-    @staticmethod
-    def _describe_path_commit(res: dict) -> str:
-        if not res.get("id"):
-            return f"这份预览已经处理过了（{res.get('reason')}）。"
-        parts = [f"已存为学习路径 `{res['id']}`：{res['goal']}（{res['steps']} 步）。"]
-        if res["written_edges"]:
-            parts.append(f"{res['written_edges']} 条推断的先修写进了 Spot 的 requires。")
-        if res["proposed_edges"]:
-            parts.append(f"{res['proposed_edges']} 条落在你改过的笔记上，只作提议、没有写入。")
-        if res["candidates"]:
-            parts.append("尚未沉淀的概念已放进候选收件箱：" + "、".join(res["candidates"]) + "。")
-        parts.append("每天的计划会带上路径的下一步；/测验 " + res["goal"] + " 可以考这条路径。")
-        return "".join(parts)
 
     def _review_begin(self, topic: str) -> dict:
         """/复盘 命令和 review_start 工具共用：检查互斥、登记访谈，返回给 agent 的说明。"""
@@ -2046,7 +2110,7 @@ class Gateway:
             m = re.fullmatch(r"([fer]?\d+)\s+(\S+)", rest.strip())
             target = normalize(m.group(2), allow_global=True) if m else None
             if not target:
-                return "用法：/memory space <id> 学习|生活|差旅|global"
+                return "用法：/memory space <id> 学习|生活|global"
             if not store.set_space(int(m.group(1).lstrip("fer")), target):
                 return f"记忆 {m.group(1)} 不存在。"
             return f"已把记忆 {m.group(1)} 移到{SPACE_LABEL[target]}。"
@@ -2150,11 +2214,11 @@ class Gateway:
                 return {"suggestion": "accepted", "command": command}
             if kind == "path_preview":
                 pid = str(value.get("preview_id") or "")
-                if value.get("action") == "accept":
+                if value.get("action") in ("accept", "accept_plain"):
                     try:
-                        return paths_mod.commit_path(self.cfg.vault, self.memory.store, self.clock, pid)
-                    except ValueError:
-                        return None
+                        return self._commit_path(pid, with_goal=value["action"] == "accept")
+                    except ValueError as e:
+                        return {"reason": str(e)}
                 return {"discarded": paths_mod.discard_path(self.memory.store, pid)}
             if kind in ("goal_preview", "decision_preview"):
                 mod = goals_mod if kind == "goal_preview" else decisions_mod

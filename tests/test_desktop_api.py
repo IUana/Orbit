@@ -68,7 +68,7 @@ def test_feishu_turn_is_relayed_and_tagged(tmp_path):
 
 def test_tasks_page_overview_and_buttons(tmp_path):
     gw, llm, memory, clock, chans = make_gateway(tmp_path, [])
-    t = create_task(memory.store, clock, kind="trip", goal="去上海开会", space="travel", status="active")
+    t = create_task(memory.store, clock, kind="trip", goal="去上海开会", space="life", status="active")
     asyncio.run(gw.actions.call("reminder_add", text="交作业", kind="once", at="2026-10-26T09:00"))
     create_task(memory.store, clock, kind="path", goal="学 RLHF", space="study", status="active", steps=[])
     ov = asyncio.run(gw.tasks_request({"type": "tasks_overview", "req": 1}))
@@ -114,3 +114,23 @@ def test_brief_only_sessions_are_listed_with_their_sources(tmp_path):
     s = gw.history_request({"type": "history_sessions"})["sessions"]
     assert [x["name"] for x in s] == [brief_only]
     assert s[0]["title"] == "" and s[0]["sources"] == ["morning", "evening"] and s[0]["count"] == 0
+
+
+def test_space_home_differs_by_space_and_is_read_only(tmp_path):
+    """D78：顶栏摘要跟着空间换。学习说复习和目标，生活说提醒、行程和花销；没有内容就是空的。"""
+    from myagent.personal.tasks import create_task
+    gw, _, memory, clock, _ = make_gateway(tmp_path, [])
+    ask = lambda: asyncio.run(gw.tasks_request({"type": "space_home", "req": 1}))
+    assert ask() == {"type": "space_home", "space": "study", "space_label": "学习", "items": [], "req": 1}
+    store = memory.store
+    with store.db:
+        store.db.execute("INSERT INTO spots(id, title, last_review, due) VALUES ('s1', 'Redis', ?, ?)", (clock.time() - 9, clock.time() - 1))
+    asyncio.run(gw.command("/记账 35 午饭"))
+    create_task(store, clock, kind="trip", goal="去上海开会", space="life", status="active", deadline=clock.time() + 86400)
+    life = ask()
+    assert life["space"] == "life" and [i["icon"] for i in life["items"]] == ["travel", "life"]
+    assert "35 元" in life["items"][1]["text"]
+    asyncio.run(gw.tasks_request({"type": "space_set", "space": "学习"}))
+    before = store.db.total_changes
+    study = ask()
+    assert [i["text"] for i in study["items"]] == ["1 个知识点该复习了"] and store.db.total_changes == before

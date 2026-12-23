@@ -53,7 +53,9 @@ def _match_topic(topic: str, text: str, text_lower: str, item_toks: set[str]) ->
 def _load_profile_from_store(store) -> tuple[str, list[dict], list[dict], dict[str, float]]:
     block = store.block("current_focus")
     current_focus = block["value"] if block else ""
-    spots = filter_reviewable([dict(r) for r in store.db.execute("SELECT id, title, level, due, importance FROM spots")])
+    # 路径里的占位知识点（path 为空）不算兴趣画像（D77 ④）
+    spots = filter_reviewable([dict(r) for r in store.db.execute(
+        "SELECT id, title, level, due, importance FROM spots WHERE path IS NOT NULL")])
     if not spots:
         # 兼容阶段回退 concepts 时同样过滤脏条目，避免运维词干扰论文打分
         spots = filter_reviewable(

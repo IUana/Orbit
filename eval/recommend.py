@@ -67,7 +67,8 @@ def load_from_db(db_path: Path, tz, home: Path | None = None) -> dict:
         def block(label):
             r = db.execute("SELECT value FROM core_blocks WHERE label = ?", (label,)).fetchone()
             return r["value"] if r else ""
-        spots = filter_reviewable([dict(r) for r in db.execute("SELECT id, title, level, due, importance FROM spots")])
+        spots = filter_reviewable([dict(r) for r in db.execute(
+            "SELECT id, title, level, due, importance FROM spots WHERE path IS NOT NULL")])
         weights = {r["source_key"]: float(r["weight"]) for r in db.execute("SELECT source_key, weight FROM source_weights")}
         profile = {"current_focus": block("current_focus"), "spots": spots, "source_weights": weights,
                    "proactive_prefs": parse_proactive_prefs(block("proactive_prefs"))}

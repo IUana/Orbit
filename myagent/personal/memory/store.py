@@ -294,6 +294,7 @@ class MemoryStore:
         self._migrate_tasks_kind(path)
         self._migrate_notes_kind(path)
         self.db.executescript(SCHEMA)
+        self._merge_travel_space(path)
         for table in SPACE_COLUMNS:
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if "space" not in cols:
@@ -317,6 +318,38 @@ class MemoryStore:
             self.fts = False
         self.version = 0          # 每次写入加一，向量矩阵缓存据此失效
         self._matrix = None
+
+    def _merge_travel_space(self, path) -> None:
+        """D78：差旅空间并进生活。只改空间标签，记忆、任务、账目一条不少；行程和账目的关联靠 trip_id，不受影响。
+
+        先把整个库备份成 .bak-before-d78，全部在一个事务里改，失败回滚。召回日志里的标签一起改：
+        它记的是“当时允许哪些空间”，只改 memories 的话空间泄漏率会把老的差旅召回算成泄漏。"""
+        tables = [r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        tables = [t for t in tables if t != "recalls" and
+                  any(c["name"] == "space" for c in self.db.execute(f"PRAGMA table_info({t})"))]
+        recall_cols = {c["name"] for c in self.db.execute("PRAGMA table_info(recalls)")}
+        old = any(self.db.execute(f"SELECT 1 FROM {t} WHERE space = 'travel' LIMIT 1").fetchone() for t in tables)
+        in_recalls = "space" in recall_cols and self.db.execute(
+            "SELECT 1 FROM recalls WHERE space LIKE '%travel%' OR results LIKE '%\"space\": \"travel\"%' LIMIT 1").fetchone()
+        if not old and not in_recalls:
+            return
+        self.db.commit()
+        src = Path(str(path))
+        if src.is_file():
+            bak = src.with_name(src.name + ".bak-before-d78")
+            if not bak.exists():
+                backup = sqlite3.connect(str(bak))
+                try:
+                    self.db.backup(backup)
+                finally:
+                    backup.close()
+        with self.db:
+            for t in tables:
+                self.db.execute(f"UPDATE {t} SET space = 'life' WHERE space = 'travel'")
+            if in_recalls:
+                self.db.execute("UPDATE recalls SET space = REPLACE(space, 'travel', 'life'),"
+                                " results = REPLACE(results, '\"space\": \"travel\"', '\"space\": \"life\"')"
+                                " WHERE space LIKE '%travel%' OR results LIKE '%\"space\": \"travel\"%'")
 
     def _migrate_items_source(self, path) -> None:
         """D63：items.source 的 CHECK 加上 'venue'。SQLite 改不了 CHECK，只能重建表。

@@ -14,9 +14,9 @@ from pathlib import Path
 from .index import parse_frontmatter
 from .mastery import QTYPE_LABEL, RESULTS, TARGET_R, grade_answer, record_mastery_event, retention, select_review_questions
 from .misconceptions import add_misconception, after_answer, list_open, mark_explained, ready_to_verify, target_for_quiz
-from .paths import find_path, match_spot, path_states, spot_lookup
+from .paths import find_path, match_spot, path_states, spot_lookup, step_focus
 from .playbooks import check_verbatim, has_active_interview
-from .prereqs import closure, spot_state
+from .prereqs import closure, norm, spot_state
 from ..tasks import get_task
 
 log = logging.getLogger("myagent.vault.quiz")
@@ -77,8 +77,13 @@ def select_items(store, clock, topic: str = "", *, vault_root: Path | None = Non
     else:
         limit = TOPIC_ITEMS
         from ..learning import acceptance_target, find_goal, goal_for_path, status as goal_status
-        path = find_path(store, topic)
-        goal = goal_for_path(store, path["id"]) if path else find_goal(store, topic)
+        # 路径名现在是短主题（“Redis”），步骤名常常包含它（“Redis 数据结构”）：名字完全一致的知识点先于“互相包含”的路径
+        path = find_path(store, topic, exact=True)
+        goal = find_goal(store, topic, exact=True)
+        exact_spot = None if path or goal else spot_lookup(store, vault_root).get(norm(topic))
+        if not (path or goal or exact_spot):
+            path = find_path(store, topic)
+        goal = goal_for_path(store, path["id"]) if path else goal if goal or exact_spot else find_goal(store, topic)
         if goal and goal["status"] == "active" and goal_status(store, clock, goal)["path_ok"]:
             # D73 ⑬：路径都达标了 → 一道锁死为“迁移”的验收题，无提示答对才算通过
             target = acceptance_target(store, clock, goal)
@@ -146,7 +151,10 @@ def _state(store) -> dict:
 
 def _definition(store, spot_id: str, vault_root: Path | None) -> str:
     row = store.db.execute("SELECT path FROM spots WHERE id = ?", (spot_id,)).fetchone()
-    if not (vault_root and row and row["path"]):
+    if row and not row["path"]:                  # 占位知识点没有笔记：参考路径里写的“学到什么”（D77 ⑧）
+        focus = step_focus(store, spot_id)
+        return f"（还没有笔记）这一步要学到：{focus}" if focus else ""
+    if not (vault_root and row):
         return ""
     fp = Path(vault_root) / row["path"]
     if not fp.is_file():

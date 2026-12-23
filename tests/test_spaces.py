@@ -1,4 +1,4 @@
-"""D40 / 不变量 11：学习 / 生活 / 差旅三个记忆空间。当前空间由代码从会话日志推导，召回只看当前空间 + global。"""
+"""D40 / D78 / 不变量 11：学习、生活两个记忆空间。当前空间由代码从会话日志推导，召回只看当前空间 + global。"""
 import asyncio
 import sqlite3
 from datetime import datetime
@@ -35,7 +35,7 @@ def test_switch_is_logged_and_recall_is_isolated(tmp_path):
     assert life
 
 
-def test_extracted_facts_inherit_space_and_new_session_resets(tmp_path):
+def test_extracted_facts_inherit_space_and_only_auto_reset_goes_back_to_study(tmp_path):
     router = Router(extract=[{"facts": [{"text": "用户每周六去超市采购"}]}])
     gw, llm, memory, clock, _ = make_gateway(tmp_path, ["好的"], router)
     asyncio.run(gw.command("/space 生活"))
@@ -45,6 +45,9 @@ def test_extracted_facts_inherit_space_and_new_session_resets(tmp_path):
     clock.advance(minutes=1)          # 新会话文件名按秒取时间
     asyncio.run(gw.command("/new"))
     asyncio.run(memory.drain())
+    assert gw.current_space() == "life"                # 用户自己 /new：留在原空间（D78）
+    clock.advance(minutes=1)
+    gw.rotate("idle/daily")                             # 自动换会话：回到学习
     assert gw.current_space() == "study"
     eps = memory.store.select(("episode",))
     assert all(e["space"] == "life" for e in eps)      # 旧会话的 episode 留在它所在的空间
@@ -76,11 +79,11 @@ def test_implied_switch_by_commands(tmp_path):
     assert gw.current_space() == "life"
     asyncio.run(gw.command("/复盘"))
     assert gw.current_space() == "study"
-    asyncio.run(gw.command("/space 差旅"))
-    asyncio.run(gw.command("/记账 60 打车"))          # 差旅里记账保持差旅，账目归到差旅
-    assert gw.current_space() == "travel"
+    asyncio.run(gw.command("/space 差旅"))            # D78：老叫法，等于生活
+    asyncio.run(gw.command("/记账 60 打车"))
+    assert gw.current_space() == "life"
     spaces = [r[0] for r in memory.store.db.execute("SELECT space FROM ledger ORDER BY id")]
-    assert spaces == ["life", "travel"]
+    assert spaces == ["life", "life"]
 
 
 def test_reflection_goes_to_majority_evidence_space(tmp_path):
@@ -113,3 +116,46 @@ def test_old_db_is_migrated_to_study(tmp_path):
     cols = {r["name"] for r in store.db.execute("PRAGMA table_info(reminders)")}
     assert "space" in cols
     assert store.db.execute("SELECT COUNT(*) FROM task_view").fetchone()[0] == 0
+
+
+def test_each_space_tells_the_model_how_to_answer(tmp_path):
+    """D78：两个空间的回答方式不同，随 <context> 块进会话日志；不进 system prompt，也不算用户原话。"""
+    gw, llm, memory, *_ = make_gateway(tmp_path, ["好", "好"])
+    asyncio.run(say(gw, "你好"))
+    asyncio.run(gw.command("/space 生活"))
+    asyncio.run(say(gw, "晚上吃什么"))
+    first, second = (next(m["content"] for m in reversed(seen) if m["role"] == "user") for seen in llm.seen)
+    assert "学习搭档" in first and "生活管家" not in first
+    assert "生活管家" in second and "学习搭档" not in second
+    assert "生活管家" not in gw.system_prompt()
+    assert [t["text"] if isinstance(t, dict) else t for t in gw.main_agent().session.user_turns(0)][-1] == "晚上吃什么"
+
+
+def test_travel_space_is_merged_into_life(tmp_path):
+    """D78：老库里的差旅数据并进生活，先备份；行程关联、召回日志的空间标签一起改，重开不重复迁移。"""
+    path = tmp_path / "memory.db"
+    clock = FakeClock(datetime(2026, 12, 23, 9, 0))
+    store = MemoryStore(path, clock)
+    trip, study = store.add("fact", "用户坐高铁喜欢靠窗", space="travel"), store.add("fact", "用户在学 Redis", space="study")
+    with store.db:
+        store.db.execute("INSERT INTO ledger(ts, amount, currency, category, note, space, trip_id, created_at)"
+                         " VALUES (1, 60, 'CNY', '交通', '打车', 'travel', 't1', 1)")
+    store.log_recall("座位", [{"id": trip, "kind": "fact", "text": "x", "space": "travel"}], ("travel", "global"))
+    store.db.close()
+
+    store = MemoryStore(path, clock)
+    assert store.get(trip)["space"] == "life" and store.get(study)["space"] == "study"
+    assert tuple(store.db.execute("SELECT space, trip_id FROM ledger").fetchone()) == ("life", "t1")
+    rec = store.recalls(1)[0]
+    assert rec["space"] == "life,global" and rec["results"][0]["space"] == "life"      # 泄漏率不会误报
+    bak = tmp_path / "memory.db.bak-before-d78"
+    old = sqlite3.connect(bak)
+    assert old.execute("SELECT space FROM memories WHERE id = ?", (trip,)).fetchone()[0] == "travel"
+    old.close()
+    stamp = bak.stat().st_mtime_ns
+    store.db.close()
+    MemoryStore(path, clock).db.close()
+    assert bak.stat().st_mtime_ns == stamp
+
+    from myagent.personal.memory.scope import space_at
+    assert space_at([{"type": "space_switch", "space": "travel"}]) == "life"            # 老会话日志不改，读的时候认

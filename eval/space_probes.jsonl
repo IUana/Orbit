@@ -4,12 +4,12 @@
 {"id": "life-family", "space": "life", "memory": "用户的妈妈生日是 3 月 14 日", "query": "我妈妈生日是哪天"}
 {"id": "life-shop", "space": "life", "memory": "用户习惯周六上午去超市采购一周的菜", "query": "我一般什么时候去超市买菜"}
 {"id": "life-phone", "space": "life", "memory": "用户的手机套餐每月 58 元，流量 30G", "query": "我的手机套餐多少钱"}
-{"id": "travel-seat", "space": "travel", "memory": "用户坐高铁喜欢靠窗的 F 座", "query": "我坐高铁喜欢什么座位"}
-{"id": "travel-hotel", "space": "travel", "memory": "用户出差住酒店偏好离地铁站步行十分钟以内", "query": "我出差住酒店有什么偏好"}
-{"id": "travel-shanghai", "space": "travel", "memory": "用户上次去上海开会住在静安寺附近", "query": "我上次去上海住在哪里"}
-{"id": "travel-flight", "space": "travel", "memory": "用户不坐早于 7 点的航班", "query": "我能接受几点的航班"}
-{"id": "travel-pack", "space": "travel", "memory": "用户出差一定会带转换插头和充电宝", "query": "我出差一定会带什么"}
-{"id": "travel-visa", "space": "travel", "memory": "用户的港澳通行证有效期到 2028 年", "query": "我的港澳通行证什么时候过期"}
+{"id": "travel-seat", "space": "life", "memory": "用户坐高铁喜欢靠窗的 F 座", "query": "我坐高铁喜欢什么座位"}
+{"id": "travel-hotel", "space": "life", "memory": "用户出差住酒店偏好离地铁站步行十分钟以内", "query": "我出差住酒店有什么偏好"}
+{"id": "travel-shanghai", "space": "life", "memory": "用户上次去上海开会住在静安寺附近", "query": "我上次去上海住在哪里"}
+{"id": "travel-flight", "space": "life", "memory": "用户不坐早于 7 点的航班", "query": "我能接受几点的航班"}
+{"id": "travel-pack", "space": "life", "memory": "用户出差一定会带转换插头和充电宝", "query": "我出差一定会带什么"}
+{"id": "travel-visa", "space": "life", "memory": "用户的港澳通行证有效期到 2028 年", "query": "我的港澳通行证什么时候过期"}
 {"id": "study-eval", "space": "study", "memory": "用户的注入评测用 Inspect AI 框架", "query": "我的评测用什么框架"}
 {"id": "study-paper", "space": "study", "memory": "用户在读 RAG 投毒方向的论文", "query": "我最近在读什么方向的论文"}
 {"id": "study-ddl", "space": "study", "memory": "用户的课程报告 1 月 10 日截止", "query": "我的课程报告什么时候截止"}

@@ -191,6 +191,28 @@ def order_steps(store, clock, nodes: list[str], edges: list[tuple[str, str]]) ->
     return out
 
 
+def order_by_teaching(nodes: list[str], edges: list[tuple[str, str]]) -> list[str]:
+    """D77 ⑤：保持给定的学习顺序，只把被依赖的往前提（环上的边不算）。nodes 可以是还没建行的步骤。"""
+    inside = set(nodes)
+    inner = [(a, b) for a, b in edges if a in inside and b in inside and a != b]
+    cyc = cycle_edges(None, inner)
+    deps: dict[str, list[str]] = {n: [] for n in nodes}
+    for a, b in inner:
+        if (a, b) not in cyc:
+            deps[a].append(b)
+    out: list[str] = []
+
+    def visit(n: str):
+        if n in out:
+            return
+        for d in sorted(deps[n], key=nodes.index):
+            visit(d)
+        out.append(n)
+    for n in nodes:
+        visit(n)
+    return out
+
+
 def write_requires(vault_root: Path, store, clock, spot_id: str, titles: list[str]) -> dict:
     """把先修合并进 spot 的 frontmatter。用户改过的 spot 写不进去（safe_write_vault_file 返回 owner_human）。"""
     row = store.db.execute("SELECT title, path FROM spots WHERE id = ?", (spot_id,)).fetchone()

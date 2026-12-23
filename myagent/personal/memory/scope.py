@@ -10,12 +10,13 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-SPACES = ("study", "life", "travel")
+SPACES = ("study", "life")                 # D78：差旅并进生活
 GLOBAL = "global"
 DEFAULT_SPACE = "study"
-LABEL = {"study": "学习", "life": "生活", "travel": "差旅", "global": "全局"}
-ALIASES = {"学习": "study", "生活": "life", "差旅": "travel", "全局": "global",
-           "study": "study", "life": "life", "travel": "travel", "global": "global"}
+LABEL = {"study": "学习", "life": "生活", "global": "全局"}
+# 差旅 / travel 是 D78 以前的第三个空间：老会话日志、老习惯里还会出现，一律当成生活
+ALIASES = {"学习": "study", "生活": "life", "差旅": "life", "全局": "global",
+           "study": "study", "life": "life", "travel": "life", "global": "global"}
 
 WRITE_SPACE: ContextVar[str] = ContextVar("myagent_write_space", default=DEFAULT_SPACE)
 READ_SPACES: ContextVar[tuple | None] = ContextVar("myagent_read_spaces", default=None)   # None = 不过滤
@@ -50,5 +51,5 @@ def space_at(events: list[dict], idx: int | None = None) -> str:
     end = len(events) if idx is None else idx
     for e in reversed(events[:end]):
         if e.get("type") == "space_switch":
-            return e.get("space") or DEFAULT_SPACE
+            return normalize(e.get("space")) or DEFAULT_SPACE
     return DEFAULT_SPACE

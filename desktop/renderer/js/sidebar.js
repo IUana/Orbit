@@ -2,26 +2,38 @@
 import { $, dayKey, h, icon, shortTime, when } from './dom.js';
 import { on, request, state } from './gw.js';
 import { isViewingArchive, loadHistory, proactiveLabel, sys } from './chat.js';
+import { SPACES, currentSpace, onSpace, switchSpace } from './space.js';
 
-const SPACES = [['study', '学习', 'study'], ['life', '生活', 'life'], ['travel', '差旅', 'travel']];
+const PAGES = { chat: ['对话', 'chat'], goals: ['目标', 'target'], kb: ['知识库', 'book'], labels: ['论文标注', 'tag'],
+  tasks: ['任务', 'tasks'], profile: ['我的画像', 'person'], memory: ['记忆', 'memory'] };
+const SHARED = ['tasks', 'profile', 'memory'];         // 两个空间都有的页面
+let shown = 'chat';
 let showPage = () => {};
 
 export function initSidebar(pageSwitcher) {
   showPage = pageSwitcher;
-  const nav = $('#nav-pages');
-  nav.replaceChildren(
-    navItem('chat', '对话', 'chat'),
-    navItem('tasks', '任务', 'tasks'),
-    navItem('goals', '目标', 'target'),
-    navItem('memory', '记忆', 'memory'),
-    navItem('labels', '论文标注', 'tag'),
-    navItem('kb', '知识库', 'book'));
+  renderNav();
   $('#settings-btn').replaceChildren(icon('gear', 18));
   $('#settings-btn').addEventListener('click', () => showPage('settings'));
   $('#sessions-refresh').replaceChildren(icon('refresh', 14));
   $('#sessions-refresh').addEventListener('click', () => loadSessions());
   renderSpaces();
 }
+
+// 上半截是这个空间自己的页面，下半截两个空间都有
+function renderNav() {
+  const own = SPACES[currentSpace()].pages;
+  $('#nav-pages').replaceChildren(...own.map((p) => navItem(p, ...PAGES[p])), h('div', { class: 'nav-gap' }),
+    ...SHARED.filter((p) => !own.includes(p)).map((p) => navItem(p, ...PAGES[p])));
+  markPage(shown);
+}
+
+onSpace((space) => {
+  renderNav();
+  renderSpaces();
+  // 正开着的页面不属于新空间（比如知识库 → 生活）：回到对话
+  if (shown !== 'settings' && !SHARED.includes(shown) && !SPACES[space].pages.includes(shown)) showPage('chat');
+});
 
 function navItem(page, label, ic) {
   return h('button', { class: 'nav-item', dataset: { page }, onclick: () => {
@@ -35,26 +47,37 @@ function navItem(page, label, ic) {
 // 别的页面要跳页（比如记忆页“打开那次对话”）时用，和点侧栏一样
 export function openPage(page) { showPage(page); }
 
+// 切到对话页、把一句话填进输入框，由用户自己发。输入框里有用户自己写的内容就接在后面；
+// 还是上次替他填的那句（没改过）就直接换掉
+let lastDraft = null;
+export function draftInChat(text) {
+  document.querySelector('.nav-item[data-page="chat"]')?.click();
+  const input = $('#input');
+  const keep = input.value.trim() && input.value !== lastDraft;
+  input.value = keep ? `${input.value.trimEnd()}\n${text}` : text;
+  lastDraft = input.value;
+  input.focus();
+  input.dispatchEvent(new Event('input'));
+}
+
 export function markPage(page) {
+  shown = page;
   for (const b of document.querySelectorAll('.nav-item')) b.classList.toggle('active', b.dataset.page === page);
   $('#settings-btn').classList.toggle('active', page === 'settings');
 }
 
 function renderSpaces() {
-  const cur = state.status.space;
-  $('#spaces').replaceChildren(...SPACES.map(([id, label, ic]) => h('button', {
-    class: `nav-item space${id === cur ? ' active-space' : ''}`,
-    title: id === cur ? `当前在${label}空间` : `切换到${label}空间`,
+  const cur = currentSpace();
+  const box = $('#spaces');
+  box.dataset.on = cur;
+  box.replaceChildren(h('span', { class: 'thumb' }), ...Object.entries(SPACES).map(([id, s]) => h('button', {
+    type: 'button', 'aria-pressed': String(id === cur), title: id === cur ? `现在在${s.label}空间` : `切换到${s.label}空间`,
     onclick: async () => {
-      if (id === state.status.space) return;
       try {
-        const res = await request({ type: 'space_set', space: label });
-        state.status = { ...state.status, ...res.status };
-        renderSpaces();
-        sys(res.text);
+        const text = await switchSpace(id);
+        if (text && currentSpace() !== id) sys(text);      // 换成了不用说，整个界面都变了；没换成才解释为什么
       } catch (e) { sys(e.message, true); }
-    },
-  }, icon(ic, 17), h('span', { text: label }), id === cur ? h('span', { class: 'dot-on' }) : null)));
+    } }, icon(s.icon, 16), h('span', { text: s.label }))));
 }
 
 // 历史会话按天分组（D72 后续）：一条 = 一个主会话文件。换会话的规则在网关（/new、空闲 4 小时、跨凌晨 4 点），

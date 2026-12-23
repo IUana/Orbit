@@ -4,9 +4,12 @@ import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
 import { loadHistory } from './chat.js';
 import { confirmDialog } from './modal.js';
+import { closeGraph, renderGraph } from './memory-graph.js';
 import { openPage } from './sidebar.js';
 
-const view = { tab: 'facts', space: '', q: '', show: 'active' };
+const GRAPH = 'graph';        // 轨道图（D78）：第一个标签，数据走单独的 memory_graph 请求
+const view = { tab: GRAPH, space: '', q: '', show: 'active' };
+let fresh = 0;               // 快速切标签时，只认最后一次请求的结果
 let data = null;
 let editing = null;          // 正在改写的记忆 id
 let focusId = null;          // 从对话里点“在记忆页看”过来：渲染完滚到这条、闪一下
@@ -16,9 +19,14 @@ export async function loadMemory() {
 }
 
 async function fetchView(extra = {}) {
-  const msg = { type: 'memory_overview', ...view, ...extra };
+  const mine = ++fresh;
+  const graph = view.tab === GRAPH;
+  const msg = { type: 'memory_overview', ...view, ...(graph ? { tab: 'facts', space: '', q: '' } : {}), ...extra };
   if (!msg.space) delete msg.space;
-  render(await request(msg));
+  const [res, orbit] = await Promise.all([request(msg), graph ? request({ type: 'memory_graph' }) : null]);
+  if (mine !== fresh) return;
+  if (orbit) showGraph(res, orbit);
+  else render(res);
 }
 
 async function act(action, id, arg) {
@@ -53,8 +61,23 @@ export function focusMemory(it) {
   openPage('memory');
 }
 
+function showGraph(res, orbit) {
+  data = { ...res, tab: GRAPH };
+  $('#page-memory').classList.add('is-graph');
+  $('#memory-tools').replaceChildren(...toolbar(data, orbit));
+  drawGraph(orbit);
+}
+
+function drawGraph(orbit) {
+  renderGraph($('#memory-body'), orbit, { query: view.q, onOpen: (n) => {
+    if (n.layer === 'core') { view.tab = 'me'; view.q = ''; fetchView(); } else focusMemory({ id: n.mid, kind: n.layer, text: n.text, state: 'active' });
+  } });
+}
+
 function render(res) {
   data = res;
+  closeGraph();
+  $('#page-memory').classList.remove('is-graph');
   $('#memory-tools').replaceChildren(...toolbar(res));
   const body = [];
   if (res.tab === 'me') body.push(...meHead(res));
@@ -93,11 +116,19 @@ function emptyText(tab) {
   }[tab];
 }
 
-function toolbar(res) {
-  const tabs = h('div', { class: 'segmented' }, ...Object.entries(res.tabs).map(([k, label]) => h('button', {
+function toolbar(res, orbit = null) {
+  const tabs = h('div', { class: 'segmented' }, ...Object.entries({ [GRAPH]: '轨道图', ...res.tabs }).map(([k, label]) => h('button', {
     class: k === res.tab ? 'on' : '', text: `${label} ${res.counts[k] ?? ''}`.trim(),
     onclick: () => { view.tab = k; editing = null; fetchView(); },
   })));
+  if (orbit) {                 // 图上只留搜索：命中的亮着，其余变暗
+    const find = h('input', { type: 'search', placeholder: '在图上找一条记忆', value: view.q });
+    find.addEventListener('input', () => {
+      clearTimeout(toolbar.t);
+      toolbar.t = setTimeout(() => { view.q = find.value; drawGraph(orbit); }, 250);
+    });
+    return [tabs, h('div', { class: 'memory-filters' }, find)];
+  }
   const space = h('select', { title: '按空间筛选', onchange: (e) => { view.space = e.target.value; fetchView(); } },
     h('option', { value: '', text: '全部空间', selected: !view.space }),
     ...Object.entries(res.spaces).map(([k, v]) => h('option', { value: k, text: v, selected: view.space === k })));

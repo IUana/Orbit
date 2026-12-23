@@ -256,8 +256,12 @@ def scan_vault(vault_root: Path, store, clock=None) -> dict:
         kind = _classify_rel_path(rel)
         prev = existing.get(rel)
 
-        note_id = str(meta.get("id") or (prev["note_id"] if prev else "") or f"{kind}:{uuid.uuid4().hex[:8]}")
         title = str(meta.get("title") or md_file.stem).strip()
+        note_id = str(meta.get("id") or (prev["note_id"] if prev else ""))
+        if not note_id and kind == "spot":      # D77 ③：用户自己建的同名笔记认领路径里的占位知识点，作答记录接着算
+            held = store.db.execute("SELECT id FROM spots WHERE path IS NULL AND lower(title) = lower(?)", (title,)).fetchone()
+            note_id = held["id"] if held else ""
+        note_id = note_id or f"{kind}:{uuid.uuid4().hex[:8]}"
         if kind == "human":
             owner = "human"
             agent_hash = None
@@ -335,7 +339,8 @@ def scan_vault(vault_root: Path, store, clock=None) -> dict:
                                  for t in parse_requires(s["meta"])], norm_alias)
 
     # 手写笔记（kind='human'）中链接或提及的 spot，按内容 hash 去重产生 kind='note' 证据
-    spot_rows = [dict(r) for r in store.db.execute("SELECT id, title FROM spots")]
+    # 占位知识点（D77）不参与：笔记里碰巧出现同一个词，不能算学过
+    spot_rows = [dict(r) for r in store.db.execute("SELECT id, title FROM spots WHERE path IS NOT NULL")]
     spot_by_id = {sp["id"]: sp["title"] for sp in spot_rows}
     note_evidences = 0
     for s in scanned:
@@ -369,6 +374,8 @@ def scan_vault(vault_root: Path, store, clock=None) -> dict:
                 )
                 note_evidences += 1
 
+    from .placeholders import prune
+    prune(store)
     compute_spot_importances(store)
     dangling = store.db.execute("SELECT COUNT(*) FROM links WHERE dst_id IS NULL").fetchone()[0]
     total_links = store.db.execute("SELECT COUNT(*) FROM links").fetchone()[0]

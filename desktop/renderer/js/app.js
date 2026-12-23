@@ -6,22 +6,17 @@ import { loadGoals } from './goals.js';
 import { loadKb } from './kb.js';
 import { loadLabels } from './labels.js';
 import { loadMemory } from './memory.js';
+import { loadProfile, openProfile } from './profile.js';
 import { applyTheme, loadSettings, savedTheme } from './settings.js';
-import { initSidebar, markPage } from './sidebar.js';
+import { draftInChat, initSidebar, markPage, openPage } from './sidebar.js';
+import { initSpaceBar, refreshHome, restoreSpace } from './space.js';
 import { loadTasks } from './tasks.js';
+import { playWelcome, welcomeReady, welcomeStatus } from './welcome.js';
 import { checkWizard } from './wizard.js';
 import { icon } from './dom.js';
 
-const loaders = { tasks: loadTasks, goals: loadGoals, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
+const loaders = { tasks: loadTasks, goals: loadGoals, profile: loadProfile, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
 let current = 'chat';
-
-// 启动页（D72）：第一次收到 welcome 就淡出；连不上（error / disconnected）也收起，不然错误提示被盖住
-function hideSplash() {
-  const el = $('#splash');
-  if (!el || el.classList.contains('gone')) return;
-  el.classList.add('gone');
-  setTimeout(() => el.remove(), 450);
-}
 
 function showPage(name) {
   current = name;
@@ -31,8 +26,14 @@ function showPage(name) {
   if (loaders[name] && state.connected) loaders[name]().catch((e) => sys(e.message, true));
 }
 
-applyTheme(savedTheme());
+restoreSpace();
+applyTheme(savedTheme()).finally(playWelcome);
 initSidebar(showPage);
+initSpaceBar((it) => {
+  if (it.draft) draftInChat(it.draft);
+  else if (it.page === 'profile') openProfile(it.tab);
+  else openPage(it.page);
+});
 $('#plus').replaceChildren(icon('plus', 20));
 $('#send').replaceChildren(icon('send', 18));
 $('#to-bottom').replaceChildren(icon('down', 16));
@@ -41,11 +42,12 @@ $('#tasks-refresh').addEventListener('click', () => loadTasks().catch((e) => sys
 markPage('chat');
 
 on('welcome', async (msg) => {
-  hideSplash();
   setZone(msg.status?.tz);
   renderPermission();
   await checkWizard();
+  await refreshHome();
   await loadHistory(null).catch((e) => sys(e.message, true));
+  welcomeReady();                      // 内容画好了再散开欢迎页，露出来的就是能用的界面
   if (loaders[current]) loaders[current]().catch(() => {});
 });
 on('status', (msg) => {
@@ -53,7 +55,8 @@ on('status', (msg) => {
   renderPermission();
 });
 on('connection', (st) => {
-  if (st.state === 'error' || st.state === 'disconnected') hideSplash();
+  welcomeStatus(st.text);
+  if (st.state === 'error' || st.state === 'disconnected') welcomeReady();
   if (st.state === 'error') sys(st.text, true);
 });
 

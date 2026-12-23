@@ -3,6 +3,7 @@ import { $, dayKey, h, icon, when } from './dom.js';
 import { on, request, send, state } from './gw.js';
 import { parse, render } from './markdown.js';
 import { focusMemory } from './memory.js';
+import { SPACES, currentSpace, itemButton, onHome, onSpace, spaceItems } from './space.js';
 
 const list = $('#messages');
 const scroller = $('#scroller');
@@ -204,13 +205,24 @@ scroller.addEventListener('scroll', () => {
 $('#to-bottom').addEventListener('click', () => toBottom(true));
 archiveBar.querySelector('button').addEventListener('click', () => loadHistory(null));
 
+// 空白对话页：标语两个空间一样，下面的事和建议跟着空间走
 function welcomeBlock() {
+  const s = SPACES[currentSpace()];
+  const items = spaceItems();
   return h('div', { class: 'welcome' },
-    h('img', { src: 'assets/orbit-avatar.png', alt: '', class: 'welcome-logo' }),
+    h('span', { class: 'welcome-logo mark', 'aria-hidden': 'true' }),
     h('h2', { text: '越久越懂你的判断标准，也始终由你掌握边界。' }),
-    h('div', { class: 'chips' }, ['帮我记一笔：午饭 35', '明天上午 9 点提醒我交作业', '我最近在学什么？'].map((t) =>
+    items?.length ? h('ul', { class: 'welcome-today' }, items.map((it) => h('li', {}, itemButton(it)))) : h('p', { text: items ? s.empty : '' }),
+    h('div', { class: 'chips' }, s.chips.map((t) =>
       h('button', { class: 'chip-btn', text: t, onclick: () => { input.value = t; input.focus(); autosize(); } }))));
 }
+
+export function refreshWelcome() {
+  input.placeholder = SPACES[currentSpace()].placeholder;
+  list.querySelector('.welcome')?.replaceWith(welcomeBlock());
+}
+onSpace(refreshWelcome);
+onHome(refreshWelcome);
 
 // ---------- 进行中的一轮 ----------
 function ensureTurn() {

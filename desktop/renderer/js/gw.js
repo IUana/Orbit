@@ -8,7 +8,7 @@ export const state = { connected: false, status: {}, commands: [] };
 export function request(msg, timeout = 60000) {
   const req = `r${++reqSeq}`;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { waiting.delete(req); reject(new Error('网关没有回应')); }, timeout);
+    const timer = setTimeout(() => { waiting.delete(req); reject(new Error('网关没有回应。刚更新过 Orbit 的话，到设置里点“重启网关”')); }, timeout);
     waiting.set(req, { resolve, reject, timer });
     window.gw.send({ ...msg, req }).catch((e) => { clearTimeout(timer); waiting.delete(req); reject(e); });
   });

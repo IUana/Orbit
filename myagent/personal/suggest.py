@@ -66,7 +66,8 @@ def pick(store, clock, *, text: str, new_events, space: str, modules=None) -> di
     if space != "study":
         return None
     low = (text or "").lower()
-    for r in store.db.execute("SELECT id, title, half_life_days, last_review, due FROM spots ORDER BY importance DESC"):
+    for r in store.db.execute("SELECT id, title, half_life_days, last_review, due FROM spots"
+                              " WHERE path IS NOT NULL OR last_review IS NOT NULL ORDER BY importance DESC"):
         title = str(r["title"] or "").strip()
         if len(title) < MIN_TITLE or title.lower() not in low:
             continue

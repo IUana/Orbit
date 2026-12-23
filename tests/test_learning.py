@@ -220,24 +220,26 @@ def test_plan_path_infers_once_commit_writes_agent_spots_only_and_feeds_daily_pl
     ppo.write_text(ppo.read_text(encoding="utf-8") + "\n我自己补的一句。\n", encoding="utf-8")
     scan_vault(vault, store, clock)
     _master(store, clock, "sp-pg")
-    llm, seen = _recording({"prerequisites": [
-        {"name": "ppo", "requires": ["Policy Gradient", "优势函数"]},
+    llm, seen = _recording({"topic": "RLHF", "steps": [
+        {"name": "优势函数"}, {"name": "ppo", "requires": ["Policy Gradient", "优势函数"]},
+        {"name": "policy gradient"}, {"name": "Bradley-Terry 模型"},
         {"name": "Reward Model", "requires": ["Bradley-Terry 模型"]},
+        {"name": "RLHF", "requires": ["PPO", "Reward Model"]},
     ]})
     p = asyncio.run(paths_mod.plan_path(llm, store, clock, "RLHF", vault_root=vault))
     assert "学习路径规划助手" in seen[0][0]["content"]
-    ids = p["steps"]
-    assert ids[-1] == "sp-rlhf" and ids.index("sp-pg") < ids.index("sp-ppo")
-    assert p["missing"] == ["优势函数", "Bradley-Terry 模型"]
+    # 保持模型给的学习顺序，只把先修（Policy Gradient）提到前面；同名的认回库里的原名
+    assert [s["title"] for s in p["steps"]] == ["优势函数", "Policy Gradient", "PPO", "Bradley-Terry 模型", "Reward Model", "RLHF"]
+    assert [s["title"] for s in p["steps"] if s["id"] is None] == ["优势函数", "Bradley-Terry 模型"]
     assert "✓ [[Policy Gradient]]" in p["markdown"] and "推断为「RLHF」的先修" in p["markdown"]
     assert "「PPO」是你改过的笔记" in p["markdown"]
     assert store.db.execute("SELECT COUNT(*) FROM prereqs WHERE source = 'model_inferred' AND status = 'proposed'"
                             ).fetchone()[0] == 3
-    assert store.db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0      # 预览不落任务
+    assert store.db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0      # 预览不落任务、不建占位
+    assert store.db.execute("SELECT COUNT(*) FROM spots").fetchone()[0] == 4
 
     res = paths_mod.commit_path(vault, store, clock, p["preview_id"])
-    assert res["steps"] == 4 and res["written_edges"] == 2 and res["proposed_edges"] == 1
-    assert set(res["candidates"]) == {"优势函数", "Bradley-Terry 模型"}
+    assert res["steps"] == 6 and res["new"] == 2 and res["written_edges"] == 2 and res["proposed_edges"] == 1
     meta, _ = parse_frontmatter((vault / "Spots" / "RLHF.md").read_text(encoding="utf-8"))
     assert parse_requires(meta) == ["PPO", "Reward Model"]
     assert "requires" not in parse_frontmatter(ppo.read_text(encoding="utf-8"))[0]
@@ -245,19 +247,19 @@ def test_plan_path_infers_once_commit_writes_agent_spots_only_and_feeds_daily_pl
     assert paths_mod.commit_path(vault, store, clock, p["preview_id"])["written"] is False   # 只能确认一次
     # 再规划同一个目标：已有 curated 先修，不再调模型
     p2 = asyncio.run(paths_mod.plan_path(FakeLLM(completions=[]), store, clock, "rlhf", vault_root=vault))
-    assert p2["used_model"] is False and set(p2["steps"]) == {"sp-rlhf", "sp-ppo", "sp-rm"}   # PPO→PG 还只是提议
+    assert p2["used_model"] is False and p2["goal"] == "RLHF" and {s["id"] for s in p2["steps"]} == {"sp-rlhf", "sp-ppo", "sp-rm"}   # PPO→PG 还只是提议
 
     task = paths_mod.find_path(store, "RLHF")
     assert task["kind"] == "path" and task["status"] == "active"
-    nxt = paths_mod.next_steps(store, clock)
-    assert nxt[0][1]["id"] == "sp-rm"                                         # 已达标的 Policy Gradient 跳过
-    _master(store, clock, "sp-rm")
+    for title in ("优势函数", "Bradley-Terry 模型"):
+        assert paths_mod.next_steps(store, clock)[0][1]["title"] != "Policy Gradient"      # 已达标的跳过
+        _master(store, clock, store.db.execute("SELECT id FROM spots WHERE title = ?", (title,)).fetchone()[0])
     assert paths_mod.next_steps(store, clock)[0][1]["id"] == "sp-ppo"         # 进度按当前掌握度现算
     # PPO 刚复习过（不到期、level 1 未达标）：今日计划里以“路径下一步”出现，而不是到期复习
     record_mastery_event(store, clock, spot_id="sp-ppo", kind="review", grade="good", level_evidence=1)
     plan = select_daily_plan(store, clock)
     assert ("path_step", "sp-ppo") in [(c["kind"], c["ref_id"]) for c in plan]
-    assert "1/4" not in paths_mod.format_paths(store, clock) and "2/4 步达标" in paths_mod.format_paths(store, clock)
+    assert "3/6 步达标" in paths_mod.format_paths(store, clock)
 
 
 def test_tasks_kind_migration_keeps_rows_and_backs_up(tmp_path):

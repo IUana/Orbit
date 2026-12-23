@@ -12,7 +12,7 @@
 import math
 from datetime import datetime
 
-from .goals import LEVELS, get_goal, live_goals, update_constraints
+from .goals import LEVELS, commit, get_goal, live_goals, propose, update_constraints
 from .tasks import get_task, set_status
 from .vault.paths import path_states
 from .vault.prereqs import norm
@@ -31,15 +31,14 @@ def goal_for_path(store, path_id: str) -> dict | None:
                  if g["status"] == "active" and g["constraints"].get("path_id") == path_id), None)
 
 
-def find_goal(store, text: str) -> dict | None:
-    key = norm(text)
+def find_goal(store, text: str, *, exact: bool = False) -> dict | None:
+    key, goals = norm(text), live_goals(store, "learning")
     if not key:
         return None
-    for g in live_goals(store, "learning"):
-        t = norm(g["goal"])
-        if key == norm(g["id"]) or key == t or (len(key) >= 2 and (key in t or t in key)):
-            return g
-    return None
+    hit = next((g for g in goals if key in (norm(g["goal"]), norm(g["id"]))), None)
+    if hit or exact or len(key) < 2:
+        return hit
+    return next((g for g in goals if key in norm(g["goal"]) or norm(g["goal"]) in key), None)
 
 
 def status(store, clock, goal: dict) -> dict:
@@ -76,6 +75,23 @@ def active_statuses(store, clock) -> list[dict]:
     return [status(store, clock, g) for g in live_goals(store, "learning") if g["status"] == "active"]
 
 
+def start_for_path(store, clock, path_id: str, title: str, deadline: str) -> dict:
+    """D77 ⑥：用户在路径预览上点“按期限安排”，等同确认了草稿，直接建学习目标；每天上限按需要放宽，最多 MAX_CAP 步。"""
+    draft = propose(store, clock, template="learning", title=title, path_id=path_id, deadline=deadline)
+    res = commit(store, clock, draft["preview_id"])
+    if not res.get("id"):
+        raise ValueError(str(res.get("reason")))
+    fit_cap(store, clock, res["id"])
+    return {"goal_id": res["id"], "today": len(status(store, clock, get_goal(store, res["id"]))["today"])}
+
+
+def fit_cap(store, clock, goal_id: str) -> None:
+    """用户自己定过“学几天”的路径，每天的量就是他要的：上限放宽到够用，不再晚上问“排不开怎么办”。"""
+    st = status(store, clock, get_goal(store, goal_id))
+    if st["overloaded"] and st["path"] and (st["path"].get("constraints") or {}).get("days"):
+        set_cap(store, clock, goal_id, min(MAX_CAP, st["quota"]))
+
+
 # ---------------- 早报计划 ----------------
 def plan_items(store, clock) -> tuple[list[dict], set[str], set[str]]:
     """给 planner：学习目标今天该推进的步骤（或验收提醒）、已经由目标接管的路径 id（planner 不再给它们排“下一步”），
@@ -94,10 +110,13 @@ def plan_items(store, clock) -> tuple[list[dict], set[str], set[str]]:
             continue
         when = f"还剩 {st['days_left']} 天" if st["days_left"] and st["days_left"] > 0 else "已过截止日"
         extra = f"，落后 {st['behind']} 步，已按剩余天数重排" if st["behind"] else ""
+        if len(st["today"]) > DAILY_CAP:          # 早报最多列 3 件事，当天的步骤名在说明里写全
+            extra += "：" + "、".join(s["title"] for s in st["today"])
         for s in st["today"]:
             items.append({"kind": "goal_step", "title": f"学习目标「{g['goal'][:40]}」：{s['title']}",
                           "detail": f"{st['done']}/{st['total']} 步达标，{when}，今天 {len(st['today'])} 步{extra}"
-                                    + ("，有未解决的误解" if s["blocking"] else ""),
+                                    + ("，有未解决的误解" if s["blocking"] else "")
+                                    + ("。还没学过：先让我讲一遍，再出题" if s["last_review"] is None else ""),
                           "ref_id": s["id"]})
     return items, covered, scheduled
 

@@ -110,7 +110,7 @@ async def propose_spot(
         log_rejected(concept, where="propose_spot", logger=log)
         return {"rejected": True, "reason": "not_reviewable", "title": str(concept or "")}
     # D66：同一次调用顺带从已有 spot 里选先修，不加模型调用
-    existing = [r["title"] for r in store.db.execute("SELECT title FROM spots ORDER BY importance DESC LIMIT 80")]
+    existing = [r["title"] for r in store.db.execute("SELECT title FROM spots WHERE path IS NOT NULL ORDER BY importance DESC LIMIT 80")]
     existing_desc = "\n".join("- " + t for t in existing) or "（无）"
     user_msg = (f"概念：{concept}\n补充上下文：{context_text[:1500] or '（无）'}\n"
                 f"<existing>\n{existing_desc}\n</existing>")
@@ -134,8 +134,19 @@ async def propose_spot(
     requires = list(dict.fromkeys(by_norm[norm(x)] for x in (data.get("requires") or [])
                                   if norm(x) in by_norm and norm(x) != norm(title)))[:3]
 
-    dedup = await dedup_spot(llm, store, title=title, summary=definition, vault_root=vault_root)
-    spot_id = dedup["target_id"] if dedup["op"] == "SAME" else f"spot-{uuid.uuid4().hex[:8]}"
+    # D77 ③：沉淀的就是路径里的某一步时，模型换了个标题也要认回原来那一步，否则那一步永远没有笔记
+    row = store.db.execute("SELECT id, title FROM spots WHERE path IS NULL AND lower(title) IN (lower(?), lower(?))",
+                           (concept.strip(), title)).fetchone()
+    dedup = {"op": "SAME", "target_id": row["id"], "target_title": row["title"], "path": None} if row else \
+        await dedup_spot(llm, store, title=title, summary=definition, vault_root=vault_root)
+    if dedup["op"] == "SAME" and not dedup["path"]:      # D77 ③：命中的是还没有笔记的占位知识点 → 新写一份，沿用它的 id 和名字
+        if norm(title) != norm(dedup["target_title"]):
+            aliases = list(dict.fromkeys([title, *aliases]))
+        title, held = dedup["target_title"], dedup["target_id"]
+        dedup = {**dedup, "op": "NEW"}
+    else:
+        held = None
+    spot_id = held or dedup["target_id"] or f"spot-{uuid.uuid4().hex[:8]}"
     preview_id = f"spv-{uuid.uuid4().hex[:8]}"
     today_str = clock.now().strftime("%Y-%m-%d")
 
@@ -223,6 +234,11 @@ def commit_spot_preview(
             existing = target_file.read_text(encoding="utf-8", errors="replace")
             content = existing.rstrip() + f"\n\n## 补充笔记（{clock.now():%Y-%m-%d}）\n" + content.split("---", 2)[-1].strip() + "\n"
 
+    if draft["op"] == "NEW":          # 出预览之后才确认的路径可能刚建了同名占位：写到占位的 id 上，别变成两份
+        held = store.db.execute("SELECT id FROM spots WHERE path IS NULL AND lower(title) = lower(?)", (draft["title"],)).fetchone()
+        if held and held["id"] != draft["spot_id"]:
+            content = content.replace(draft["spot_id"], held["id"])
+            draft["spot_id"] = held["id"]
     res = safe_write_vault_file(
         vault_root, store, rel_path, content,
         note_id=draft["spot_id"], kind="spot", title=draft["title"], clock=clock,
@@ -281,7 +297,8 @@ def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | No
         qs = list_questions(store, spot_id=sp["id"], status="open")
         q_hint = f" · 未决疑问：{qs[0]['text']}" if qs else ""
         lines.append(
-            f"- [[{sp['title']}]] (id={sp['id']}, level={sp['level']}, R={r_val:.2f}, h={sp['half_life_days']:.1f}d){q_hint}"
+            f"- [[{sp['title']}]] (id={sp['id']}, level={sp['level']}, R={r_val:.2f}, h={sp['half_life_days']:.1f}d)"
+            + ("" if sp["path"] else "（学习路径里的步骤，还没有笔记）") + q_hint
         )
         for m in list_for_spot(store, sp["id"], BLOCKING)[:2]:
             day = datetime.fromtimestamp(m["created_at"], clock.now().tzinfo).strftime("%m-%d")
@@ -297,9 +314,17 @@ def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | No
 
 
 def list_spot_candidates(store) -> list[str]:
-    """返回待确认的候选概念收件箱（Review Inbox）：剔除脏概念、已沉淀 Spot 与已忽略词。"""
+    """候选概念：收件箱 + 学习路径里已经学会（level ≥ 2）、还没写成笔记的占位知识点（D77 ④）。"""
+    out = _inbox(store)
+    seen = {x.lower() for x in out} | {str(x).strip().lower() for x in store.kv_get("dismissed_concepts", []) or []}
+    return out + [r["title"] for r in store.db.execute(
+        "SELECT title FROM spots WHERE path IS NULL AND level >= 2 ORDER BY last_seen DESC") if r["title"].lower() not in seen]
+
+
+def _inbox(store) -> list[str]:
+    """待确认的候选概念收件箱（Review Inbox）：剔除脏概念、已沉淀 Spot 与已忽略词。"""
     raw = store.kv_get("pending_spot_candidates", []) or []
-    existing = {str(r["title"]).strip().lower() for r in store.db.execute("SELECT title FROM spots")}
+    existing = {str(r["title"]).strip().lower() for r in store.db.execute("SELECT title FROM spots WHERE path IS NOT NULL")}
     dismissed = {str(x).strip().lower() for x in (store.kv_get("dismissed_concepts", []) or []) if str(x).strip()}
     out: list[str] = []
     seen: set[str] = set()
@@ -317,8 +342,8 @@ def list_spot_candidates(store) -> list[str]:
 
 def push_spot_candidates(store, names: list[str], *, limit: int = 5) -> list[str]:
     """把后台抽取的干净概念送进候选收件箱（绝不直接写进 spots 复习池）。"""
-    cur = list_spot_candidates(store)
-    existing = {str(r["title"]).strip().lower() for r in store.db.execute("SELECT title FROM spots")}
+    cur = _inbox(store)
+    existing = {str(r["title"]).strip().lower() for r in store.db.execute("SELECT title FROM spots WHERE path IS NOT NULL")}
     dismissed = {str(x).strip().lower() for x in (store.kv_get("dismissed_concepts", []) or []) if str(x).strip()}
     seen = {x.lower() for x in cur}
     for name in names or ():
@@ -393,7 +418,7 @@ def prune_dirty_concepts(store, *, apply: bool = False) -> dict:
                 store.db.execute("DELETE FROM concepts WHERE id = ?", (c["id"],))
             for s in dirty_spots:
                 store.db.execute("DELETE FROM spots WHERE id = ?", (s["id"],))
-        store.kv_set("pending_spot_candidates", list_spot_candidates(store))
+        store.kv_set("pending_spot_candidates", _inbox(store))
     return {"applied": bool(apply), "dirty_concepts": dirty_concepts, "dirty_spots": dirty_spots}
 
 
@@ -401,13 +426,14 @@ def format_graph_inventory(store) -> str:
     """展示当前正式复习池（spots）、候选收件箱与旧 concepts 表，方便人工巡检和清理。"""
     from ..review_filter import rejection_reason
 
-    spots = [dict(r) for r in store.db.execute("SELECT id, title, level FROM spots ORDER BY title")]
+    spots = [dict(r) for r in store.db.execute("SELECT id, title, level, path FROM spots ORDER BY title")]
     cands = list_spot_candidates(store)
     legacy = [dict(r) for r in store.db.execute("SELECT name, mastery FROM concepts ORDER BY mastery ASC")]
     lines: list[str] = ["**正式复习池（Spots，已确认准入）**"]
     if spots:
         for s in spots:
             tag = f" [待清理:{rejection_reason(s['title'])}]" if not is_reviewable_concept(s["title"]) else ""
+            tag += "" if s["path"] else " [学习路径里的步骤，还没有笔记]"
             lines.append(f"- {s['title']}（level={s['level']}）{tag}")
     else:
         lines.append("- （空，使用 `/沉淀 <概念>` 将真正想学的知识点加入复习池）")
@@ -441,7 +467,7 @@ class SpotGraphAdapter:
 
     async def ingest(self, text: str, evidence: list[int], *, allow_signal: bool = True):
         # 后台抽取只写入旧图谱/候选收件箱，绝不静默直接写入 spots 复习池
-        if not self._has_spots():
+        if not self.store.db.execute("SELECT 1 FROM spots WHERE path IS NOT NULL LIMIT 1").fetchone():
             accepted = await self.legacy.ingest(text, evidence, allow_signal=allow_signal)
             if accepted:
                 push_spot_candidates(self.store, accepted)
@@ -472,6 +498,8 @@ class SpotGraphAdapter:
         now = self.clock.time()
         out = []
         for sp in filter_reviewable(self.nodes()):
+            if sp["path"] is None and sp["last_review"] is None:       # 路径里还没练过的占位（D77）
+                continue
             if (sp["due"] is not None and float(sp["due"]) <= now) or sp["retention"] <= TARGET_R:
                 out.append(sp)
         return out[:5]
@@ -492,6 +520,8 @@ class SpotGraphAdapter:
             return f"Spot 库里没有概念 {name}。"
         sp = dict(row)
         r_val = retention(sp["half_life_days"], sp["last_review"], self.clock.time())
+        if sp["path"] is None:
+            sp["path"] = "还没有笔记（学习路径里的步骤，学会后 /沉淀）"
         lines = [
             f"{sp['title']}（{sp['id']}）：level={sp['level']}，R={r_val:.2f}，半衰期={sp['half_life_days']:.1f}天，路径={sp['path']}"
         ]

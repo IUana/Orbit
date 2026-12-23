@@ -3,6 +3,7 @@
 import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
 import { confirmDialog } from './modal.js';
+import { draftInChat } from './sidebar.js';
 
 const LEVELS = [['suggest', '仅建议'], ['confirm', '确认后执行'], ['auto', '授权内自动']];
 const RUN_TRIGGER = { weekly: '每周', catch_up: '开机补跑', manual: '手动' };
@@ -150,7 +151,7 @@ function learningBody(g) {
       h('p', { class: 'small', text: state }),
       h('div', { class: 'steps' }, g.steps.map((s) => h('span', {
         class: `step${s.ok ? ' ok' : ''}${s.today ? ' today' : ''}`,
-        title: `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%${s.blocking ? ' · 有未解决的误解' : ''}${s.today ? ' · 今天的计划' : ''}`,
+        title: `${s.seen ? `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%` : '还没学'}${s.blocking ? ' · 有未解决的误解' : ''}${s.today ? ' · 今天的计划' : ''}`,
       }, s.ok ? icon('check', 12) : null, s.title)))),
     section('验收', 'check', h('p', { class: 'small', text: g.acceptance || '' }),
       h('p', { class: 'muted small', text: '延期、缩范围、加量：/目标 deadline | skip | cap，或者直接跟我说。' })),
@@ -183,11 +184,7 @@ function common(g) {
 // “去对话里决定”：切到对话页、把告警的要点填进输入框，用户自己改完再发
 function discuss(g, a) {
   const first = (a.text.split('\n')[1] || '').trim();
-  document.querySelector('.nav-item[data-page="chat"]')?.click();
-  const input = $('#input');
-  input.value = `关于目标「${g.title}」的告警 ${first}：我选方案 `;
-  input.focus();
-  input.dispatchEvent(new Event('input'));
+  draftInChat(`关于目标「${g.title}」的告警 ${first}：我选方案 `);
 }
 
 $('#goals-refresh').replaceChildren(icon('refresh', 15), '刷新');

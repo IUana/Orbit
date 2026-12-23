@@ -63,7 +63,7 @@ from .client import GatewayOffline, GatewayRejected, connect
 from .clipboard import ClipboardError, copy_text
 from .theme import approval_panel, assistant_block, card_panel, load_theme, proactive_panel, tool_block, user_block
 
-SPACE_ARGS = ["学习", "生活", "差旅"]
+SPACE_ARGS = ["学习", "生活"]
 LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运行）"},
                   {"cmd": "/clear", "desc": "清屏"},
                   {"cmd": "/copy", "desc": "复制上一条回复到剪贴板（/copy all 复制整段对话，/copy 2 复制倒数第 2 条）"},

@@ -133,7 +133,7 @@ def parse_entry(text: str, now: datetime) -> dict:
 def add_entry(store, clock, *, amount: float, note: str, rules: dict, currency: str = "CNY",
               when: datetime | None = None, space: str = "life", trip_id: str | None = None,
               trip_for=None) -> dict:
-    """trip_for(ts) -> trip_id | None：消费日期落在某次行程里，就记到差旅空间并关联这次行程（D38）。"""
+    """trip_for(ts) -> trip_id | None：消费日期落在某次行程里，就关联这次行程（D38）。都在生活空间（D78）。"""
     if amount < 0:
         raise ValueError(NEGATIVE_HINT)
     if not 0 < amount <= MAX_AMOUNT:
@@ -148,8 +148,6 @@ def add_entry(store, clock, *, amount: float, note: str, rules: dict, currency: 
     ts = (when or clock.now()).timestamp()
     if trip_id is None and trip_for is not None:
         trip_id = trip_for(ts)
-    if trip_id:
-        space = "travel"
     with store.db:
         cur = store.db.execute(
             "INSERT INTO ledger(ts, amount, currency, category, note, space, trip_id, created_at)"

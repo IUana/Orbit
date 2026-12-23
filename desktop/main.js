@@ -23,7 +23,7 @@ const RENDERER = path.join(__dirname, 'renderer');
 const PYTHON = process.env.MYAGENT_PYTHON || 'python';
 const TITLEBAR_H = 44;
 // 标题栏叠加按钮的底色要和页面一致（页面 CSS 里 --bg 同值）
-const OVERLAY = { light: { color: '#ffffff', symbolColor: '#3d3a35' }, dark: { color: '#262522', symbolColor: '#e6e3dd' } };
+const OVERLAY = { light: { color: '#fdfefe', symbolColor: '#2a3440' }, dark: { color: '#111823', symbolColor: '#dbe3ec' } };
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -160,6 +160,7 @@ function createWindow() {
     minWidth: 760,
     minHeight: 540,
     title: 'Orbit',
+    show: false,                       // 第一帧画好再露面，欢迎页前不闪白屏（D78）
     icon: path.join(RENDERER, 'assets', 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? OVERLAY.dark.color : OVERLAY.light.color,
     titleBarStyle: 'hidden',
@@ -174,6 +175,7 @@ function createWindow() {
   // 页面只能是本地这一份：不开新窗口、不跳转到外部网址
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.once('ready-to-show', () => win.show());
   win.loadURL('app://local/index.html');
 }
 

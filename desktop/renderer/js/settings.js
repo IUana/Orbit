@@ -3,6 +3,7 @@ import { $, h, icon } from './dom.js';
 import { request, state } from './gw.js';
 import { renderPermission, sys } from './chat.js';
 import { closeModal, openModal } from './modal.js';
+import { WELCOME_KEY, welcomeMode } from './welcome.js';
 
 let modules = null;               // 模块名 → 说明（来自 wizard_state）
 const edits = new Map();          // key -> 新值（只发改过的）
@@ -16,7 +17,7 @@ export function savedTheme() {
 
 export function applyTheme(mode) {
   try { localStorage.setItem('theme', mode); } catch { /* 隐私模式下存不了也无妨 */ }
-  window.gw.setTheme(mode).catch(() => {});
+  return window.gw.setTheme(mode).catch(() => {});
 }
 
 function segmented(options, current, onPick) {
@@ -37,6 +38,11 @@ function localGroup() {
     h('div', { class: 'field' }, h('label', { text: '颜色' }),
       segmented(THEMES, savedTheme(), applyTheme),
       h('div', { class: 'help', text: '只影响这台电脑上的桌面应用' })),
+    h('div', { class: 'field' }, h('label', { text: '欢迎页' }),
+      segmented([['particles', '散成粒子'], ['fade', '只淡出']], welcomeMode(), (id) => {
+        try { localStorage.setItem(WELCOME_KEY, id); } catch { /* 存不了就还是默认 */ }
+      }),
+      h('div', { class: 'help', text: '每次打开停约一秒半，下次打开生效' })),
     h('div', { class: 'field' }, h('label', { text: '权限模式' }),
       segmented([['standard', '标准'], ['ask', '每步都问'], ['readonly', '只读']], state.status.permission || 'standard', async (id) => {
         try {

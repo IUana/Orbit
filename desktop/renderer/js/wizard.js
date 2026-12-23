@@ -29,7 +29,7 @@ function frame(step, ...content) {
   const at = STEPS.findIndex(([id]) => id === step);
   body.replaceChildren(
     h('div', { class: 'wiz-head' },
-      h('img', { src: 'assets/orbit-icon.png', alt: '', class: 'wiz-logo' }),
+      h('span', { class: 'wiz-logo mark', 'aria-hidden': 'true' }),
       h('div', { class: 'steps' }, STEPS.map(([id, label], k) =>
         h('span', { class: k < at ? 'done' : k === at ? 'on' : '' }, k < at ? icon('check', 12) : h('b', { text: `${k + 1}` }), label)))),
     ...content);

@@ -44,13 +44,17 @@ def select_daily_plan(
     free_info: dict | None = None,
     include_legacy_concepts: bool = False,
 ) -> list[dict]:
-    """从 5 类候选池确定性筛选今日 1–3 件任务。
+    """从 5 类候选池确定性筛选今日 1–3 件任务。"""
+    return plan_candidates(store, clock, include_legacy_concepts=include_legacy_concepts)[:plan_capacity(free_info)]
+
+
+def plan_candidates(store, clock, *, include_legacy_concepts: bool = False) -> list[dict]:
+    """全部候选，按优先级排好、去重。早报取前几件；画像页的“先练什么”取第一件学习类的（D76 ⑥），两处用同一个排序。
 
     白名单准入原则（D24）：每日复习默认只从用户确认沉淀的 spots 表挑选，
     不再自动回退读取后台静默抽取的旧 concepts 表，避免排障/配置噪声污染每日计划。
     """
     now = clock.time()
-    max_tasks = plan_capacity(free_info)
     candidates: list[dict] = []
 
     # 1. 48 小时内到期的邮件/提醒截止日（已经过了的不再列：以前少了下界，过期的天天出现）
@@ -67,11 +71,12 @@ def select_daily_plan(
     # 1.5 学习目标（D73 ⑭）：有截止日，排在截止日提醒之后、到期复习之前。目标里还没轮到的步骤
     # （排在以后几天的）不当作“到期复习”提前塞进来，否则分摊就失效了：没复习过的 spot R=0，天天算到期
     from ..learning import plan_items as goal_plan_items
+    from ..vault.placeholders import PRACTISED
     goal_items, covered, scheduled = goal_plan_items(store, clock)
     candidates += goal_items
 
     # 2. 到期复习的 spot（R <= 0.7 或 due <= now）；默认不回退旧 concepts 表
-    spot_rows = filter_reviewable([dict(r) for r in store.db.execute("SELECT * FROM spots")
+    spot_rows = filter_reviewable([dict(r) for r in store.db.execute(f"SELECT * FROM spots WHERE {PRACTISED}")
                                    if r["id"] not in scheduled])
     if spot_rows:
         due_spots = []
@@ -115,7 +120,8 @@ def select_daily_plan(
         candidates.append({
             "kind": "path_step",
             "title": f"学习路径「{task['goal'][:40]}」下一步：{step['title']}",
-            "detail": f"level={step['level']}，R≈{step['R']:.2f}" + ("，有未解决的误解" if step["blocking"] else ""),
+            "detail": "还没学过：先让我讲一遍，再出题" if step["last_review"] is None else
+                      f"level={step['level']}，R≈{step['R']:.2f}" + ("，有未解决的误解" if step["blocking"] else ""),
             "ref_id": step["id"],
         })
 
@@ -166,7 +172,7 @@ def select_daily_plan(
                     "ref_id": f"focus:{idx}",
                 })
 
-    # 去重后截断至 max_tasks
+    # 去重
     picked: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for item in candidates:
@@ -175,6 +181,4 @@ def select_daily_plan(
             continue
         seen.add(key)
         picked.append(item)
-        if len(picked) >= max_tasks:
-            break
     return picked

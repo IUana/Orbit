@@ -60,6 +60,7 @@ class MemoryManager:
         self.tasks: set[asyncio.Task] = set()
         # 当前空间（D40），Gateway 挂上去：从主会话日志推导。None = 不分空间（评测、离线脚本）
         self.space_getter = None
+        self.space_modes: dict[str, str] = {}      # 每个空间的回答方式（D78，space.MODE），也由 Gateway 挂
         # 当前主会话文件名，Gateway 挂上去：先修提示“同一会话同一 spot 只提一次”（D66 ⑥）按它记
         self.session_getter = None
         for label, value, limit, desc in DEFAULT_BLOCKS:
@@ -81,7 +82,7 @@ class MemoryManager:
         """before_run 钩子。召回失败也不能让对话失败：降级成只给时间。
         分空间时只召回当前空间 + global，<context> 上标出当前空间（模型据此知道自己在哪个空间）。"""
         space = self.current_space()
-        attr = f' space="{LABEL[space]}"' if space else ""
+        attr = f' space="{LABEL[space]}" mode="{self.space_modes.get(space, "")}"' if space else ""
         head = f'<context now="{fmt_time(self.clock.now())}"{attr}>'
         if not self.recall_enabled:
             return head + "</context>"
@@ -130,7 +131,7 @@ class MemoryManager:
             else:
                 target = normalize(space, allow_global=True)
                 if target is None:
-                    raise ToolError(f"未知空间 {space}，可选：学习 / 生活 / 差旅 / all")
+                    raise ToolError(f"未知空间 {space}，可选：学习 / 生活 / all")
                 spaces = visible(target)
             hits = await self.retriever.search(query, k=k, kinds=ks or self.layers, include_expired=include_expired,
                                                spaces=spaces, via="tool")
@@ -165,7 +166,7 @@ class MemoryManager:
         return make_core_tools(self.store) + [
             Tool("memory_search", "检索长期记忆。需要更早的细节、时间线，或问“我以前……”时用；"
                  "include_expired=true 会连已被更新/撤销的旧版本一起查（回答“以前是什么”）。"
-                 "默认只查当前空间；space=学习/生活/差旅/all 跨空间检索需要用户审批，只在用户明确要求时用。",
+                 "默认只查当前空间；space=学习/生活/all 跨空间检索需要用户审批，只在用户明确要求时用。",
                  params(["query"], query="string", kinds="string", include_expired="boolean", k="integer",
                         space="string"),
                  memory_search, read_only=True),
