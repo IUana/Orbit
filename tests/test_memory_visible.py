@@ -157,11 +157,11 @@ def test_history_turns_refs_and_memory_refs_request():
         fid, = _add(memory, "fact", ["用户用 conda 管理 Python 环境"])
         asyncio.run(say(gw, "我用什么管理 python 环境？"))
         session = gw.main.session.path.name
-        assert len(ch.refs) == 1 and ch.refs[0][0] == session and ch.refs[0][2] == 1
+        assert len(ch.refs) == 1 and ch.refs[0][0] == session and ch.refs[0][2] == {"count": 1, "study": 1}      # 各来自哪边（D79）
         turn = ch.refs[0][1]
         hist = gw.history_request({"type": "history"})
         user, ai = [x for x in hist["items"] if x["role"] in ("user", "assistant")][:2]
-        assert user["turn"] == ai["turn"] == turn and ai["refs"] == 1 and "refs" not in user
+        assert user["turn"] == ai["turn"] == turn and ai["refs"] == {"count": 1, "study": 1} and "refs" not in user
         res = asyncio.run(gw.memory_request({"type": "memory_refs", "turn": turn, "req": 2}))
         assert res["req"] == 2 and [(x["id"], x["state"], x["via"]) for x in res["items"]] == [(fid, "active", ["recall"])]
         assert res["items"][0]["text"] == "用户用 conda 管理 Python 环境"

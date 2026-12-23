@@ -14,10 +14,10 @@ NAME_RE = re.compile(r"^main-\d{8}-\d{6}\.jsonl$")     # 只允许读主会话�
 _NOTE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
 
 
-def items(events: list[dict], refs: dict[int, int] | None = None) -> list[dict]:
+def items(events: list[dict], refs: dict[int, dict] | None = None) -> list[dict]:
     """会话事件 → [{role: user | assistant | proactive, text, ts, turn?, via?, tools?, source?, refs?}]。
 
-    turn = 这一轮用户消息在日志里的下标（D74 ⑦：召回日志按它对上）；refs = {turn: 参考了几条记忆}，
+    turn = 这一轮用户消息在日志里的下标（D74 ⑦：召回日志按它对上）；refs = {turn: {count, study, life, global}}，
     只挂在每轮最后一条回复上（中途的 interim 回复不挂）。
     """
     out: list[dict] = []

@@ -73,7 +73,7 @@ METRIC_ROWS = [
     ("token（按调用方）", lambda m: _e(_tokens(m))),
     ("skill 成功率", lambda m: _pct(m["skill_success_rate"]) + f" <span class='muted'>({m['skill_runs']['ok']}/{m['skill_runs']['total']})</span>"),
     ("任务完成率", lambda m: _pct(m["task_completion_rate"])),
-    ("空间泄漏率", lambda m: _pct(m["space_leak_rate"])),
+    ("分类被改率", lambda m: _pct(m["side_fix_rate"])),
 ]
 
 
@@ -82,7 +82,7 @@ def _metrics_html(windows: list[tuple[str, dict]], snapshots: list[dict]) -> str
            + "".join(f"<th>{_e(label)}</th>" for label, _ in windows) + "</tr>"]
     for name, fmt in METRIC_ROWS:
         out.append(f"<tr><td>{name}</td>" + "".join(f"<td>{fmt(m)}</td>" for _, m in windows) + "</tr>")
-    out.append("</table><p class='muted'>— 表示还没有数据。空间泄漏率是探针：召回过滤在 SQL 里做，正常恒为 0。</p></div>")
+    out.append("</table><p class='muted'>— 表示还没有数据。分类被改率只算你改过的，没改不等于都分对了。</p></div>")
     if snapshots:
         out.append("<h2>每周趋势</h2><div class='card'><table><tr><th>周</th><th>precision@5</th><th>负反馈率</th>"
                    "<th>漏斗</th><th>召回命中率</th><th>token</th><th>skill 成功率</th></tr>")

@@ -146,7 +146,7 @@ def test_gateway_settings_requests(tmp_path):
     assert err["type"] == "error" and "HH:MM" in err["text"]
     res = gw.settings_request({"type": "config_file_set", "name": "autonomy.toml", "text": '[tools]\nmemory_search = "confirm"\n'})
     assert res["type"] == "config_file_result"
-    assert gw.autonomy.overrides.get("memory_search") == "confirm" and gw.autonomy.space_getter is not None
+    assert gw.autonomy.overrides.get("memory_search") == "confirm"
 
 
 def test_gateway_starts_in_setup_mode_without_model_keys(tmp_path):

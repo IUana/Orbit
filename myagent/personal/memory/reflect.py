@@ -19,6 +19,7 @@ import numpy as np
 
 from ...llm import parse_json
 from . import denials
+from .scope import GLOBAL
 from .write_filter import log_blocked
 
 log = logging.getLogger("myagent.memory.reflect")
@@ -95,8 +96,9 @@ async def reflect(llm, store, retriever, embedder, *, since_id: int = 0, min_new
                 importance = min(max_importance, max(1, int(ins.get("importance", 6))))
             except (TypeError, ValueError):
                 importance = 6
-            # 归纳放进证据最多的那个空间（D40）：学习上的规律不该在生活空间被召回
-            space = Counter(h.space for h in cited if h.kind in ("fact", "episode")).most_common(1)[0][0]
+            # 归纳跟着证据走：哪边的证据多就算哪边，两边一样多就是通用（D40 / D79）
+            top = Counter(h.space for h in cited if h.kind in ("fact", "episode")).most_common(2)
+            space = GLOBAL if len(top) > 1 and top[0][1] == top[1][1] else top[0][0]
             mem_id = store.add("reflection", text, importance=importance, vec=vec, evidence=[h.id for h in cited],
                                source={"origin": "agent", "via": "reflection", "question": q}, actor="reflection",
                                space=space)

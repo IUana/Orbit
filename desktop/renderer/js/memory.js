@@ -1,4 +1,4 @@
-// 记忆页（D74 ④）：关于我 / 事实 / 决定 / 经历。每条显示来源原话、形成时间、空间、最近被哪次对话参考；
+// 记忆页（D74 ④）：关于我 / 事实 / 决定 / 经历。每条显示来源原话、形成时间、分类、最近被哪次对话参考；
 // 按钮等同亲手敲 /memory、/dream、/决定（“忘掉”是物理删除，先弹确认）。记忆文本都是网关给的纯文本，一律 textContent。
 import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
@@ -129,8 +129,8 @@ function toolbar(res, orbit = null) {
     });
     return [tabs, h('div', { class: 'memory-filters' }, find)];
   }
-  const space = h('select', { title: '按空间筛选', onchange: (e) => { view.space = e.target.value; fetchView(); } },
-    h('option', { value: '', text: '全部空间', selected: !view.space }),
+  const space = h('select', { title: '按学习 / 生活 / 通用筛选', onchange: (e) => { view.space = e.target.value; fetchView(); } },
+    h('option', { value: '', text: '全部', selected: !view.space }),
     ...Object.entries(res.spaces).map(([k, v]) => h('option', { value: k, text: v, selected: view.space === k })));
   const search = h('input', { type: 'search', placeholder: '搜索记忆或原话', value: view.q });
   search.addEventListener('input', () => {
@@ -149,7 +149,7 @@ function meHead(res) {
   const blocks = res.blocks.filter((b) => b.lines.length);
   if (blocks.length) {
     out.push(h('section', { class: 'mem-section' },
-      h('h4', { text: '核心画像（每次对话都带着）' }),
+      h('h4', { text: '核心画像（学习画像和生活画像只在相关时带上，其余每次都带着）' }),
       ...blocks.map((b) => h('div', { class: 'mem-block' },
         h('div', { class: 'muted small', text: b.name }),
         h('ul', {}, ...b.lines.map((l) => h('li', { text: l }))))),
@@ -241,9 +241,9 @@ function actions(it, tab) {
 }
 
 function spaceSelect(it) {
-  const sel = h('select', { class: 'small', title: '移到别的空间',
+  const sel = h('select', { class: 'small', title: '分错了？改完下一句话就生效',
     onchange: (e) => { if (e.target.value) act('space', it.id, e.target.value); } },
-    h('option', { value: '', text: '换空间…' }),
+    h('option', { value: '', text: '改分类…' }),
     ...Object.entries(data.spaces).filter(([k]) => k !== it.space).map(([k, v]) => h('option', { value: k, text: v })));
   return sel;
 }

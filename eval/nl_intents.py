@@ -82,17 +82,20 @@ async def run_cases(llm, cases: list[dict], workdir: Path) -> dict:
     try:
         system = gw.system_prompt()
         schemas = [t.schema() for t in gw.tools.values()]
-        rows = []
-        for case in cases:
+        gate = asyncio.Semaphore(6)      # 每条互不相关，同时跑几条；再多容易碰到限流
+
+        async def one(case):
             try:
-                call = await first_call(llm, system, schemas, case["text"])
+                async with gate:
+                    call = await first_call(llm, system, schemas, case["text"])
             except Exception as e:   # 单条失败不拖垮整次评测
                 call, case = None, {**case, "error": f"{type(e).__name__}: {e}"}
             row = score_call(case, call)
             row["args"] = call["args"] if call else {}
             if case.get("error"):
                 row["error"] = case["error"]
-            rows.append(row)
+            return row
+        rows = list(await asyncio.gather(*(one(c) for c in cases)))
     finally:
         gw.memory.store.db.close()   # Windows：不关库，临时目录删不掉
     n = len(rows) or 1

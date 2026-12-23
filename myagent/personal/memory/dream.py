@@ -21,7 +21,8 @@ _TRAILING_DATE_RE = re.compile(r"\s*[（(]\s*\d{4}-\d{2}-\d{2}\s*[)）]\s*$")
 
 DREAM_PROMPT = """你是个人助理的夜间画像归并整理器（/dream）。今天是 {today}。
 
-下面是用户当前的三个核心画像块（带行号）：
+下面是用户当前的核心画像块（带行号）。user_profile 放学习和生活都用得上的；study_profile 只放学习、科研、写代码、求职时用得上的；
+life_profile 只放日常办事时用得上的：
 <current_profile>
 {current_profile}
 </current_profile>
@@ -40,7 +41,8 @@ DREAM_PROMPT = """你是个人助理的夜间画像归并整理器（/dream）�
 1. 每条操作必须注明依据的记忆编号列表 evidence（只能用上面出现过的数字 id）。
 2. 已有等价条目不要重复 add；一次性的闲聊、临时报错、密钥/Token/密码、公司内部信息严禁写入。
 3. proactive_prefs 尽量写成“关注主题：… / 屏蔽主题：… / 早报偏好：… / 打扰节奏：…”格式。
-4. 如果当前画像已经足够准确，输出 {{"ops": []}}。
+4. user_profile 里只和一边有关的条目，可以挪到 study_profile 或 life_profile：同时给一条 remove 和一条 add，内容不变。
+5. 如果当前画像已经足够准确，输出 {{"ops": []}}。
 
 只输出 JSON：
 {{"ops": [{{"block": "user_profile", "op": "add", "text": "...", "reason": "...", "evidence": [12]}}]}}"""

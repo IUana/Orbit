@@ -93,7 +93,7 @@ def status(home: Path) -> str:
         return f"网关：离线。{e}\n自启：{autostart_state()}"
     nxt = msg.get("next_job") or {}
     lines = [f"网关：在线（pid {st['pid']}，端口 {st['port']}）",
-             f"空间：{msg.get('space_label')}；记忆召回：{'开' if msg.get('recall') else '关'}",
+             f"记忆召回：{'开' if msg.get('recall') else '关'}",
              f"飞书：{'已配置' if msg.get('feishu') else '未配置'}；正在运行：{'是' if msg.get('busy') else '否'}",
              f"下一个定时任务：{nxt.get('name', '无')} {nxt.get('at', '')}".rstrip(),
              f"自启：{autostart_state()}"]

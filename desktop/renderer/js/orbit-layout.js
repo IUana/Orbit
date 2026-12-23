@@ -1,29 +1,38 @@
 // 记忆轨道图的几何（D78）：纯函数，test/orbit.test.mjs 直接测。
-// 四圈 = 四层记忆，越靠里越精炼；扇区 = 空间；同一扇区里顺时针由旧到新。坐标以圆心为原点，最外圈半径 1000。
+// 四条环带 = 四层记忆，越靠里越精炼，环带之间留一样宽的空（里面写这一块有多少条）；扇区 = 学习 / 生活 / 通用，
+// 最里面一环按画像的各部分分。同一扇区里顺时针由旧到新。坐标以圆心为原点，最外圈半径不到 1000。
 
-export const RINGS = { core: [0, 150], reflection: [222, 372], fact: [446, 640], episode: [716, 960] };
+export const HUB = 82;                                                      // 圆心写字的小圆
+export const RINGS = { core: [122, 236], reflection: [292, 444], fact: [500, 692], episode: [748, 984] };
 export const ORDER = ['core', 'reflection', 'fact', 'episode'];
-export const DOT = { core: 5.6, reflection: 5, fact: 4, episode: 3 };       // 屏幕像素：越精炼越大
+export const DOT = { core: 6.4, reflection: 5, fact: 4, episode: 3 };       // 屏幕像素：越精炼越大
 const TOP = -Math.PI / 2;
-const GAP = 0.16;                    // 扇区之间留的空（弧度）
-const MIN_SHARE = 0.2;               // 记忆再少的空间也看得见
+const SEAM = { core: 13 };             // 扇区边上让出的宽度（两边各一份）；按距离算，里外一样宽
+const INSET = 14;                    // 点离环带边缘的距离
+const MIN_SHARE = 0.2;               // 记忆再少的一边也看得见
 
-// 各空间占多大一块：按条数分，太少的抬到下限
-export function sectors(counts, order = ['life', 'global', 'study']) {
+// 各边占多大一块：按条数分，太少的抬到下限
+export function sectors(counts, order = ['life', 'global', 'study'], least = MIN_SHARE) {
   const live = order.filter((s) => counts[s] > 0);
   if (!live.length) return [];
   const total = live.reduce((a, s) => a + counts[s], 0);
-  const floor = Math.min(MIN_SHARE, 1 / live.length);
+  const floor = Math.min(least, 1 / live.length);
   const small = live.filter((s) => counts[s] / total < floor);
   const rest = live.filter((s) => !small.includes(s)).reduce((a, s) => a + counts[s], 0);
-  const free = Math.PI * 2 - GAP * live.length;
-  let at = TOP + GAP / 2;
+  let at = TOP;
   return live.map((s) => {
     const share = small.includes(s) ? floor : (counts[s] / rest) * (1 - floor * small.length);
-    const out = { space: s, from: at, to: at + share * free, count: counts[s] };
-    at = out.to + GAP;
+    const out = { space: s, from: at, to: at + share * Math.PI * 2, count: counts[s] };
+    at = out.to;
     return out;
   });
+}
+
+// 半径 r 处，扇区实际占的角度（扣掉两边的空）；整圈只有一个扇区就不留缝
+export function trim(sec, layer, r) {
+  if (sec.to - sec.from > Math.PI * 2 - 1e-6) return [sec.from, sec.to];
+  const pad = Math.min((SEAM[layer] || 24) / r, (sec.to - sec.from) / 3);
+  return [sec.from + pad, sec.to - pad];
 }
 
 // 稳定的小抖动：同一条记忆每次都落在同一个地方
@@ -34,8 +43,10 @@ export function jitter(id, salt = 0) {
   return ((x >>> 0) / 4294967296) * 2 - 1;
 }
 
-// 在一段圆环里放 n 个点：排成几行，行距和点距差不多；返回按角度排好的 [{a, r, cell}]
-function slots(n, from, to, r0, r1) {
+// 在一段圆环里放 n 个点：排成几行，行距和点距差不多；返回按角度排好的 [{a, r, da, dr}]
+function slots(n, sec, layer) {
+  const r0 = RINGS[layer][0] + INSET; const r1 = RINGS[layer][1] - INSET;
+  const [from, to] = trim(sec, layer, r0);
   const span = to - from;
   const mid = (r0 + r1) / 2;
   const rows = Math.max(1, Math.round(Math.sqrt((n * (r1 - r0)) / (span * mid))));
@@ -52,34 +63,33 @@ function slots(n, from, to, r0, r1) {
   return out.sort((p, q) => p.a - q.a || p.r - q.r);
 }
 
-// nodes: [{id, layer, space, ts}] → {pos: Map(id → {x, y}), sectors, gap}；gap 是最挤处的点距，画的时候点不能比它大
+// nodes: [{id, layer, space, ts, group}] → {pos: Map(id → {x, y}), blocks, sides, gaps}
+// blocks：每条环带里的每一块 {layer, key, from, to, count}；sides：外圈的扇区；gaps：每一层最挤处的点距，画的时候点不能比它大
 export function layoutOrbit(nodes) {
-  const pos = new Map();
-  const counts = {};
-  for (const n of nodes) if (n.layer !== 'core') counts[n.space] = (counts[n.space] || 0) + 1;
-  const secs = sectors(counts);
-  let gap = Infinity;
+  const pos = new Map(); const gaps = {}; const blocks = [];
+  const tally = (list, key) => list.reduce((o, n) => { o[key(n)] = (o[key(n)] || 0) + 1; return o; }, {});
+  const side = (n) => n.space;
+  const part = (n) => n.group || n.space;
   const core = nodes.filter((n) => n.layer === 'core');
-  core.forEach((n, i) => {             // 圆心：向日葵排布
-    const r = Math.sqrt((i + 0.5) / core.length) * (RINGS.core[1] - 26);
-    pos.set(n.id, { x: Math.cos(i * 2.39996) * r, y: Math.sin(i * 2.39996) * r });
-  });
-  if (core.length) gap = Math.min(gap, (RINGS.core[1] * 1.7) / Math.sqrt(core.length));
-  for (const layer of ORDER.slice(1)) {
-    const [r0, r1] = RINGS[layer];
-    for (const s of secs) {
-      const mine = nodes.filter((n) => n.layer === layer && n.space === s.space).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
+  const sides = sectors(tally(nodes.filter((n) => n.layer !== 'core'), side));
+  const parts = sectors(tally(core, part), [...new Set(core.map(part))], 0.12);
+  for (const layer of ORDER) {
+    const key = layer === 'core' ? part : side;
+    for (const sec of layer === 'core' ? parts : sides) {
+      const mine = nodes.filter((n) => n.layer === layer && key(n) === sec.space)
+        .sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id, 'en', { numeric: true }));
+      blocks.push({ layer, key: sec.space, from: sec.from, to: sec.to, count: mine.length });
       if (!mine.length) continue;
-      slots(mine.length, s.from, s.to, r0, r1).forEach((p, i) => {
+      slots(mine.length, sec, layer).forEach((p, i) => {
         const id = mine[i].id;
         const a = p.a + jitter(id) * p.da * 0.22;
         const r = p.r + jitter(id, 7) * p.dr * 0.22;
-        gap = Math.min(gap, p.da * p.r, p.dr);
+        gaps[layer] = Math.min(gaps[layer] ?? Infinity, p.da * p.r, p.dr);
         pos.set(id, { x: Math.cos(a) * r, y: Math.sin(a) * r });
       });
     }
   }
-  return { pos, sectors: secs, gap: Number.isFinite(gap) ? gap : 100 };
+  return { pos, blocks, sides, gaps };
 }
 
 // 和一条记忆有关的全部条目：沿依据往里、往外各走到底（由它得来的、它的来源），不拐弯。

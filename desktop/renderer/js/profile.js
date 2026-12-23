@@ -190,25 +190,33 @@ function why() {
   ]);
 }
 
+const BLOCKS = {                      // [名字, 什么时候带上]
+  user_profile: ['关于你', '每次对话都会带上。'],
+  study_profile: ['学习画像', '说到学习的事才会带上。'],
+  life_profile: ['生活画像', '说到生活的事才会带上。'],
+  current_focus: ['最近的重心', '每次对话都会带上。'],
+  proactive_prefs: ['配合方式', '每次对话都会带上。'],
+};
+
 // 画像写成一段话：每个短语是代码从原文截的开头一句，点开看原文、来源、谁能用
 function phrases() {
   const out = new Map();
   for (const rows of Object.values(data.core)) {
     for (const r of rows) {
-      out.set(r.id, { side: 'all', text: r.text, title: { user_profile: '关于你', current_focus: '最近的重心', proactive_prefs: '配合方式' }[r.block],
-        full: r.full, source: r.date ? `核心画像，记于 ${r.date}` : '核心画像', scope: '每个空间、每次对话都会带上。',
+      out.set(r.id, { side: { study_profile: 'study', life_profile: 'life' }[r.block] || 'all', text: r.text, title: BLOCKS[r.block][0],
+        full: r.full, source: r.date ? `核心画像，记于 ${r.date}` : '核心画像', scope: BLOCKS[r.block][1],
         act: [['改这条', () => draftInChat(`把我的画像里这条改一下：「${r.text}」。改成：`)], ['去记忆页看', () => toMemory('关于我')]] });
     }
   }
   for (const f of data.life.facts) {
     out.set(`fact:${f.id}`, { side: 'life', text: f.short, title: '生活里记得的事', full: f.text, quote: f.quote,
-      source: `记于 ${when(f.created_at)}`, scope: '只在生活空间自动带上。', act: [['去记忆页改', () => focusMemory({ ...f, state: 'active' })]] });
+      source: `记于 ${when(f.created_at)}`, scope: '说到生活的事才会带上；聊学习时最多带两条很相关的。', act: [['去记忆页改', () => focusMemory({ ...f, state: 'active' })]] });
   }
   for (const s of (data.study?.groups || []).flatMap((g) => g.spots)) {
     const m = s.misconceptions.find((x) => x.status === 'active' || x.status === 'repairing');
     if (!m) continue;
     out.set(`mis:${m.id}`, { side: 'study', text: m.short, title: m.status === 'active' ? '还没改掉的误解' : '等着复验的误解', full: m.text, quote: m.quote,
-      source: `${s.title}，${when(m.created_at)}`, scope: '只在学习空间自动带上。隔一天独立答对新题后会去掉。', act: [['看这个知识点', () => openSpot(s.id)]] });
+      source: `${s.title}，${when(m.created_at)}`, scope: '说到学习的事才会带上。隔一天独立答对新题后会去掉。', act: [['看这个知识点', () => openSpot(s.id)]] });
   }
   return out;
 }
@@ -225,7 +233,7 @@ function portrait() {
     'aria-pressed': String(id === view.phrase), text: all.get(id).text, onclick: () => pick(id),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(id); } } });
   const join = (ids) => ids.flatMap((id, i) => [i ? '；' : null, p(id)]);
-  const about = [...data.core.user_profile, ...data.core.proactive_prefs].sort((a, b) => a.setup - b.setup).map((r) => r.id);
+  const about = [...data.core.user_profile, ...data.core.study_profile, ...data.core.life_profile, ...data.core.proactive_prefs].sort((a, b) => a.setup - b.setup).map((r) => r.id);
   const focus = data.core.current_focus.map((r) => r.id);
   const ids = (prefix) => [...all.keys()].filter((k) => k.startsWith(prefix));
   const cut = (list, n) => (view.more ? list : list.slice(0, n));
@@ -240,7 +248,7 @@ function portrait() {
       wrong.length ? h('p', {}, '学习上还没改过来的：', join(wrong.slice(0, 4)), '。') : null,
       facts.length ? h('p', {}, '生活里，', join(facts.slice(0, 5)), '。') : null,
       h('div', { class: 'pf-legend' },
-        [['all', '哪里都能用'], ['study', '只给学习'], ['life', '只给生活']].map(([k, t]) => h('span', {}, h('i', { class: `pf-rule ${k}` }), t)),
+        [['all', '通用'], ['study', '学习'], ['life', '生活']].map(([k, t]) => h('span', {}, h('i', { class: `pf-rule ${k}` }), t)),
         hidden || view.more ? link(view.more ? '收起' : `还有 ${hidden} 条`, () => { view.more = !view.more; render(); }) : null)),
     h('aside', { class: `pf-margin ${cur.side}` },
       h('h3', { text: cur.title }),
@@ -395,7 +403,7 @@ function life() {
         L.facts.length ? h('ul', { class: 'pf-facts' }, L.facts.slice(0, 12).map((f) => h('li', {},
           h('button', { onclick: () => focusMemory({ ...f, state: 'active' }), title: '去记忆页看或改' }, h('span', { text: f.text.replace(/^用户的?/, '') })),
           f.quote ? h('q', { text: f.quote }) : null, h('small', { class: 'muted', text: day(f.created_at) }))))
-          : h('p', { class: 'muted', text: '还没有。切到生活空间聊作息、饮食、习惯，会记在这里，不会给学习用。' })),
+          : h('p', { class: 'muted', text: '还没有。聊到作息、饮食、习惯，会自动归到生活，记在这里。' })),
       h('section', {}, ...ledger(L.ledger), reminders(L.reminders))),
   ];
 }
@@ -452,19 +460,20 @@ function reminders(rows) {
 function share() {
   const v = data.visibility;
   const ids = Object.keys(v.spaces);
+  const how = { always: '每次都带', main: '挑相关的', few: `最多 ${v.quota.few} 条`, none: '不带' };
   return h('div', { class: 'pf-two wide first' },
     h('section', {}, h('table', { class: 'pf-sees' },
-      h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: '对话时自动带上' }), ids.map((k) => h('th', { scope: 'col', text: v.spaces[k] })))),
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: '你说的这句话' }), ids.map((k) => h('th', { scope: 'col', text: `在说${v.spaces[k]}` })))),
       h('tbody', {}, v.rows.map((r) => h('tr', {}, h('th', { scope: 'row' }, r.name, h('small', { class: 'muted', text: r.count })),
-        ids.map((k) => h('td', {}, h('span', { class: r.spaces.includes(k) ? 'yes' : 'none', role: 'img', 'aria-label': r.spaces.includes(k) ? '会带上' : '不会带上' }))))))),
-    muted('记忆只会挑和这句话相关的带上，不是全部。要查别的空间的记忆，会先弹卡片问你。'),
+        ids.map((k) => h('td', { class: r.how[k], text: how[r.how[k]] })))))),
+    muted(`每句话以哪边为主，由代码按这句话和两边记忆有多像来判断，不用你切换。主边和通用合起来最多 ${v.quota.main} 条；两边都相关就各带一些。`),
     muted('账目和日历不会自动带进对话；你问到花销、早报算空闲时间时才会去查。'),
-    muted('这个页面只有你看得到，所以不分空间。')),
+    muted('分错了可以在记忆页改，下一句话就按新的来。')),
     h('section', {}, head('每次都带着的原文', link('去记忆页', () => toMemory('关于我'))),
       h('div', { class: 'pf-sent' }, ['user_profile', 'current_focus', 'proactive_prefs'].map((k) => (data.core[k].length ? [
-        h('h4', { text: { user_profile: '关于你', current_focus: '最近的重心', proactive_prefs: '配合方式' }[k] }),
+        h('h4', { text: BLOCKS[k][0] }),
         h('ul', {}, data.core[k].map((r) => h('li', { text: r.full })))] : null))),
-      muted('三个空间都看得到这些。不想每次都带着的，在对话里说一声就能删掉。')));
+      muted('聊学习、聊生活都会带着这些。不想每次都带着的，在对话里说一声就能删掉。')));
 }
 
 $('#profile-refresh').replaceChildren(icon('refresh', 15), '刷新');

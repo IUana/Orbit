@@ -3,7 +3,7 @@ import { $, dayKey, h, icon, when } from './dom.js';
 import { on, request, send, state } from './gw.js';
 import { parse, render } from './markdown.js';
 import { focusMemory } from './memory.js';
-import { SPACES, currentSpace, itemButton, onHome, onSpace, spaceItems } from './space.js';
+import { CHIPS, EMPTY, PLACEHOLDER, homeItems, itemButton, onHome, sideCounts } from './home.js';
 
 const list = $('#messages');
 const scroller = $('#scroller');
@@ -27,7 +27,7 @@ const VERBS = [
   [/^ledger_/, '记账'], [/^reminder_|^cron_/, '设提醒'], [/^task_/, '更新任务'], [/^travel_|^trip_/, '规划行程'],
   [/^quiz_/, '出题'], [/^review_|^playbook_/, '整理复盘'], [/^papers_|^arxiv_|^brief_/, '查论文'],
   [/^write_note|^note_/, '写笔记'], [/^read_|^list_|^search_notes|^grep/, '读笔记'], [/^config_/, '改设置'],
-  [/^self_docs/, '查自己的说明书'], [/^space_/, '切换空间'], [/^delegate_coding/, '交给编程助手'], [/^skill_/, '加载技能'],
+  [/^self_docs/, '查自己的说明书'], [/^delegate_coding/, '交给编程助手'], [/^skill_/, '加载技能'],
 ];
 export function verb(name) {
   const hit = VERBS.find(([re]) => re.test(name || ''));
@@ -81,7 +81,8 @@ function toolsFold(names, errors = new Set()) {
 
 // D74 ⑦：这一轮参考了哪些记忆（自动召回 + 它自己查的）。只说“参考了”，不声称一定用了；点开才去网关取，
 // 文本是记忆库里的现状（改写过、停用、忘掉的都标出来），不是当时的快照。
-function refsChip(session, turnNo, count) {
+function refsChip(session, turnNo, n) {
+  const sides = sideCounts(n);
   const detail = h('div', { class: 'tools-detail refs-detail', hidden: true });
   let loaded = false;
   const head = h('button', { class: 'tools-head', onclick: async () => {
@@ -98,7 +99,7 @@ function refsChip(session, turnNo, count) {
       loaded = false;
       detail.replaceChildren(h('div', { class: 'bad', text: e.message }));
     }
-  } }, icon('memory', 14), `本轮参考了 ${count} 条记忆`, icon('chevron', 14));
+  } }, icon('memory', 14), `本轮参考了 ${n.count} 条记忆${sides ? `（${sides}）` : ''}`, icon('chevron', 14));
   return h('div', { class: 'tools refs' }, head, detail);
 }
 
@@ -205,23 +206,21 @@ scroller.addEventListener('scroll', () => {
 $('#to-bottom').addEventListener('click', () => toBottom(true));
 archiveBar.querySelector('button').addEventListener('click', () => loadHistory(null));
 
-// 空白对话页：标语两个空间一样，下面的事和建议跟着空间走
+// 空白对话页：标语、眼下的事（学习和生活放在一起）、几句可以直接说的话
 function welcomeBlock() {
-  const s = SPACES[currentSpace()];
-  const items = spaceItems();
+  const items = homeItems();
   return h('div', { class: 'welcome' },
     h('span', { class: 'welcome-logo mark', 'aria-hidden': 'true' }),
     h('h2', { text: '越久越懂你的判断标准，也始终由你掌握边界。' }),
-    items?.length ? h('ul', { class: 'welcome-today' }, items.map((it) => h('li', {}, itemButton(it)))) : h('p', { text: items ? s.empty : '' }),
-    h('div', { class: 'chips' }, s.chips.map((t) =>
+    items?.length ? h('ul', { class: 'welcome-today' }, items.map((it) => h('li', {}, itemButton(it)))) : h('p', { text: items ? EMPTY : '' }),
+    h('div', { class: 'chips' }, CHIPS.map((t) =>
       h('button', { class: 'chip-btn', text: t, onclick: () => { input.value = t; input.focus(); autosize(); } }))));
 }
 
 export function refreshWelcome() {
-  input.placeholder = SPACES[currentSpace()].placeholder;
   list.querySelector('.welcome')?.replaceWith(welcomeBlock());
 }
-onSpace(refreshWelcome);
+input.placeholder = PLACEHOLDER;
 onHome(refreshWelcome);
 
 // ---------- 进行中的一轮 ----------
@@ -367,7 +366,7 @@ on('refs', (msg) => {
   // 回复已经定稿：挂在最后一条助手回复（不是主动消息）下面
   const rows = [...list.querySelectorAll(':scope > .row.ai')].filter((r) => !r.querySelector('.proactive'));
   const row = rows[rows.length - 1];
-  if (row) row.after(refsChip(null, msg.turn, msg.count));
+  if (row) row.after(refsChip(null, msg.turn, msg));
   toBottom();
 });
 on('error', (msg) => {

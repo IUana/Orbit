@@ -54,8 +54,8 @@ def test_handshake_token_and_shutdown(tmp_path):
         state_path(home).write_text(json.dumps(good), encoding="utf-8")
         c = await connect(home, client="tui")
         cmds = {x["cmd"] for x in c.welcome["commands"]}
-        assert {"/trip", "/记账", "/space"} <= cmds
-        assert c.welcome["status"]["space_label"] == "学习" and c.welcome["status"]["feishu"] is False
+        assert {"/trip", "/记账", "/memory"} <= cmds
+        assert "space" not in c.welcome["status"] and c.welcome["status"]["feishu"] is False
         await c.close()
         # 任何渠道发 /exit 都不能关掉常驻网关
         reply, _ = await run_once(home, "/exit")
@@ -74,10 +74,8 @@ def test_chat_turn_streams_and_status(tmp_path):
         reply, events = await run_once(home, "你好")
         assert reply == "你好呀，今天想学什么？"
         assert any(e["type"] == "delta" for e in events)
-        reply, _ = await run_once(home, "/space 生活")
-        assert "生活" in reply
         st = await request(home, {"type": "status"}, until="status")
-        assert st["space_label"] == "生活" and st["next_job"]["name"] == "morning-brief"
+        assert st["next_job"]["name"] == "morning-brief"
         await shutdown(gw, task)
     asyncio.run(main())
 
@@ -163,8 +161,8 @@ def test_chat_input_refused_while_feishu_run_busy(tmp_path):
         gw.origin = "feishu"
         with pytest.raises(GatewayRejected, match="飞书上有任务"):
             await run_once(home, "帮我看看今天的计划")
-        reply, _ = await run_once(home, "/space")                    # 斜杠命令不受影响
-        assert "当前空间" in reply
+        reply, _ = await run_once(home, "/remind")                    # 斜杠命令不受影响
+        assert reply and "可用命令" not in reply
         gw.main_task.cancel()
         gw.main_task = None
         await shutdown(gw, task)
@@ -224,8 +222,8 @@ def test_queued_command_from_closed_connection_runs_and_gateway_survives(tmp_pat
         row = gw.memory.store.db.execute("SELECT amount, note FROM ledger").fetchone()
         assert (row["amount"], row["note"]) == (15.5, "午饭")     # 命令照常执行了
         gw.command = real_command
-        reply, _ = await run_once(home, "/space")
-        assert "当前空间" in reply
+        reply, _ = await run_once(home, "/remind")
+        assert reply and "可用命令" not in reply
         await shutdown(gw, task)
     asyncio.run(main())
 

@@ -86,8 +86,6 @@ def test_tasks_page_overview_and_buttons(tmp_path):
     perm = asyncio.run(gw.tasks_request({"type": "permission_set", "mode": "只读"}))
     assert perm["mode"] == "readonly" and gw.status_snapshot()["permission_label"] == "只读"
     assert asyncio.run(gw.tasks_request({"type": "permission_set", "mode": "全部自动"}))["type"] == "error"
-    sp = asyncio.run(gw.tasks_request({"type": "space_set", "space": "生活"}))
-    assert sp["status"]["space"] == "life" and gw.current_space() == "life"
 
 
 def test_command_catalog_hides_disabled_modules(tmp_path):
@@ -116,21 +114,19 @@ def test_brief_only_sessions_are_listed_with_their_sources(tmp_path):
     assert s[0]["title"] == "" and s[0]["sources"] == ["morning", "evening"] and s[0]["count"] == 0
 
 
-def test_space_home_differs_by_space_and_is_read_only(tmp_path):
-    """D78：顶栏摘要跟着空间换。学习说复习和目标，生活说提醒、行程和花销；没有内容就是空的。"""
+def test_home_digest_puts_both_sides_together_and_is_read_only(tmp_path):
+    """D79：顶栏摘要学习和生活放在一起。学习说复习和目标，生活说提醒、行程和花销；没有内容就是空的。"""
     from myagent.personal.tasks import create_task
     gw, _, memory, clock, _ = make_gateway(tmp_path, [])
-    ask = lambda: asyncio.run(gw.tasks_request({"type": "space_home", "req": 1}))
-    assert ask() == {"type": "space_home", "space": "study", "space_label": "学习", "items": [], "req": 1}
+    ask = lambda: asyncio.run(gw.tasks_request({"type": "home", "req": 1}))
+    assert ask() == {"type": "home", "items": [], "req": 1}
     store = memory.store
     with store.db:
         store.db.execute("INSERT INTO spots(id, title, last_review, due) VALUES ('s1', 'Redis', ?, ?)", (clock.time() - 9, clock.time() - 1))
     asyncio.run(gw.command("/记账 35 午饭"))
     create_task(store, clock, kind="trip", goal="去上海开会", space="life", status="active", deadline=clock.time() + 86400)
-    life = ask()
-    assert life["space"] == "life" and [i["icon"] for i in life["items"]] == ["travel", "life"]
-    assert "35 元" in life["items"][1]["text"]
-    asyncio.run(gw.tasks_request({"type": "space_set", "space": "学习"}))
     before = store.db.total_changes
-    study = ask()
-    assert [i["text"] for i in study["items"]] == ["1 个知识点该复习了"] and store.db.total_changes == before
+    items = ask()["items"]
+    assert [(i["space"], i["icon"]) for i in items][1:] == [("life", "travel"), ("life", "life")]
+    assert items[0]["space"] == "study" and items[0]["text"] == "1 个知识点该复习了" and "35 元" in items[2]["text"]
+    assert store.db.total_changes == before

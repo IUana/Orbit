@@ -8,6 +8,7 @@ import logging
 
 from ...llm import parse_json
 from ..clock import fmt_time
+from .scope import label_of
 from .write_filter import log_blocked
 
 log = logging.getLogger("myagent.memory.episodes")
@@ -19,8 +20,11 @@ EPISODE_PROMPT = """把下面这段对话整理成 1–4 条“事件记忆”�
 - 助手给出的关键建议、方案、推荐也要记下，写成“助手建议……”。
 - 不要逐句复述，不要写寒暄。
 - importance 1–10：1 是闲聊，10 是重要决定或里程碑。
+- space：这件事属于哪边。study = 学习、科研、写代码、做项目（包括开发这个助理本身）、求职面试；
+  life = 日常起居、花钱记账、出行、健康、家人朋友、娱乐、日常办事；两边都沾、分不开的写 global。
+  同一段对话里学习的事和生活的事要分成不同的条目写，不要混在一条里。
 
-只输出 JSON：{{"episodes": [{{"text": "...", "importance": 5}}]}}"""
+只输出 JSON：{{"episodes": [{{"text": "...", "importance": 5, "space": "study"}}]}}"""
 
 CHUNK_CHARS = 6000
 
@@ -56,5 +60,6 @@ async def build_episodes(llm, store, embedder, *, transcript, source) -> list[in
                 log_blocked(e["text"], reason=blocked, where="episodes.build", logger=log)
                 continue
             ids.append(store.add("episode", e["text"], importance=e.get("importance", 5), vec=v,
-                                 source={**source, "origin": "agent"}, valid_from=part[0]["ts"], actor="archiver"))
+                                 source={**source, "origin": "agent", "side": "auto"}, valid_from=part[0]["ts"], actor="archiver",
+                                 space=label_of(e.get("space"))))
     return ids

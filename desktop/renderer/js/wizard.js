@@ -156,7 +156,7 @@ function modulesStep() {
     } })));
 }
 
-const BLOCK_NAMES = { user_profile: '关于你', current_focus: '近期重心', proactive_prefs: '推送偏好' };
+const BLOCK_NAMES = { user_profile: '关于你', study_profile: '学习画像', life_profile: '生活画像', current_focus: '近期重心', proactive_prefs: '推送偏好' };
 
 function profile() {
   const areas = (wiz.questions || []).map((q) => ({ q, ta: h('textarea', { rows: 2, placeholder: q.example ? `例：${q.example}` : '' }) }));

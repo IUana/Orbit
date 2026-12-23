@@ -14,8 +14,8 @@
 - tokens_by_day：按用户时区的日期和调用方汇总 llm_usage。
 - skill_success_rate：skill_runs 里 ok=1 的占比。
 - task_completion_rate：task_view 里窗口内出现的条目（任务、待读、提醒、疑问）已完成的占比，另给分来源明细。
-- space_leak_rate：分空间召回的结果里，不属于过滤条件内空间的比例。过滤在 SQL 里做，正常应恒为 0；
-  它是一根探针，哪天不是 0 说明有代码路径绕过了空间过滤（不变量 11）。
+- recall_sides / recall_mix（D79）：每句话以哪边为主各有多少次；带给模型的记忆里学习 / 生活 / 通用各多少条。
+- side_fix_rate（D79）：自动标了分类的新记忆里，后来被用户改过分类的比例。它是自动分类错误率的下界：没人改不等于都对。
 """
 import json
 import sqlite3
@@ -26,6 +26,7 @@ from .clock import sched_zone
 
 POSITIVE = ("to_read", "deep_read", "useful")
 NEGATIVE = ("not_interested", "useless")
+SIDE_NAME = {"study": "学习", "life": "生活", "global": "通用", "both": "两边都有"}
 
 
 def _rows(db, sql, args=()):
@@ -167,18 +168,19 @@ def compute_metrics(db, *, since: float, until: float, tz=None) -> dict:
         m["tasks"] = by_src
         m["task_completion_rate"] = _ratio(done, sum(sum(v.values()) for v in by_src.values()))
 
-    # 空间泄漏率（D40 / 不变量 11）
-    rec_sp = _rows(db, "SELECT space, results FROM recalls WHERE ts >= ? AND ts < ? AND space IS NOT NULL"
-                       " AND space != '*'", (since, until))
-    checked = leaked = 0
-    for allowed, res in rec_sp or []:
-        allowed_set = set(str(allowed).split(","))
+    # D79 分主次召回：主边的分布、带给模型的各边条数、自动分类被用户改了多少
+    sides, mix = {}, {}
+    for lead, res in _rows(db, "SELECT space, results FROM recalls WHERE ts >= ? AND ts < ? AND space LIKE 'lead:%'",
+                           (since, until)) or []:
+        sides[lead[5:]] = sides.get(lead[5:], 0) + 1
         for h in json.loads(res or "[]"):
-            if "space" in h:
-                checked += 1
-                leaked += h["space"] not in allowed_set
-    m["space_recall_hits"] = {"checked": checked, "leaked": leaked}
-    m["space_leak_rate"] = _ratio(leaked, checked)
+            mix[h.get("space")] = mix.get(h.get("space"), 0) + 1
+    m["recall_sides"], m["recall_mix"] = sides, mix
+    auto = _rows(db, "SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM memory_events e WHERE e.memory_id = m.id"
+                     " AND e.op = 'MOVE' AND e.actor = 'user')), 0) FROM memories m WHERE m.created_at >= ?"
+                     " AND m.created_at < ? AND m.source LIKE '%\"side\": \"auto\"%'", (since, until)) or [(0, 0)]
+    m["side_labels"] = {"auto": auto[0][0], "fixed": auto[0][1]}
+    m["side_fix_rate"] = _ratio(auto[0][1], auto[0][0])
 
     # D74 ⑧ 原话覆盖率：抽取时核对过原话（source.qv）的新事实里，带着核对通过的 quote 的比例
     srcs = _rows(db, "SELECT source FROM memories WHERE kind = 'fact' AND created_at >= ? AND created_at < ?",
@@ -261,7 +263,9 @@ def format_metrics(m: dict) -> str:
         f"- 任务完成率：{_pct(m['task_completion_rate'])}" + (
             "（" + "；".join(f"{s} {v.get('done', 0)}/{sum(v.values())}" for s, v in sorted(m['tasks'].items())) + "）"
             if m.get("tasks") else ""),
-        f"- 空间泄漏率：{_pct(m['space_leak_rate'])}（检查 {m['space_recall_hits']['checked']} 条召回结果，应为 0）",
+        f"- 召回主次：" + (" ".join(f"{SIDE_NAME.get(k, k)} {v} 次" for k, v in sorted(m['recall_sides'].items())) or "无")
+        + "；带上的记忆：" + (" ".join(f"{SIDE_NAME.get(k, k)} {v} 条" for k, v in sorted(m['recall_mix'].items())) or "无"),
+        f"- 分类被改率：{_pct(m['side_fix_rate'])}（自动分类 {m['side_labels']['auto']} 条，你改了 {m['side_labels']['fixed']} 条）",
         f"- 原话覆盖率：{_pct(m.get('quote_coverage'))}（新事实 {m.get('fact_quotes', {}).get('quoted', 0)}"
         f"/{m.get('fact_quotes', {}).get('checked', 0)} 条带核对过的原话）",
         f"- 否认：新增 {m.get('denials', {}).get('new', 0)} 条，挡住相似推断 {m.get('denials', {}).get('blocked', 0)} 次",

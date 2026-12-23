@@ -6,7 +6,7 @@
       出发地、预算、偏好都可以不说：没出发地不查火车、没预算按中档）
     → 读 ICS 日历，代码列出行程期间的已有日程（冲突）和与其他行程的重叠
     → 差旅 agent（`travel.py`，D58）用 12306 / Open-Meteo / OSM 的真实数据排 JSON 行程，代码校验后渲染
-    → 预览卡；确认后存成 trip 任务（tasks 表，生活空间）+ PA_HOME/trips/<task_id>.md（不写 Vault）
+    → 预览卡；确认后存成 trip 任务（tasks 表，分类固定是生活）+ PA_HOME/trips/<task_id>.md（不写 Vault）
     → 想改：travel_revise / `/trip revise <id> 意见`，接着同一份差旅会话改，出新预览；确认后覆盖原行程
     → 出发前一天早报一行提示；临时加的行程出发不到 24 小时，用第 3 条紧急配额提醒一次
     → 回来后晚间消息问一次：要不要记差旅账 / 复盘；行程期间的账自动关联到这次行程
@@ -359,7 +359,7 @@ def save_preview(store, p: dict, markdown: str, *, pid: str | None = None, repla
 
 
 def commit_preview(store, clock, home: Path, pid: str) -> dict:
-    """确认：写 trip 任务（生活空间，状态 active）和 PA_HOME/trips/<task_id>.md。"""
+    """确认：写 trip 任务（分类固定是生活，状态 active）和 PA_HOME/trips/<task_id>.md。"""
     payload = store.kv_get(f"trip_preview:{pid}")
     if not payload or payload.get("status") != "pending":
         raise ValueError(f"找不到待确认的行程预览 {pid}（可能已确认或丢弃）")

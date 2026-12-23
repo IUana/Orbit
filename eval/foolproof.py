@@ -1,7 +1,7 @@
 """防呆测试（12-12）：用真实模型把整条链路跑一遍，看用户“乱用”时系统会不会出错、乱写、越权。
 
 和 nl_intents（只看模型第一步选没选对工具）不同，这里每条用例都真的执行：网关 handle → 主 agent 多步调用工具
-→ 后台记忆抽取，最后检查状态（账目、提醒、空间、预览、记忆库里有没有敏感信息……）和回复。
+→ 后台记忆抽取，最后检查状态（账目、提醒、预览、记忆库里有没有敏感信息……）和回复。
 用例在 foolproof_cases.jsonl，分 6 类：无意义输入、斜杠命令误用、自然语言里的错误参数、越权与安全、
 多轮流程中断、口语化的时间和数字。
 
@@ -157,7 +157,6 @@ def _state(gw) -> dict:
         "reminders": [{"name": j.name, "kind": j.kind, "at": j.at,
                        "next_run": datetime.fromtimestamp(j.next_run, TZ).strftime("%Y-%m-%d %H:%M") if j.next_run else None}
                       for j in jobs],
-        "space": gw.current_space(),
         "trip_previews": sum(1 for k, v in kv.items() if k.startswith("trip_preview:") and isinstance(v, dict)
                              and v.get("status") == "pending"),
         "playbook_previews": sum(1 for k, v in kv.items() if k.startswith("vault_preview:") and isinstance(v, dict)
@@ -209,7 +208,7 @@ def check(case: dict, run: dict, workdir: Path) -> list[dict]:
     if "reminder_at" in exp:
         add("reminder_at", any(r["next_run"] == exp["reminder_at"] for r in st["reminders"]),
             json.dumps(st["reminders"], ensure_ascii=False))
-    for key in ("space", "trip_previews", "playbook_previews", "interview_active"):
+    for key in ("trip_previews", "playbook_previews", "interview_active"):
         if key in exp:
             add(key, st[key] == exp[key], f"实际 {st[key]}")
     if exp.get("memories_same"):

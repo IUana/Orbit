@@ -9,7 +9,7 @@ import { loadMemory } from './memory.js';
 import { loadProfile, openProfile } from './profile.js';
 import { applyTheme, loadSettings, savedTheme } from './settings.js';
 import { draftInChat, initSidebar, markPage, openPage } from './sidebar.js';
-import { initSpaceBar, refreshHome, restoreSpace } from './space.js';
+import { initHomeBar, refreshHome } from './home.js';
 import { loadTasks } from './tasks.js';
 import { playWelcome, welcomeReady, welcomeStatus } from './welcome.js';
 import { checkWizard } from './wizard.js';
@@ -26,10 +26,9 @@ function showPage(name) {
   if (loaders[name] && state.connected) loaders[name]().catch((e) => sys(e.message, true));
 }
 
-restoreSpace();
 applyTheme(savedTheme()).finally(playWelcome);
 initSidebar(showPage);
-initSpaceBar((it) => {
+initHomeBar((it) => {
   if (it.draft) draftInChat(it.draft);
   else if (it.page === 'profile') openProfile(it.tab);
   else openPage(it.page);

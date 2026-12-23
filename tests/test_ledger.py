@@ -63,7 +63,7 @@ def test_command_flow_budget_summary_undo(tmp_path):
     assert "预算已用 85%" in out
     summary = asyncio.run(gw.command("/记账 汇总"))
     assert "共 2 笔" in summary and "餐饮 85.00 CNY" in summary
-    assert "已撤销" in asyncio.run(gw.command("/记账 undo")) and "晚饭" in memory.store.events(5)[0]["new_text"] or True
+    assert "已撤销" in asyncio.run(gw.command("/记账 undo"))
     assert month_summary(memory.store, "2026-12", clock.now().tzinfo)["count"] == 1
     assert "预算 餐饮" in asyncio.run(gw.command("/记账"))
     assert "月份格式" in asyncio.run(gw.command("/记账 汇总 12月"))

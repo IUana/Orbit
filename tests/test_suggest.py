@@ -42,7 +42,7 @@ def test_no_suggestion_when_fresh_off_or_busy(tmp_path):
     asyncio.run(say(off, "RAG 怎么做"))
     assert ch2["fake"].cards == []                                                 # 学习模块没开
     memory.store.kv_set("active_quiz", {"spot": "x"})
-    assert suggest.pick(memory.store, clock, text="RAG", new_events=[], space="study") is None   # 测验进行中不打断
+    assert suggest.pick(memory.store, clock, text="RAG", new_events=[], lead="study") is None   # 测验进行中不打断
 
 
 def test_review_suggestion_after_task_done_and_spot_candidate(tmp_path):
@@ -65,13 +65,13 @@ def test_daily_cap_dismiss_and_command_whitelist(tmp_path):
     for i in range(suggest.DAILY_CAP):
         suggest.mark_shown(store, clock, f"k{i}")
     store.kv_set("pending_spot_candidates", ["向量数据库"])
-    assert suggest.pick(store, clock, text="向量数据库", new_events=[], space="study") is None
+    assert suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study") is None
     clock.advance(days=1)
-    s = suggest.pick(store, clock, text="向量数据库", new_events=[], space="study")
+    s = suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study")
     assert s and s["command"] == "/沉淀 向量数据库"
     value = _buttons(suggest.card(s, "fake"))[1]["value"]
     assert gw.on_card_action(value) == {"suggestion": "dismissed"}
-    assert suggest.pick(store, clock, text="向量数据库", new_events=[], space="study") is None
+    assert suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study") is None
     evil = {"kind": "suggestion", "action": "accept", "key": "x", "command": "/memory forget 1", "channel": "fake"}
     assert gw.on_card_action(evil) is None and gw.inbox.empty()
 

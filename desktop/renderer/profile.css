@@ -1,7 +1,7 @@
-/* 我的画像页（D76）。颜色 token（含两个空间色）沿用 style.css，这里只加落日场景的颜色。
+/* 我的画像页（D76）。颜色 token（含学习、生活两边的颜色）沿用 style.css，这里只加落日场景的颜色。
    --study / --life 浅深两套都过了色觉区分检查，而且处处配文字，不单靠颜色区分。类名统一 pf- 前缀，不影响别的页面。 */
 :root {
-  --alert: #b2552c; --alert-soft: #f9ebe2;                        /* 需要纠正、该复习：和两个空间色分开 */
+  --alert: #b2552c; --alert-soft: #f9ebe2;                        /* 需要纠正、该复习：和学习、生活的颜色分开 */
   --sky-a: #f8f1e7; --sky-b: #fbe3c8; --sky-c: #f3bd95; --hill-1: #dfa584; --hill-2: #a97466; --hill-3: #4d5563;
   --sun: #ea7a48; --glow: #f59a62; --arc: #a8694a; --scene-ink: #33271f; --scene-muted: #6d5747; --star: 0;
   --serif-cn: "STZhongsong", "Songti SC", "Noto Serif SC", SimSun, serif;
@@ -167,7 +167,7 @@
 .pf-sees { border-collapse: collapse; width: 100%; margin-bottom: 14px; }
 .pf-sees :is(th, td) { padding: 12px 0; border-bottom: 1px solid var(--line); font-weight: 400; text-align: center; width: 17%; }
 .pf-sees th:first-child { text-align: left; width: auto; } .pf-sees thead th { font-weight: 600; padding-top: 0; } .pf-sees small { margin-left: 8px; }
-.pf-sees span { display: inline-block; vertical-align: middle; width: 11px; } .pf-sees .yes { height: 11px; border-radius: 50%; background: var(--text); } .pf-sees .none { height: 2px; background: var(--line); }
+.pf-sees td { font-size: 13.5px; } .pf-sees td.always, .pf-sees td.main { color: var(--text); } .pf-sees td.few { color: var(--muted); } .pf-sees td.none { color: var(--faint); }
 .pf-sent { background: var(--side); border-radius: 14px; padding: 16px 18px; max-height: 420px; overflow-y: auto; margin-bottom: 12px; }
 #profile-body .pf-sent ul + h4 { margin-top: 14px; }
 .pf-sent li { font-size: 13.5px; line-height: 1.7; margin-top: 6px; overflow-wrap: anywhere; }

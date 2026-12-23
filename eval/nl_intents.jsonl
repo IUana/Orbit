@@ -13,9 +13,6 @@
 {"id": "task-list", "text": "我现在有哪些没完成的任务？", "expect": ["task_list"]}
 {"id": "task-done", "text": "任务 trip-20261220-080000 已经完成了，标记一下", "expect": ["task_update"], "args": {"task_id": "trip-20261220-080000", "action": "done"}}
 {"id": "task-snooze", "text": "trip-20261220-080000 这个任务推迟 3 天再问我", "expect": ["task_update"], "args": {"action": "snooze", "days": 3}}
-{"id": "space-switch-life", "text": "切到生活空间", "expect": ["space_switch"]}
-{"id": "space-switch-study", "text": "接下来聊学习的事，换到学习空间吧", "expect": ["space_switch"]}
-{"id": "space-status", "text": "我现在在哪个空间？", "expect": ["space_status"]}
 {"id": "remind-once", "text": "明天中午 11 点半提醒我继续优化 PA", "expect": ["reminder_add"], "args": {"kind": "once"}}
 {"id": "remind-daily", "text": "每天晚上 10 点提醒我复盘", "expect": ["reminder_add"], "args": {"kind": "daily", "at": "22:00"}}
 {"id": "remind-missed", "text": "今天 11:30 怎么没有提醒我？", "expect": ["reminder_list"]}

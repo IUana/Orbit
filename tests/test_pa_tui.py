@@ -188,11 +188,11 @@ def test_errors_proactive_notice_and_disconnect(tmp_path):
     _feed(tui, [{"type": "error", "text": "飞书上有任务在运行"},
                 {"type": "proactive", "text": "⏰ 提醒：继续优化 PA", "source": "继续优化", "mirror": True},
                 {"type": "notice", "text": "飞书上开始了一轮对话"},
-                {"type": "status", "space_label": "生活", "recall": True, "feishu": True},
+                {"type": "status", "recall": True, "feishu": True},
                 {"type": "_closed"}])
     out = _text(tui.emitted)
     assert "飞书上有任务在运行" in out and "提醒（飞书已发，这里是副本）" in out and "飞书上开始了一轮对话" in out
-    assert "网关断开" in out and tui.view.closed and tui.view.status["space_label"] == "生活"
+    assert "网关断开" in out and tui.view.closed and tui.view.status["recall"]
     assert "网关已断开" in "".join(t for _, t in tui.footer())
     assert asyncio.run(tui.submit("还能发吗")) is True and "发不出去" in tui.notice
     assert tui.client.sent == []                                        # 断开后不再往外发
@@ -207,14 +207,12 @@ def test_local_commands_are_not_sent(tmp_path):
 
 # ---------- 补全、别名、主题 ----------
 def test_completer_and_aliases():
-    comp = SlashCompleter([{"cmd": "/trip", "desc": "行程规划"}, {"cmd": "/task", "desc": "任务"},
-                           {"cmd": "/space", "desc": "空间"}])
+    comp = SlashCompleter([{"cmd": "/trip", "desc": "行程规划"}, {"cmd": "/task", "desc": "任务"}])
     got = [c.text for c in comp.get_completions(Document("/t"), None)]
     assert got == ["/trip", "/task"]
-    assert [c.text for c in comp.get_completions(Document("/space 生"), None)] == ["生活"]
     assert [c.text for c in comp.get_completions(Document("/ex"), None)] == ["/exit"]
     assert list(comp.get_completions(Document("你好 /t"), None)) == []
-    assert ALIASES["ledger"] == "/记账" and len(ALIASES) == 8
+    assert ALIASES["ledger"] == "/记账" and len(ALIASES) == 7
 
 
 def test_theme_selection(monkeypatch):

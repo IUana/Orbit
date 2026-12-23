@@ -2,7 +2,6 @@
 import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
 import { confirmDialog } from './modal.js';
-import { currentSpace } from './space.js';
 
 const SPACE = { study: '学习', life: '生活' };
 const KIND = { trip: '行程', path: '学习路径' };
@@ -17,8 +16,7 @@ function render(res) {
   root.replaceChildren(...[
     column('待办', 'tasks', res.tasks, taskRow, '没有进行中的任务。规划行程、确认学习路径后会出现在这里。'),
     column('提醒', 'bell', res.reminders, reminderRow, '没有待发的提醒。试试说“明天上午 9 点提醒我交作业”。'),
-    // 学习路径只在学习空间里摆出来（D78）
-    currentSpace() === 'study' ? column('学习路径', 'study', res.paths, pathRow, '还没有学习路径。说“/路径 RLHF”让我规划一条。') : null].filter(Boolean));
+    column('学习路径', 'study', res.paths, pathRow, '还没有学习路径。说“/路径 RLHF”让我规划一条。')]);
 }
 
 function column(title, ic, items, row, empty) {

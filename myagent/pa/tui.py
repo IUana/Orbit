@@ -63,7 +63,6 @@ from .client import GatewayOffline, GatewayRejected, connect
 from .clipboard import ClipboardError, copy_text
 from .theme import approval_panel, assistant_block, card_panel, load_theme, proactive_panel, tool_block, user_block
 
-SPACE_ARGS = ["学习", "生活"]
 LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运行）"},
                   {"cmd": "/clear", "desc": "清屏"},
                   {"cmd": "/copy", "desc": "复制上一条回复到剪贴板（/copy all 复制整段对话，/copy 2 复制倒数第 2 条）"},
@@ -85,12 +84,6 @@ class SlashCompleter(Completer):
             for c in self.commands:
                 if c["cmd"].startswith(text):
                     yield Completion(c["cmd"], start_position=-len(text), display_meta=c["desc"])
-            return
-        cmd, _, rest = text.partition(" ")
-        if cmd == "/space" and " " not in rest:
-            for s in SPACE_ARGS:
-                if s.startswith(rest):
-                    yield Completion(s, start_position=-len(rest))
 
 
 def render_ansi(renderables, width: int, color_system: str | None = "truecolor") -> str:
@@ -536,7 +529,7 @@ class Tui:
         return size.columns, size.lines
 
     def _prefix(self) -> str:
-        return f"{self.view.status.get('space_label', '')} › "
+        return "› "
 
     def _line_prefix(self, lineno: int, wrap_count: int):
         if lineno == 0 and wrap_count == 0:
@@ -551,14 +544,14 @@ class Tui:
         return Dimension(min=rows, max=rows)
 
     def footer(self):
-        """状态栏：左边空间、召回、飞书、下一个任务，右边网关地址；运行 / 审批 / 翻看历史时多一行提示。"""
+        """状态栏：左边召回、飞书、下一个任务，右边网关地址；运行 / 审批 / 翻看历史时多一行提示。"""
         width, _ = self._size()
         s = self.view.status
         if self.view.closed:
             left = "网关已断开 · orbit start 后重新进入（Ctrl+D 退出）"
         else:
             nxt = s.get("next_job") or {}
-            parts = [s.get("space_label", "?"), f"召回{'开' if s.get('recall') else '关'}",
+            parts = [f"召回{'开' if s.get('recall') else '关'}",
                      f"飞书{'在线' if s.get('feishu') else '未配置'}"]
             if nxt:
                 parts.append(f"下一个：{nxt.get('name')} {nxt.get('at')}")

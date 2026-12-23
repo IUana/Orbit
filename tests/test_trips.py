@@ -43,7 +43,7 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     router = Router()
     gw, llm, memory, clock, chans = _gw(tmp_path, router)
     reply = asyncio.run(gw.command("/trip 12-20 去上海 3 天 参加会议", channel="fake"))
-    assert "/trip confirm" in reply and gw.current_space() == "life"
+    assert "/trip confirm" in reply
     card_md = chans["fake"].cards[0]["elements"][0]["content"]
     assert "导师组会" in card_md and "12-20 09:00–10:00" in card_md and "未核实" in card_md
     prompt = "\n".join(str(m["content"]) for m in gw.travel_llm.seen[0])   # 差旅 agent 看到的全部内容（D58）
@@ -66,7 +66,6 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
 
     # 回来：行程期间的账自动关联到这次行程；晚间问一次
     clock.set(datetime(2026, 12, 22, 20, 0))
-    asyncio.run(gw.command("/space 学习"))
     rec = asyncio.run(gw.command("/记账 12-21 打车 60"))
     assert f"关联行程 {trip['id']}" in rec
     row = memory.store.db.execute("SELECT space, trip_id FROM ledger").fetchone()

@@ -54,7 +54,13 @@ def test_metric_definitions(tmp_path):
     assert m["tokens_total"]["bg"]["calls"] == 1
     assert m["skill_success_rate"] == 0.5
     assert m["tasks"] == {"reading": {"open": 1, "done": 1}} and m["task_completion_rate"] == 0.5
-    assert m["space_recall_hits"] == {"checked": 1, "leaked": 0} and m["space_leak_rate"] == 0.0
+    assert m["recall_sides"] == {"study": 1} and m["recall_mix"] == {"study": 1}
+    assert m["side_labels"] == {"auto": 0, "fixed": 0} and m["side_fix_rate"] is None      # 没有自动分类的记忆就不算
+    a, b = (memory.store.add("fact", t, source={"side": "auto"}) for t in ("甲", "乙"))
+    memory.store.add("fact", "用户手动记的")
+    asyncio.run(gw.memory_command(f"space {a} 生活"))
+    m = compute_metrics(memory.store.db, since=now - 7 * 86400, until=now + 1)
+    assert m["side_labels"] == {"auto": 2, "fixed": 1} and m["side_fix_rate"] == 0.5
 
 
 def test_inspect_page_and_text_summary(tmp_path):

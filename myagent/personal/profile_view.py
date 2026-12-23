@@ -5,7 +5,7 @@
 - 掌握度、保持率、误解都用现成的判定（prereqs.spot_state），这里只多给一个展示用的状态。
 - “先练什么”取早报候选（planner.plan_candidates）里第一件学习类的事，两处不会给出不同的建议。
 - 日历单独一条请求（要联网），只给起止时间，标题和地点不出网关（D76 ⑦）。
-不按空间过滤：这是用户看自己的数据，不是召回（同记忆页，不变量 11 管的是模型能看到什么）。
+学习、生活两边都给：这是用户看自己的数据，不是召回（同记忆页）。
 """
 import re
 from datetime import date, datetime, time, timedelta
@@ -14,7 +14,8 @@ from . import learning
 from .daily.planner import plan_candidates
 from .daily.sources.calendar import parse_ics
 from .goals import live_goals
-from .memory.scope import GLOBAL, LABEL, SPACES, visible
+from .memory.core import SIDE_BLOCKS
+from .memory.scope import GLOBAL, LABEL, SPACES, quota
 from .memory_view import memory_item, recall_index
 from .profile import PROFILE_BLOCKS, split_lines
 from .vault import misconceptions as mis
@@ -184,17 +185,24 @@ def _life(store, clock, modules, jobs) -> dict:
 
 
 # ---------------- 谁能看到 ----------------
-def _visibility(store, core: dict) -> dict:
-    """自动召回的真实规则：核心块每个空间都带；记忆看 scope.visible；知识点和误解只在学习空间（manager.recall）。"""
+def _visibility(store, core: dict, k: int = 8) -> dict:
+    """自动召回的真实规则（D79）。列是“这句话在说学习 / 在说生活”，格子是：
+    always 每次都带；main 主边，按相关度挑；few 次要的一边，最多带几条；none 不带。
+    名额直接取 scope.quota，和召回用的是同一份，不会写一套做一套。"""
     counts = {s: 0 for s in (*SPACES, GLOBAL)}
     for m in store.select():
         counts[m.get("space") or SPACES[0]] = counts.get(m.get("space") or SPACES[0], 0) + 1
     spots = store.db.execute("SELECT COUNT(*) FROM spots").fetchone()[0]
-    rows = [{"name": "核心画像", "count": sum(len(v) for v in core.values()), "spaces": list(SPACES)}]
-    for owner, name in ((GLOBAL, "不分空间的记忆"), *((s, f"{LABEL[s]}记忆") for s in SPACES)):
-        rows.append({"name": name, "count": counts[owner], "spaces": [s for s in SPACES if owner in visible(s)]})
-    rows.append({"name": "知识点和误解", "count": spots, "spaces": ["study"]})
-    return {"spaces": {s: LABEL[s] for s in SPACES}, "rows": rows}
+    side = {v: k for k, v in SIDE_BLOCKS.items()}
+    rows = [{"name": "通用画像", "count": sum(len(v) for k, v in core.items() if k not in side),
+             "how": dict.fromkeys(SPACES, "always")}]
+    rows += [{"name": f"{LABEL[s]}画像", "count": len(core[b]), "how": {x: "always" if x == s else "none" for x in SPACES}}
+             for s, b in SIDE_BLOCKS.items()]
+    rows.append({"name": "通用记忆", "count": counts[GLOBAL], "how": dict.fromkeys(SPACES, "main")})
+    rows += [{"name": f"{LABEL[s]}记忆", "count": counts[s], "how": {x: "main" if x == s else "few" for x in SPACES}} for s in SPACES]
+    rows.append({"name": "知识点和误解", "count": spots, "how": {"study": "main", "life": "none"}})
+    q = quota("study", k)
+    return {"spaces": {s: LABEL[s] for s in SPACES}, "rows": rows, "quota": {"main": q["main"], "few": q["life"]}}
 
 
 def overview(store, clock, *, quiet=("23:00", "08:00"), modules=None, jobs=(), calendar: bool = False) -> dict:

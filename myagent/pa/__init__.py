@@ -4,7 +4,7 @@
     orbit                     进入 TUI（多行编辑、斜杠命令补全、状态栏、Markdown 渲染）
     orbit ask "问题"           跑一轮对话，打印回复
     orbit cmd "/任意斜杠命令"   透传一条斜杠命令
-    orbit brief | checkin | ledger 35 午饭 | trip 12-20 去上海 3 天 | search 词 | space 生活 | task | inspect
+    orbit brief | checkin | ledger 35 午饭 | trip 12-20 去上海 3 天 | search 词 | task | inspect
     orbit start | stop | status  管理后台网关
     orbit autostart on|off     登录时自动启动网关（Windows 计划任务）
     orbit gateway [--foreground] 直接运行网关（orbit start 在后台调用的就是它）
@@ -20,7 +20,7 @@ from pathlib import Path
 # 别名 → 网关里的斜杠命令（D55 ⑥）。其余命令用 orbit cmd 透传
 ALIASES = {
     "brief": "/brief", "checkin": "/checkin", "ledger": "/记账", "trip": "/trip",
-    "search": "/memory search", "space": "/space", "task": "/task", "inspect": "/inspect",
+    "search": "/memory search", "task": "/task", "inspect": "/inspect",
 }
 
 

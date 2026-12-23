@@ -1,7 +1,7 @@
 """三档自主权（D47）：把原来散在 approval.py 里的策略显式化成“自动 / 确认 / 只读建议”。
 
 - 自动（auto）：直接执行。只读工具；没接触外部内容时写记忆；记账（ledger_add）；生成 / 修改行程预览（travel_plan / travel_revise）。
-- 确认（confirm）：发审批卡片。其他写操作、delegate_coding、跨空间检索（R3）；这个 run 读过外部内容
+- 确认（confirm）：发审批卡片。其他写操作、delegate_coding；这个 run 读过外部内容
   （tainted）之后写记忆。
 - 只读建议（suggest）：不是某个工具的档位，而是 cron / heartbeat / 早晚报这类无人值守 run 的模式——
   只放行只读工具，其余一律拒绝，半夜没人点卡片。skill 执行期的白名单在这之上再收窄一层（skills.py）。
@@ -19,8 +19,6 @@ import logging
 import tomllib
 from pathlib import Path
 
-from .memory.scope import GLOBAL, normalize
-
 log = logging.getLogger("myagent.autonomy")
 
 AUTO, CONFIRM, DENY = "auto", "confirm", "deny"
@@ -29,16 +27,15 @@ LABEL = {AUTO: "自动", CONFIRM: "确认", DENY: "禁止"}
 DECISION = {AUTO: "allow", CONFIRM: "ask", DENY: "deny"}
 
 MEMORY_WRITES = {"core_memory_append", "core_memory_replace"}
-# 可撤销的写操作（D47 / D56 / D57）：记账、预算、任务状态（软操作）、空间切换（写进会话日志）、早报反馈；
+# 可撤销的写操作（D47 / D56 / D57）：记账、预算、任务状态（软操作）、早报反馈；
 # 行程只生成预览；提醒只发给用户自己。actions.py 里 auto=True 的操作必须都在这里（测试保证）
-AUTO_WRITES = {"ledger_add", "ledger_budget", "travel_plan", "travel_revise", "reminder_add", "task_update", "space_switch",
+AUTO_WRITES = {"ledger_add", "ledger_budget", "travel_plan", "travel_revise", "reminder_add", "task_update",
                "brief_feedback", "review_start", "playbook_preview", "playbook_cancel",
                # D66 / D67：路径只出预览（确认由用户做）；测验状态和掌握度事件都能被下一次测验修正
                "learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "quiz_cancel",
                # D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
                "decision_propose", "goal_propose", "goal_update"}
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
-CROSS_SPACE_TOOLS = {"memory_search"}            # 带 space= 参数时可能跨空间（D40）
 MODES = ("main", "coder", "suggest")
 STANDARD, ASK_ALL, READONLY = "standard", "ask", "readonly"
 PERMISSION_MODES = {STANDARD: "标准", ASK_ALL: "每步都问", READONLY: "只读"}
@@ -53,25 +50,8 @@ def parse_permission(text: str) -> str | None:
     return {"默认": STANDARD, "都问": ASK_ALL, "每次都问": ASK_ALL, "全部确认": ASK_ALL}.get(t)
 
 
-def is_cross_space(tool, args, current_space) -> bool:
-    """显式指定了别的空间（或 all）就是跨空间。global 和当前空间本来就可见，不算。"""
-    if tool.name not in CROSS_SPACE_TOOLS or not args:
-        return False
-    raw = str(args.get("space") or "").strip()
-    if not raw:
-        return False
-    if raw.lower() == "all":
-        return True
-    target = normalize(raw, allow_global=True)
-    return target not in (GLOBAL, current_space)
-
-
-def builtin_level(tool, agent, mode: str, args=None, current_space=None) -> tuple[str, str]:
+def builtin_level(tool, agent, mode: str, args=None) -> tuple[str, str]:
     """内置档位和理由。理由会出现在拒绝信息和 /autonomy 里，所以写给人看。"""
-    if is_cross_space(tool, args, current_space):
-        if mode == "suggest":
-            return DENY, "只读建议档：定时任务不能跨空间检索"
-        return CONFIRM, "跨空间检索记忆（空间隔离，不变量 11）"
     if mode == "suggest":
         return (AUTO, "只读工具") if tool.read_only else (DENY, "只读建议档：定时任务和心跳只能使用只读工具")
     if tool.read_only:
@@ -95,7 +75,6 @@ def builtin_level(tool, agent, mode: str, args=None, current_space=None) -> tupl
 class Autonomy:
     def __init__(self, overrides: dict | None = None, *, path: Path | None = None):
         self.path = Path(path) if path else None
-        self.space_getter = None            # Gateway 挂上：判断 memory_search 的 space= 是不是跨空间
         self.mode_getter = None             # Gateway 挂上：全局权限模式（D71 ⑧），返回 PERMISSION_MODES 的键
         self.overrides: dict[str, str] = {}
         self.ignored: list[str] = []        # 配错或往松了调的项，/autonomy 里提示
@@ -124,8 +103,7 @@ class Autonomy:
 
     def level(self, tool, agent, mode: str, args=None) -> tuple[str, str]:
         """取内置档位和覆盖档位里更严的一个：覆盖只能收紧。"""
-        current = self.space_getter() if self.space_getter else None
-        base, reason = builtin_level(tool, agent, mode, args, current)
+        base, reason = builtin_level(tool, agent, mode, args)
         override = self.overrides.get(tool.name)
         if override and RANK[override] > RANK[base]:
             base, reason = override, f"autonomy.toml 把 {tool.name} 调到了「{LABEL[override]}」"
@@ -169,7 +147,6 @@ class Autonomy:
             lines.append(f"  其中 {', '.join(tainted_flip)} 在这个 run 读过外部内容之后改为「确认」。")
         lines.append("- 只读建议：cron、heartbeat、早晚报的 run 只能用只读工具（内置，不能放开）；"
                      "skill 执行期间再按白名单收窄。")
-        lines.append("- 跨空间检索（memory_search 带 space=别的空间 / all）一律要确认；定时任务里禁止。")
         lines.append("coding sub-agent：工作区内读写文件自动，shell 等其他操作要确认，可授权到任务结束。")
         loosen = [n for n, lv in self.overrides.items() if n in tools
                   and RANK[lv] < RANK[builtin_level(tools[n], None, "main")[0]]]

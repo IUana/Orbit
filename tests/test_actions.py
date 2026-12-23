@@ -74,21 +74,6 @@ def test_natural_language_ledger_count_and_undo(tmp_path):
     assert memory.store.db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 1
 
 
-def test_space_switch_tool_takes_effect_after_the_run(tmp_path):
-    script = [{"content": None, "tool_calls": [call("1", "space_switch", space="生活")]}, "好，切到生活了。"]
-    gw, llm, memory, *_ = make_gateway(tmp_path, script)
-    assert gw.current_space() == "study"
-    asyncio.run(say(gw, "切到生活空间"))
-    assert gw.current_space() == "life"
-    events = gw.main_agent().session.events
-    switch_idx = max(i for i, e in enumerate(events) if e["type"] == "space_switch")
-    last_msg_idx = max(i for i, e in enumerate(events) if e["type"] == "message")
-    assert switch_idx > last_msg_idx                                   # 这一轮的消息都在切换之前
-    assert events[switch_idx]["space"] == "life"
-    assert "▶ 生活" in asyncio.run(gw.command("/space"))
-    assert "空间只有" in asyncio.run(gw.command("/space 私密"))
-
-
 def test_task_and_brief_actions(tmp_path):
     gw, _, memory, clock, _ = make_gateway(tmp_path, [], start=datetime(2026, 12, 9, 9, 0))
 

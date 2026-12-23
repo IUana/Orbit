@@ -73,9 +73,8 @@ from .life.travel import TravelPlanner, extract_prefs, tier_from_text
 from .life.travel_sources import TravelSources
 from .mcp_client import load_specs
 from .life.ledger import make_ledger_actions
-from .space import LABEL as SPACE_LABEL
-from .space import MODE as SPACE_MODE
-from .space import current_space, describe_spaces, implied_space, normalize, switch_space
+from .memory.scope import LABEL as SPACE_LABEL
+from .memory.scope import normalize
 from .subagent import make_delegate_tool
 from .tasks import make_task_actions
 from . import goals as goals_mod
@@ -120,8 +119,7 @@ STOP = Inbound("system", "\x00stop")
 COMMANDS = [
     ("/new", "开始新会话，旧会话后台整理进长期记忆"),
     ("/stop", "停止正在运行的任务"),
-    ("/space", "查看或切换空间：/space 学习|生活"),
-    ("/memory", "记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 空间 | export | forget id"),
+    ("/memory", "记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 学习|生活|通用 | export | forget id"),
     ("/profile", "用户画像：查看、编号编辑、init 冷启动、import"),
     ("/dream", "画像归并提案：生成、查看、确认"),
     ("/brief", "立即生成一份早报（不发送）；/brief show [YYYY-MM-DD] 看已发的"),
@@ -183,8 +181,7 @@ class Gateway:
         self.settings = Settings(cfg.home)        # D70：设置页 / 首启向导经本机渠道读写配置
         self.pairing = Pairing(clock)            # D70 ④：飞书配对码
         self.pending_undo: list[dict] = []       # D71 ⑨：这一轮直接执行的设置改动，回复后发“撤销”卡片
-        self.memory.space_getter = self.current_space
-        self.memory.space_modes = SPACE_MODE
+        self.memory.by_side = True               # 召回分学习 / 生活两边，主次每句话由代码判断（D79）
         self.memory.session_getter = lambda: self.main.session.path.name if self.main else "none"
         self.scheduler = Scheduler(cfg.home / "cron.json", clock, self.on_due, is_busy=self.busy)
         self.main: Agent | None = None
@@ -207,7 +204,6 @@ class Gateway:
                                     cfg.home, clock, on_event=self.forward_event)
         self.reminders = ReminderBook(self.scheduler, self.memory.store)
         self.reminders.sync()
-        self.pending_space: str | None = None   # space_switch 工具在 run 中途调用：这一轮结束后再切
         self.actions = self._build_actions()
         self.tools = self._build_tools(extra_tools, arxiv)
         self._register_builtin_jobs()
@@ -229,7 +225,6 @@ class Gateway:
 
     def _load_autonomy(self) -> Autonomy:
         auto = Autonomy.load(self.cfg.home / "autonomy.toml")
-        auto.space_getter = self.current_space
         auto.mode_getter = lambda: self.memory.store.kv_get(PERMISSION_KV) or STANDARD
         return auto
 
@@ -261,7 +256,7 @@ class Gateway:
         reg = ActionRegistry()
         store = self.memory.store
         for actions, usage in (
-            make_ledger_actions(store, self.clock, self.cfg.home / "ledger_rules.toml", self.current_space,
+            make_ledger_actions(store, self.clock, self.cfg.home / "ledger_rules.toml",
                                 trip_for=self._trip_for, said=self._last_said),
             make_task_actions(store, self.clock),
             goals_mod.make_goal_actions(store, self.clock, show_card=self._show_card,
@@ -276,21 +271,6 @@ class Gateway:
         return reg
 
     def _gateway_actions(self):
-        def space_status() -> str:
-            return describe_spaces(self.memory.store, self.current_space())
-
-        def space_switch(space: str) -> str:
-            target = normalize(space)
-            if target is None:
-                raise ToolError("空间只有：学习 / 生活")
-            if target == self.current_space() and self.pending_space is None:
-                return f"已经在{SPACE_LABEL[target]}空间。"
-            if self.busy():   # 正在跑的这一轮不切（召回和抽取要对得上），这一轮结束后切
-                self.pending_space = target
-                return f"这一轮结束后切换到{SPACE_LABEL[target]}空间（召回和新记忆从下一条消息起只在这个空间加全局）。"
-            self._switch_space(target, "/space")
-            return f"已切换到{SPACE_LABEL[target]}空间：召回和新记忆都只在这个空间（加全局）里。"
-
         def brief_feedback(item_id: int, action: str) -> str:
             try:
                 res = self.on_card_action({"kind": "brief_feedback", "item_id": int(item_id), "action": action})
@@ -452,11 +432,6 @@ class Gateway:
             return {"item_id": int(w[0]), "action": w[1]}
 
         return [
-            Action("space_status", "看当前空间（学习 / 生活）和各空间的记忆数。", space_status, params([]), "/space",
-                   empty, read_only=True),
-            Action("space_switch", "切换当前空间：用户明确说要切到学习 / 生活时用（出差、旅行属于生活）。召回和新记忆只在当前空间加全局。",
-                   space_switch, params(["space"], space="string"), "/space",
-                   lambda arg: {"space": arg.strip()} if arg.strip() else None, auto=True),
             Action("brief_feedback", "记录用户对早报条目的反馈（item_id 见早报）：not_interested / to_read / deep_read / "
                    "useful / useless。", brief_feedback, params(["item_id", "action"], item_id="integer", action="string"),
                    "/feedback", parse_feedback, auto=True),
@@ -758,7 +733,7 @@ class Gateway:
             return
         from .memory_view import refs_by_turn
         try:
-            n = refs_by_turn(self.memory.store, agent.session.path.name).get(turn, 0)
+            n = refs_by_turn(self.memory.store, agent.session.path.name).get(turn)
             if n:
                 await ch.send_refs(agent.session.path.name, turn, n)
         except Exception:       # 只是个展示，失败不影响对话
@@ -895,14 +870,11 @@ class Gateway:
             elif kind == "tasks_cancel_reminder":
                 text = await self.actions.call("reminder_cancel", job_id=str(msg.get("id") or ""))
                 out = {"type": "tasks_result", "text": text, **self.tasks_overview()}
-            elif kind == "space_set":       # 桌面端侧栏点空间：和 /space 同一个 Action，不往对话里插一条命令
-                text = await self.actions.call("space_switch", space=str(msg.get("space") or ""))
-                out = {"type": "space_result", "text": text, "status": self.status_snapshot()}
-            elif kind == "space_home":      # D78：当前空间的摘要，只读
-                from . import space_view
-                out = {"type": "space_home", **space_view.home(self.memory.store, self.clock, self.current_space(),
-                                                               modules=getattr(self.cfg, "modules", None),
-                                                               jobs=list(self.scheduler.jobs.values()))}
+            elif kind == "home":            # D79：顶栏和空白页的今日摘要，学习和生活放在一起，只读
+                from . import home_view
+                out = {"type": "home", **home_view.home(self.memory.store, self.clock,
+                                                        modules=getattr(self.cfg, "modules", None),
+                                                        jobs=list(self.scheduler.jobs.values()))}
             elif kind == "permission_set":
                 out = {"type": "permission", "text": self.set_permission(str(msg.get("mode") or "")),
                        "mode": self.autonomy.permission()}
@@ -987,9 +959,7 @@ class Gateway:
         return out
 
     def status_snapshot(self) -> dict:
-        """给 pa 状态栏用：当前空间、召回开关、飞书是否在线、下一个固定任务。"""
-        from .space import LABEL
-        space = self.current_space()
+        """给 pa 状态栏用：召回开关、飞书是否在线、下一个固定任务。"""
         jobs = [j for j in self.scheduler.jobs.values()
                 if j.enabled and j.next_run and j.id not in ("heartbeat", "urgent-check")]
         nxt = min(jobs, key=lambda j: j.next_run) if jobs else None
@@ -997,7 +967,7 @@ class Gateway:
         if nxt:
             dt = datetime.fromtimestamp(nxt.next_run, self.clock.now().tzinfo)
             when = dt.strftime("%H:%M") if dt.date() == self.clock.now().date() else dt.strftime("%m-%d %H:%M")
-        return {"space": space, "space_label": LABEL[space], "recall": bool(self.memory.recall_enabled),
+        return {"recall": bool(self.memory.recall_enabled),
                 "feishu": "feishu" in self.channels, "busy": self.busy(),
                 "busy_origin": self.origin if self.busy() else None,
                 "permission": self.autonomy.permission(), "permission_label": PERMISSION_MODES[self.autonomy.permission()],
@@ -1089,16 +1059,6 @@ class Gateway:
             boundary -= timedelta(days=1)
         return then < boundary <= now
 
-    def current_space(self) -> str:
-        """当前空间（D40）= 主会话日志里最后一次切换；新会话从学习空间开始。"""
-        return current_space(self.main_agent().session)
-
-    def _switch_space(self, space: str, reason: str) -> bool:
-        """run 进行中不切换：切换事件会插进正在进行的这一轮日志里，召回和抽取的空间就对不上了。"""
-        if self.busy():
-            return False
-        return switch_space(self.main_agent().session, self.memory.store, space, reason=reason)
-
     def rotate(self, reason="manual"):
         """换新会话；旧会话在后台整理进长期记忆（facts 补完、episodes、概念图谱）。"""
         old = self.main_agent().session
@@ -1170,9 +1130,6 @@ class Gateway:
                         run_error=run_err,
                     )
                 self.active = []
-                if self.pending_space:   # space_switch 工具：这一轮的事件都落完了再切（D57）
-                    target, self.pending_space = self.pending_space, None
-                    switch_space(agent.session, self.memory.store, target, reason="自然语言（space_switch）")
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
 
@@ -1200,7 +1157,7 @@ class Gateway:
             return
         try:
             s = suggest_mod.pick(self.memory.store, self.clock, text=text, new_events=new_events,
-                                 space=self.current_space(), modules=getattr(self.cfg, "modules", None))
+                                 lead=self.memory.last_lead, modules=getattr(self.cfg, "modules", None))
             ch = self.channels.get(channel)
             if s is None or ch is None or not hasattr(ch, "send_card"):
                 return
@@ -1356,9 +1313,8 @@ class Gateway:
         module = command_module(cmd)
         if module and module not in getattr(self.cfg, "modules", {module}):
             return disabled_hint(module)
-        target = implied_space(cmd, self.current_space())
-        if target:   # 命令隐含切换（D40）：/沉淀、/复盘 → 学习，/记账 → 生活
-            self._switch_space(target, f"命令 {cmd}")
+        if cmd == "/space":          # D79 去掉了手动切换；老习惯敲了就说明白
+            return "不用切换空间了：学习和生活的记忆由我自动分类，每句话按内容决定以哪边为主。分错了可以在记忆页改，或发 /memory space <id> 学习|生活|通用。"
         out = await self.actions.dispatch(cmd, arg)   # 命令即工具（D57）：和模型工具走同一个函数
         if out is not None:
             return out
@@ -1369,9 +1325,7 @@ class Gateway:
         if cmd == "/new":
             if self.busy():
                 return "有任务在运行，先 /stop。"
-            space = self.current_space()
             self.rotate("manual")
-            self._switch_space(space, "/new 留在原空间")      # 用户自己开新会话，不替他换空间（D78）
             return "已开始新会话，旧会话正在后台整理进长期记忆。"
         if cmd == "/memory":
             return await self.memory_command(arg)
@@ -1468,7 +1422,7 @@ class Gateway:
         conflicts, busy = await self._trip_context(p)
         overlaps = trips_mod.overlapping_trips(self.memory.store, p["start"], p["end"])
         prefs = extract_prefs(text)
-        try:   # 只看生活空间和全局里的偏好（D40 / D78）
+        try:   # 只看生活和通用里的偏好（D40 / D78）
             hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
                                                       spaces=("life", "global"), touch=False, log=False,
                                                       min_relevance=self.memory.min_relevance)
@@ -2110,10 +2064,10 @@ class Gateway:
             m = re.fullmatch(r"([fer]?\d+)\s+(\S+)", rest.strip())
             target = normalize(m.group(2), allow_global=True) if m else None
             if not target:
-                return "用法：/memory space <id> 学习|生活|global"
+                return "用法：/memory space <id> 学习|生活|通用"
             if not store.set_space(int(m.group(1).lstrip("fer")), target):
                 return f"记忆 {m.group(1)} 不存在。"
-            return f"已把记忆 {m.group(1)} 移到{SPACE_LABEL[target]}。"
+            return f"已把记忆 {m.group(1)} 移到{SPACE_LABEL[target]}，下一句话起就按新的分类想起它。"
         if sub == "export":
             from .memory.export import export_memories
             try:
@@ -2125,7 +2079,7 @@ class Gateway:
         lines = [f"- f{m['id']} {m['text']}" for m in facts]
         state = "" if self.memory.recall_enabled else "【记忆召回已关闭，/memory on 恢复】\n"
         usage = ("\n\n用法：/memory search 词 | off | on | disable id | enable id | deny id（否认推断）| edit id 新文本 | "
-                 "space id 空间 | export [md|json] | forget id（彻底删除）")
+                 "space id 学习|生活|通用 | export [md|json] | forget id（彻底删除）")
         return state + self.memory.core_prompt() + "\n\n最近的事实：\n" + ("\n".join(lines) or "（无）") + usage
 
     async def _memory_edit(self, rest: str) -> str:

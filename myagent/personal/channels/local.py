@@ -9,7 +9,7 @@
                      · wizard_test_feishu{app_id, app_secret} · wizard_save_feishu{同上} · wizard_feishu_pair · wizard_feishu_status
                      · wizard_finish · kb_overview · kb_spot{id} · kb_graph
                      · profile_overview · profile_spot{id} · profile_calendar（D70：都可带 req，回复原样带回）
-                     · space_home · memory_graph（D78，只读）
+                     · home（D79）· memory_graph（D78），都只读
     网关 → 客户端：welcome{name, commands, status} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
                    · card_result{card, text} · proactive{text, source, mirror} · input_returned{texts}（中断后退回输入框）
@@ -21,7 +21,7 @@
                    · wizard_pair{running, code?, expires_at?, ttl?, hint?, bound?, pairing?}
                    · kb_overview{root, exists, counts, spots} · kb_spot{id, title, level, retention, text, events} · kb_graph{nodes, edges}
                    · profile_overview{core, study, life, visibility} · profile_spot{events, prereqs} · profile_calendar{configured, days, error?}（D76，只读）
-                   · space_home{space, items} · memory_graph{layers, spaces, nodes, links}（D78，只读）
+                   · home{items} · memory_graph{layers, spaces, nodes, links}（D78，只读）
 
 为什么每条连接都是网关里一个独立渠道（名字 local:N）：Gateway 按 origin 渠道回复、转发流式事件、发审批，
 连接就是渠道之后，“回复和审批只发给发起的那条连接”不用额外记账，审批答复也只能从这条连接回来（D55 ③）。
@@ -179,9 +179,9 @@ class LocalConn:
         self.write({"type": "status", **self.server.gateway.status_snapshot()})
         await self.flush()
 
-    async def send_refs(self, session: str, turn: int, count: int):
+    async def send_refs(self, session: str, turn: int, count: dict):
         """D74 ⑦：刚才那一轮参考了几条记忆。桌面端挂在这一轮最后一条回复下面；TUI 不认识这个类型，忽略。"""
-        self.write({"type": "refs", "session": session, "turn": turn, "count": count})
+        self.write({"type": "refs", "session": session, "turn": turn, **count})
         await self.flush()
 
     async def return_input(self, texts: list[str]):
@@ -433,7 +433,7 @@ class LocalServer:
         elif kind in ("history", "history_sessions"):
             conn.write(gw.history_request(msg))
             await conn.flush()
-        elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "space_set", "space_home")):
+        elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "home")):
             conn.write(await gw.tasks_request(msg))
             await conn.flush()
         elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页

@@ -11,11 +11,17 @@ from pathlib import Path
 
 from .memory.write_filter import describe_reason
 
-PROFILE_BLOCKS = ("user_profile", "current_focus", "proactive_prefs")
+PROFILE_BLOCKS = ("user_profile", "study_profile", "life_profile", "current_focus", "proactive_prefs")
 BLOCK_ALIASES = {
     "p": "user_profile",
     "profile": "user_profile",
     "user_profile": "user_profile",
+    "s": "study_profile",
+    "study_profile": "study_profile",
+    "学习": "study_profile",
+    "l": "life_profile",
+    "life_profile": "life_profile",
+    "生活": "life_profile",
     "f": "current_focus",
     "focus": "current_focus",
     "current_focus": "current_focus",
@@ -123,7 +129,7 @@ def resolve_block(name: str, *, strict: bool = False) -> str:
         raise ValueError(f"请填写完整块名：{' 或 '.join(PROFILE_BLOCKS)}")
     if key in BLOCK_ALIASES:
         return BLOCK_ALIASES[key]
-    raise ValueError("未知画像块。可用：user_profile（简写 p）、current_focus（简写 f）或 proactive_prefs（简写 pref）")
+    raise ValueError("未知画像块。可用：user_profile（简写 p）、study_profile（s）、life_profile（l）、current_focus（简写 f）或 proactive_prefs（简写 pref）")
 
 
 def split_lines(value: str) -> list[str]:
@@ -172,8 +178,8 @@ def format_profile(store) -> str:
             body = "\n".join(f"{i}. {ln}" for i, ln in enumerate(lines, 1))
             parts.append(f"{header}\n{body}")
     parts.append(
-        "提示：/profile add <p|f|pref> <内容> · /profile edit <p|f|pref> <行号> <新内容> · "
-        "/profile rm <p|f|pref> <行号> · /profile init · /profile import"
+        "提示：/profile add <p|s|l|f|pref> <内容> · /profile edit <p|s|l|f|pref> <行号> <新内容> · "
+        "/profile rm <p|s|l|f|pref> <行号> · /profile init · /profile import"
     )
     return "\n\n".join(parts)
 

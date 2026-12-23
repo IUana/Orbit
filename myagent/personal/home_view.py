@@ -1,17 +1,16 @@
-"""桌面端顶栏和空白对话页的“空间摘要”（D78）：同一个位置，学习空间说学习的事，生活空间说生活的事。
+"""桌面端顶栏和空白对话页的今日摘要（D78，D79 起学习和生活放在一起）：每边最多两条，学习在前。
 
-只读、不调模型、不联网；最多三条，没有就给空列表，由前端写引导语。每条带 page / tab，点了跳到对应页面。
+只读、不调模型、不联网；没有就给空列表，由前端写引导语。每条带 page / tab，点了跳到对应页面。
 只显示给用户自己看，不进会话日志，也不进模型上下文。
 """
 import json
 
 from . import learning
 from .goals import live_goals
-from .memory.scope import LABEL
 from .tasks import list_tasks
 from .vault.placeholders import PRACTISED
 
-MAX_ITEMS = 3
+PER_SIDE = 2
 
 
 def _study(store, clock, modules) -> list[dict]:
@@ -63,6 +62,6 @@ def _life(store, clock, modules, jobs) -> list[dict]:
     return out
 
 
-def home(store, clock, space: str, *, modules=None, jobs=()) -> dict:
-    items = _life(store, clock, modules, jobs) if space == "life" else _study(store, clock, modules)
-    return {"space": space, "space_label": LABEL[space], "items": items[:MAX_ITEMS]}
+def home(store, clock, *, modules=None, jobs=()) -> dict:
+    sides = {"study": _study(store, clock, modules), "life": _life(store, clock, modules, jobs)}
+    return {"items": [{**it, "space": s} for s, items in sides.items() for it in items[:PER_SIDE]]}

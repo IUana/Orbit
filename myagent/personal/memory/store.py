@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .scope import WRITE_SPACE
+from .scope import DEFAULT_SPACE
 from .text import fts_query, tokenize
 from .write_filter import SENSITIVE_REASONS, describe_reason, make_write_guard, redact_for_log
 
@@ -486,7 +486,7 @@ class MemoryStore:
             (kind, text, float(importance), now, now, valid_from if valid_from is not None else now,
              json.dumps(source, ensure_ascii=False), json.dumps(list(evidence)),
              None if vec is None else np.asarray(vec, dtype=np.float32).tobytes(),
-             space or WRITE_SPACE.get()))
+             space or DEFAULT_SPACE))
         mem_id = cur.lastrowid
         if self.fts:
             self.db.execute("INSERT INTO memories_fts(rowid, tokens) VALUES (?, ?)", (mem_id, tokenize(text)))
@@ -500,7 +500,7 @@ class MemoryStore:
 
     def add(self, kind, text, *, importance=5, vec=None, source=None, evidence=(), valid_from=None,
             actor="extractor", reason=None, space=None) -> int:
-        """space 不传时用当前任务的写入空间（scope.space_scope 设定，默认学习）。"""
+        """space：学习 / 生活 / 通用（D79 由抽取时标，不传算学习）。"""
         blocked = self.check_write(text)
         if blocked:
             self.log_blocked("BLOCKED", text, blocked, actor=actor)
@@ -557,14 +557,14 @@ class MemoryStore:
         return True
 
     def set_space(self, mem_id, space: str, *, actor="user") -> bool:
-        """把一条记忆移到另一个空间（或 global，各空间都可见）。事件记 MOVE，原空间写在 old_text 里。"""
+        """把一条记忆改到另一边（或通用，两边都带得到）；下一轮召回就生效。事件记 MOVE，原空间写在 old_text 里。"""
         old = self.get(mem_id)
         if old is None:
             return False
         with self.db:
             self.db.execute("UPDATE memories SET space = ? WHERE id = ?", (space, mem_id))
             self.version += 1
-            self.log("MOVE", mem_id, old.get("space"), space, actor, "用户调整空间")
+            self.log("MOVE", mem_id, old.get("space"), space, actor, "用户改了分类")
         return True
 
     def forget(self, mem_id, actor="user"):
@@ -627,7 +627,7 @@ class MemoryStore:
 
     def vectors(self, kinds=KINDS, include_expired=False, spaces=None):
         """返回 (ids, 归一化矩阵)。个人规模几万条以内，numpy 直接全量点积就是毫秒级，不用向量库。
-        spaces=None 不过滤（评测、反思）；召回传当前空间 + global。"""
+        spaces=None 两边都看。"""
         key = (self.version, tuple(kinds), include_expired, tuple(spaces) if spaces is not None else None)
         if self._matrix and self._matrix[0] == key:
             return self._matrix[1], self._matrix[2]
@@ -661,8 +661,9 @@ class MemoryStore:
         return [dict(r) for r in self.db.execute("SELECT * FROM memory_events ORDER BY id DESC LIMIT ?", (limit,))]
 
     # ---------- 召回日志：/inspect 用来展示“这次请求注入了哪些记忆、各自几分” ----------
-    def log_recall(self, query, hits, spaces=None, *, via="recall"):
-        """spaces 是这次召回的过滤条件（逗号拼接）；空间泄漏率（D46）拿它和每条结果的 space 对比。
+    def log_recall(self, query, hits, spaces=None, *, via="recall", lead=None):
+        """space 列：自动召回记主边（lead:study / lead:life / lead:both，D79），按边筛选的记筛选条件，其余是 *。
+        D79 以前的行记的是“当时允许哪些空间”，两种写法不会混。
 
         query 是用户这一轮的原话：命中密钥 / 证件号 / 公司边界词时脱敏后再落库（不变量 10）。
         12-12 防呆测试发现：用户说“记住我的 API key：sk-…”时模型拒绝了、记忆也没写，但召回日志把原话明文存进了 memory.db。"""
@@ -672,7 +673,7 @@ class MemoryStore:
         with self.db:
             self.db.execute("INSERT INTO recalls(ts, query, results, space, session, turn, via) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             (self.clock.time(), query, json.dumps(hits, ensure_ascii=False),
-                             ",".join(spaces) if spaces is not None else "*", run.get("session"), run.get("turn"), via))
+                             f"lead:{lead}" if lead else ",".join(spaces) if spaces is not None else "*", run.get("session"), run.get("turn"), via))
 
     def recalls(self, limit=20) -> list[dict]:
         rows = self.db.execute("SELECT * FROM recalls ORDER BY id DESC LIMIT ?", (limit,)).fetchall()

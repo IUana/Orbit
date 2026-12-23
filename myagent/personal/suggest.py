@@ -46,7 +46,7 @@ def _done_tasks(new_events) -> list[str]:
     return ids
 
 
-def pick(store, clock, *, text: str, new_events, space: str, modules=None) -> dict | None:
+def pick(store, clock, *, text: str, new_events, lead: str | None = None, modules=None) -> dict | None:
     """这一轮该不该顺带建议，建议什么。返回 {key, text, command, accept} 或 None。"""
     if modules is not None and "learning" not in modules:
         return None
@@ -63,7 +63,7 @@ def pick(store, clock, *, text: str, new_events, space: str, modules=None) -> di
             what = "这次行程" if row["kind"] == "trip" else "这条学习路径"
             return {"key": key, "text": f"「{row['goal']}」完成了。要不要花几分钟复盘{what}，把做对的、踩过的坑记下来？",
                     "command": f"/复盘 {row['goal']}", "accept": "复盘一下"}
-    if space != "study":
+    if lead == "life":          # 在说生活的事，不插学习建议（D79）
         return None
     low = (text or "").lower()
     for r in store.db.execute("SELECT id, title, half_life_days, last_review, due FROM spots"

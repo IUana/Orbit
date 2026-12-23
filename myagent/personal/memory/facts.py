@@ -14,6 +14,7 @@ import re
 
 from ...llm import parse_json
 from ..clock import fmt_time
+from .scope import label_of
 from .write_filter import log_blocked
 
 log = logging.getLogger("myagent.memory.facts")
@@ -34,8 +35,13 @@ EXTRACT_PROMPT = """你是个人助理的记忆抽取器。今天是 {today}。
 - 严禁抽取：API Key / Token / 密码 / Cookie / .env 配置值、身份证号或银行卡号、一次性终端报错堆栈或临时调试态、以及任何公司或实习相关的账号、邮箱、文档、代码仓库与内部项目信息。
 - importance 1–10：1 是琐事；10 是会长期影响之后交流的事（截止日期、身份变化、强烈偏好）。
 - quote：这条事实出自 <new_messages> 里用户的哪句话，原样摘抄一小段（不要改字、不要加时间戳，60 字以内）。
+- space：这条事实以后主要在哪种场合用得上，三选一。
+  - study：学习、科研、写代码、做项目（包括开发这个助理本身）、求职面试。
+  - life：日常起居、花钱记账、出行、健康、家人朋友、娱乐、日常办事。
+  - global：两种场合都用得上的，比如姓名、生日、时区、希望助理怎么回答。
+  看内容本身，不看用户当时在聊什么；提醒按它提醒的那件事归类。
 
-只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "..."}}]}}；没有值得记的就输出 {{"facts": []}}。"""
+只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "...", "space": "study"}}]}}；没有值得记的就输出 {{"facts": []}}。"""
 
 UPDATE_PROMPT = """你在维护用户的长期记忆库。今天是 {today}。
 <existing> 是库里的相关记忆（编号: 内容），<new_facts> 是刚抽取的新事实（编号: 内容）。
@@ -61,8 +67,8 @@ def verified_quote(store, quote, user_texts) -> str | None:
 
 
 def _with_quote(source: dict, quote: str | None) -> dict:
-    """qv=1 标记“抽取时核对过原话”，原话覆盖率（指标）只算这些。"""
-    return {**source, "qv": 1, **({"quote": quote} if quote else {})}
+    """qv=1 标记“抽取时核对过原话”，原话覆盖率（指标）只算这些；side=auto 标记“分类是自动标的”（D79），改分类率只算这些。"""
+    return {**source, "qv": 1, "side": "auto", **({"quote": quote} if quote else {})}
 
 
 def _numbered(items) -> str:
@@ -70,9 +76,10 @@ def _numbered(items) -> str:
 
 
 async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, context, source,
-                        mode="update", similar_k=5) -> dict:
+                        mode="update", similar_k=5, space=None) -> dict:
     """返回 {"ADD": n, "UPDATE": n, "DELETE": n, "NOOP": n, "BLOCKED": n, "importance": 累计重要度}。"""
     stats = {"ADD": 0, "UPDATE": 0, "DELETE": 0, "NOOP": 0, "BLOCKED": 0, "importance": 0.0}
+    side = lambda f: space or label_of(f.get("space"))     # space：这一轮用的工具已经定了哪一边（D79）
     if not user_turns:
         return stats
     today = fmt_time(clock.now())
@@ -118,7 +125,8 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
                 stats["NOOP"] += 1
                 continue
             seen.add(h)
-            store.add("fact", f["text"], importance=f.get("importance", 5), vec=v, source=_with_quote(source, f["quote"]))
+            store.add("fact", f["text"], importance=f.get("importance", 5), vec=v, source=_with_quote(source, f["quote"]),
+                      space=side(f))
             stats["ADD"] += 1
             stats["importance"] += float(f.get("importance", 5))
         return stats
@@ -177,7 +185,7 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
                 log_blocked(f["text"], reason=blocked, where="facts.add", logger=log)
                 stats["BLOCKED"] += 1
                 continue
-            store.add("fact", f["text"], importance=imp, vec=v, source=_with_quote(source, f["quote"]))
+            store.add("fact", f["text"], importance=imp, vec=v, source=_with_quote(source, f["quote"]), space=side(f))
         stats[kind] += 1
         if kind in ("ADD", "UPDATE"):
             stats["importance"] += imp

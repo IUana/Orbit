@@ -1,10 +1,11 @@
-"""D40 / D78 / 不变量 11：学习、生活两个记忆空间。当前空间由代码从会话日志推导，召回只看当前空间 + global。"""
+"""D79 / 不变量 11：一个对话，记忆分学习 / 生活 / 通用。分类后台标，召回每句话由代码判断主次：分主次，不隔断。"""
 import asyncio
 import sqlite3
 from datetime import datetime
 
 from helpers import Router, call, make_gateway, make_memory, say
 from myagent.personal.clock import FakeClock
+from myagent.personal.memory.scope import BOTH, label_of, lead_of, quota, space_of_tools
 from myagent.personal.memory.store import MemoryStore
 
 
@@ -15,75 +16,121 @@ def _add(memory, text, space, kind="fact"):
     return asyncio.run(run())
 
 
-def test_switch_is_logged_and_recall_is_isolated(tmp_path):
+def _study_and_life(memory, n=10):
+    for i in range(n):
+        _add(memory, f"用户的论文评测实验第{i}组用 Inspect AI", "study")
+        _add(memory, f"用户的房租水电账单第{i}笔交给房东", "life")
+    _add(memory, "用户希望回答先给结论", "global")
+
+
+def test_lead_and_quota_rules():
+    assert lead_of({"study": 0.7, "life": 0.4}, 0.3) == "study"
+    assert lead_of({"study": 0.5, "life": 0.62}, 0.3) == "life"
+    assert lead_of({"study": 0.5, "life": 0.52}, 0.3) == BOTH           # 差不多：两边都带
+    assert lead_of({"study": 0.2, "life": 0.1}, 0.3) is None and lead_of({}, 0.0) is None
+    assert quota("study", 8) == {"main": 6, "life": 2} and quota("life", 8) == {"main": 6, "study": 2}
+    assert quota(BOTH, 8) == quota(None, 8) == {"study": 4, "life": 4, "global": 2}
+    assert label_of("差旅") == "life" and label_of("学习") == "study"
+    assert label_of(None) == label_of("不知道") == "global"             # 认不出就算通用：两边都带得到
+    assert space_of_tools({"travel_plan", "web_search"}) == "life" and space_of_tools({"quiz_grade"}) == "study"
+    assert space_of_tools({"travel_plan", "quiz_grade"}) is None and space_of_tools(set()) is None
+
+
+def test_recall_picks_the_main_side_and_groups_by_side(tmp_path):
     gw, llm, memory, *_ = make_gateway(tmp_path, [])
-    s = _add(memory, "用户的论文评测用 Inspect AI", "study")
-    life = _add(memory, "用户的房租每月 3000 元", "life")
-    assert gw.current_space() == "study"
-    assert "已切换到生活空间" in asyncio.run(gw.command("/space 生活"))
-    ev = [e for e in gw.main_agent().session.events if e["type"] == "space_switch"]
-    assert ev[-1]["space"] == "life" and ev[-1]["previous"] == "study"       # 切换写进会话日志
-    assert memory.store.events(1)[0]["op"] == "SPACE_SWITCH"
-    block = asyncio.run(memory.recall("用户的房租和论文评测"))
-    assert 'space="生活"' in block and "3000" in block and "Inspect AI" not in block
-    # 设成 global 之后各空间都可见
-    asyncio.run(gw.command(f"/memory space f{s} global"))
-    assert "Inspect AI" in asyncio.run(memory.recall("用户的房租和论文评测"))
-    assert "已经在生活空间" in asyncio.run(gw.command("/space 生活"))
-    assert "空间只有" in asyncio.run(gw.command("/space 私密"))
-    assert "▶ 生活" in asyncio.run(gw.command("/space"))
-    assert life
+    _study_and_life(memory)
+    block = asyncio.run(memory.recall("论文评测实验 Inspect AI"))
+    rec = memory.store.recalls(1)[0]
+    by = [h["space"] for h in rec["results"]]
+    assert memory.last_lead == "study" and rec["space"] == "lead:study"
+    assert by.count("life") <= 2 and by.count("study") >= 5 and len(by) <= 8
+    assert "【学习记忆】" in block and "Inspect AI" in block and "space=" not in block
+    asyncio.run(memory.recall("房租水电账单交给房东"))
+    by = [h["space"] for h in memory.store.recalls(1)[0]["results"]]
+    assert memory.last_lead == "life" and by.count("study") <= 2 and by.count("life") >= 5
+    # 两边都提到：各带一些
+    a, b = asyncio.run(memory.embedder.embed(["用户的论文评测实验第0组用 Inspect AI", "用户的房租水电账单第0笔交给房东"]))
+
+    class Mixed:                                                         # 正好在两边中间的一句话
+        async def embed(self, texts):
+            m = a + b
+            return [m / (m @ m) ** 0.5]
+    memory.retriever.embedder = Mixed()
+    block = asyncio.run(memory.recall("论文评测和房租"))
+    assert memory.last_lead == BOTH and "【学习记忆】" in block and "【生活记忆】" in block
+    assert not llm.seen                                                  # 不变量 6：判断主次不调模型
 
 
-def test_extracted_facts_inherit_space_and_only_auto_reset_goes_back_to_study(tmp_path):
-    router = Router(extract=[{"facts": [{"text": "用户每周六去超市采购"}]}])
+def test_changing_a_label_takes_effect_on_the_next_message(tmp_path):
+    gw, llm, memory, *_ = make_gateway(tmp_path, [])
+    fid = _add(memory, "用户每周三下午开组会", "life")                      # 标错了
+    asyncio.run(memory.recall("每周三下午开组会"))
+    assert memory.last_lead == "life"
+    assert "移到学习" in asyncio.run(gw.command(f"/memory space f{fid} 学习"))
+    asyncio.run(memory.recall("每周三下午开组会"))
+    assert memory.last_lead == "study"
+
+
+def test_side_profile_follows_the_message_and_stays_out_of_system_prompt(tmp_path):
+    gw, llm, memory, *_ = make_gateway(tmp_path, ["好", "好"])
+    _study_and_life(memory)
+    memory.store.set_block("study_profile", "先给直觉再推公式", actor="test")
+    memory.store.set_block("life_profile", "每月总花费控制在 2000 元", actor="test")
+    asyncio.run(say(gw, "论文评测实验 Inspect AI"))
+    asyncio.run(say(gw, "房租水电账单交给房东"))
+    first, second = (next(m["content"] for m in reversed(seen) if m["role"] == "user") for seen in llm.seen)
+    assert "先给直觉再推公式" in first and "2000 元" not in first
+    assert "2000 元" in second and "先给直觉再推公式" not in second
+    prompt = gw.system_prompt()                                         # 不变量 2：system prompt 不随这句话变
+    assert "先给直觉再推公式" not in prompt and "2000 元" not in prompt and "study_profile" in prompt
+
+
+def test_extraction_labels_each_fact_without_an_extra_call(tmp_path):
+    router = Router(extract=[{"facts": [{"text": "用户每周六去超市采购", "space": "生活"},
+                                        {"text": "用户在准备后端面试", "space": "学习"},
+                                        {"text": "用户希望被叫做小林"}]}])
     gw, llm, memory, clock, _ = make_gateway(tmp_path, ["好的"], router)
-    asyncio.run(gw.command("/space 生活"))
-    asyncio.run(say(gw, "我每周六去超市采购"))
-    fact = memory.store.select(("fact",))[0]
-    assert fact["text"] == "用户每周六去超市采购" and fact["space"] == "life"
-    clock.advance(minutes=1)          # 新会话文件名按秒取时间
-    asyncio.run(gw.command("/new"))
-    asyncio.run(memory.drain())
-    assert gw.current_space() == "life"                # 用户自己 /new：留在原空间（D78）
-    clock.advance(minutes=1)
-    gw.rotate("idle/daily")                             # 自动换会话：回到学习
-    assert gw.current_space() == "study"
-    eps = memory.store.select(("episode",))
-    assert all(e["space"] == "life" for e in eps)      # 旧会话的 episode 留在它所在的空间
+    asyncio.run(say(gw, "我每周六去超市采购，最近在准备后端面试，叫我小林"))
+    got = {f["text"]: f["space"] for f in memory.store.select(("fact",))}
+    assert got == {"用户每周六去超市采购": "life", "用户在准备后端面试": "study", "用户希望被叫做小林": "global"}
+    assert len(router.calls["extract"]) == 1
 
 
-def test_cross_space_search_needs_approval(tmp_path):
-    script = [
-        {"tool_calls": [call("c1", "memory_search", query="论文评测")]},
-        {"tool_calls": [call("c2", "memory_search", query="论文评测", space="学习")]},
-        "完成",
-        {"tool_calls": [call("c3", "memory_search", query="论文评测", space="学习")]},
-        "完成",
-    ]
-    gw, llm, memory, *_ = make_gateway(tmp_path, script, approvals=["deny", "once"])
+def test_tool_decides_the_side_of_that_turn(tmp_path):
+    router = Router(extract=[{"facts": [{"text": "用户坐高铁喜欢靠窗", "space": "学习"}]}])
+    gw, llm, memory, *_ = make_gateway(tmp_path, [], router)
+    from myagent.personal.memory.facts import extract_facts
+    asyncio.run(extract_facts(memory.llm, memory.store, memory.retriever, memory.embedder, memory.clock, context=[],
+                              user_turns=[{"ts": 1, "text": "我坐高铁喜欢靠窗"}], source={}, space="life"))
+    assert memory.store.select(("fact",))[0]["space"] == "life"          # 差旅工具那一轮：代码定，不听模型的
+
+
+def test_memory_search_covers_both_sides_without_approval(tmp_path):
+    script = [{"tool_calls": [call("c1", "memory_search", query="论文评测")]},
+              {"tool_calls": [call("c2", "memory_search", query="论文评测", space="生活")]}, "完成"]
+    gw, llm, memory, _, chans = make_gateway(tmp_path, script)
     _add(memory, "用户的论文评测用 Inspect AI", "study")
-    asyncio.run(gw.command("/space 生活"))
+    _add(memory, "用户的房租每月 3000 元", "life")
     asyncio.run(say(gw, "查一下"))
-    same_space, denied = llm.seen[1][-1]["content"], llm.seen[2][-1]["content"]
-    assert "Inspect AI" not in same_space            # 默认只查当前空间
-    assert "拒绝" in denied                           # 跨空间要审批
-    asyncio.run(say(gw, "再查一下学习空间"))
-    assert "Inspect AI" in llm.seen[4][-1]["content"]   # 批准之后能查到
-    assert "跨空间检索" in asyncio.run(gw.command("/autonomy"))
+    both, life = llm.seen[1][-1]["content"], llm.seen[2][-1]["content"]
+    assert "Inspect AI" in both and "【学习记忆】" in both
+    assert "Inspect AI" not in life and "3000" in life                   # 给了 space 就只看那一边
+    assert chans["fake"].asked == []
 
 
-def test_implied_switch_by_commands(tmp_path):
+def test_space_command_is_gone_but_answers_old_habits(tmp_path):
+    gw, *_ = make_gateway(tmp_path, [])
+    assert "不用切换空间" in asyncio.run(gw.command("/space 生活"))
+    assert "/space" not in {c["cmd"] for c in gw.command_catalog()}
+    assert "space_switch" not in gw.tools and "space_status" not in gw.tools
+
+
+def test_ledger_is_always_life(tmp_path):
     gw, llm, memory, *_ = make_gateway(tmp_path, [])
     asyncio.run(gw.command("/记账 35 午饭"))
-    assert gw.current_space() == "life"
     asyncio.run(gw.command("/复盘"))
-    assert gw.current_space() == "study"
-    asyncio.run(gw.command("/space 差旅"))            # D78：老叫法，等于生活
     asyncio.run(gw.command("/记账 60 打车"))
-    assert gw.current_space() == "life"
-    spaces = [r[0] for r in memory.store.db.execute("SELECT space FROM ledger ORDER BY id")]
-    assert spaces == ["life", "life"]
+    assert [r[0] for r in memory.store.db.execute("SELECT space FROM ledger ORDER BY id")] == ["life", "life"]
 
 
 def test_reflection_goes_to_majority_evidence_space(tmp_path):
@@ -118,17 +165,12 @@ def test_old_db_is_migrated_to_study(tmp_path):
     assert store.db.execute("SELECT COUNT(*) FROM task_view").fetchone()[0] == 0
 
 
-def test_each_space_tells_the_model_how_to_answer(tmp_path):
-    """D78：两个空间的回答方式不同，随 <context> 块进会话日志；不进 system prompt，也不算用户原话。"""
-    gw, llm, memory, *_ = make_gateway(tmp_path, ["好", "好"])
-    asyncio.run(say(gw, "你好"))
-    asyncio.run(gw.command("/space 生活"))
+def test_tone_rule_is_static(tmp_path):
+    """D79：语气看这句话。规则写在 system prompt 里，两边一样，不按空间换。"""
+    gw, llm, memory, *_ = make_gateway(tmp_path, ["好"])
+    before = gw.system_prompt()
     asyncio.run(say(gw, "晚上吃什么"))
-    first, second = (next(m["content"] for m in reversed(seen) if m["role"] == "user") for seen in llm.seen)
-    assert "学习搭档" in first and "生活管家" not in first
-    assert "生活管家" in second and "学习搭档" not in second
-    assert "生活管家" not in gw.system_prompt()
-    assert [t["text"] if isinstance(t, dict) else t for t in gw.main_agent().session.user_turns(0)][-1] == "晚上吃什么"
+    assert "既是学习助理也是生活助理" in before and gw.system_prompt() == before
 
 
 def test_travel_space_is_merged_into_life(tmp_path):
@@ -147,7 +189,7 @@ def test_travel_space_is_merged_into_life(tmp_path):
     assert store.get(trip)["space"] == "life" and store.get(study)["space"] == "study"
     assert tuple(store.db.execute("SELECT space, trip_id FROM ledger").fetchone()) == ("life", "t1")
     rec = store.recalls(1)[0]
-    assert rec["space"] == "life,global" and rec["results"][0]["space"] == "life"      # 泄漏率不会误报
+    assert rec["space"] == "life,global" and rec["results"][0]["space"] == "life"
     bak = tmp_path / "memory.db.bak-before-d78"
     old = sqlite3.connect(bak)
     assert old.execute("SELECT space FROM memories WHERE id = ?", (trip,)).fetchone()[0] == "travel"
@@ -156,6 +198,3 @@ def test_travel_space_is_merged_into_life(tmp_path):
     store.db.close()
     MemoryStore(path, clock).db.close()
     assert bak.stat().st_mtime_ns == stamp
-
-    from myagent.personal.memory.scope import space_at
-    assert space_at([{"type": "space_switch", "space": "travel"}]) == "life"            # 老会话日志不改，读的时候认

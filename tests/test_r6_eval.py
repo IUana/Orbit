@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 
 from eval.recommend import day_pairs, labels, replay, report, summarize
 from eval.robust import Robust, track
-from eval.space_probe import leak_table
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -145,13 +144,6 @@ def test_summarize_and_report():
     assert 0.0 <= lo <= 0.5 <= hi <= 1.0
     text = report({"keyword": s}, {"数据": "x"})
     assert "同日 AUC" in text and "选择偏差" in text
-
-
-def test_leak_table_reports_wilson_interval():
-    on = {"leaks": 0, "cross_space_checks": 36, "foreign_hits": 0, "control_recall": 1.0}
-    off = {"leaks": 36, "cross_space_checks": 36, "foreign_hits": 5, "control_recall": 1.0}
-    text = leak_table(on, off)
-    assert "0/36（0%，95% 区间 0%–10%）" in text and "36/36" in text
 
 
 # ---------------- judge 校准 ----------------

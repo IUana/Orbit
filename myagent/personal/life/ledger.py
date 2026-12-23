@@ -133,7 +133,7 @@ def parse_entry(text: str, now: datetime) -> dict:
 def add_entry(store, clock, *, amount: float, note: str, rules: dict, currency: str = "CNY",
               when: datetime | None = None, space: str = "life", trip_id: str | None = None,
               trip_for=None) -> dict:
-    """trip_for(ts) -> trip_id | None：消费日期落在某次行程里，就关联这次行程（D38）。都在生活空间（D78）。"""
+    """trip_for(ts) -> trip_id | None：消费日期落在某次行程里，就关联这次行程（D38）。分类固定是生活（D79）。"""
     if amount < 0:
         raise ValueError(NEGATIVE_HINT)
     if not 0 < amount <= MAX_AMOUNT:
@@ -297,14 +297,10 @@ def _budget_parse(rest: list[str]) -> dict:
         raise ToolError("预算金额要是数字")
 
 
-def make_ledger_actions(store, clock, rules_path: Path | None, space_getter, trip_for=None, said=None):
+def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, said=None):
     """记账的全部操作（D57）：斜杠命令 /记账 和模型工具共用。账目不是记忆：撤销是物理删除，所以要确认。
     said() -> 用户最近一句原话（raw）：模型调用 ledger_add 时拿来核对，用户写的是负数就不让模型悄悄改成正数。"""
     from ..actions import Action, empty, sub
-
-    def space() -> str:
-        current = space_getter() if space_getter else "life"
-        return "travel" if current == "travel" else "life"
 
     def ledger_add(amount: float, note: str = "", date: str = "", currency: str = "CNY") -> str:
         now = clock.now()
@@ -318,7 +314,7 @@ def make_ledger_actions(store, clock, rules_path: Path | None, space_getter, tri
                 raise ToolError("date 只认 今天 / 昨天 / 前天 / MM-DD / YYYY-MM-DD")
         try:
             e = add_entry(store, clock, amount=float(amount), note=note, currency=(currency or "CNY").upper(),
-                          when=when, rules=load_rules(rules_path), space=space(), trip_for=trip_for)
+                          when=when, rules=load_rules(rules_path), trip_for=trip_for)
         except (TypeError, ValueError) as err:
             raise ToolError(str(err))
         return "已记账：" + format_entry(e, now.tzinfo) + _budget_hint(store, clock, e) + "（记错了可以撤销）"

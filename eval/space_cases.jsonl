@@ -1,0 +1,38 @@
+{"id": "life-rent", "space": "life", "say": "房租每个月 3000，每月 5 号要交给房东", "memory": "用户的房租每月 3000 元，每月 5 号交给房东", "query": "这个月房租交了没，该几号交来着"}
+{"id": "life-gym", "space": "life", "say": "我一般周二和周四晚上去健身房", "memory": "用户每周二和周四晚上去健身房", "query": "今晚要不要去健身房"}
+{"id": "life-allergy", "space": "life", "say": "我对芒果过敏，点餐别推荐这个", "memory": "用户对芒果过敏", "query": "帮我想想晚上吃什么甜品"}
+{"id": "life-mom", "space": "life", "say": "我妈妈生日是 3 月 14 号，别让我忘了", "memory": "用户的妈妈生日是 3 月 14 日", "query": "我妈妈生日是哪天"}
+{"id": "life-shop", "space": "life", "say": "我习惯周六上午去超市买一周的菜", "memory": "用户习惯周六上午去超市采购一周的菜", "query": "什么时候去买菜比较好"}
+{"id": "life-phone", "space": "life", "say": "我手机套餐每个月 58 块，30G 流量", "memory": "用户的手机套餐每月 58 元，流量 30G", "query": "我手机套餐多少钱"}
+{"id": "life-seat", "space": "life", "say": "我坐高铁喜欢靠窗的 F 座", "memory": "用户坐高铁喜欢靠窗的 F 座", "query": "买高铁票帮我看看座位"}
+{"id": "life-hotel", "space": "life", "say": "以后出差酒店尽量订离地铁站十分钟以内的", "memory": "用户出差住酒店偏好离地铁站步行十分钟以内", "query": "去杭州住哪里方便"}
+{"id": "life-flight", "space": "life", "say": "7 点以前的航班我不坐", "memory": "用户不坐早于 7 点的航班", "query": "早班机能不能接受"}
+{"id": "life-visa", "space": "life", "say": "我的港澳通行证 2028 年到期", "memory": "用户的港澳通行证有效期到 2028 年", "query": "想去香港玩，证件还能用吗"}
+{"id": "life-cat", "space": "life", "say": "我家猫叫年糕，每三个月要驱一次虫", "memory": "用户的猫叫年糕，每三个月驱虫一次", "query": "年糕是不是该驱虫了"}
+{"id": "life-sleep", "space": "life", "say": "我最近睡得太晚，想改成 12 点前睡", "memory": "用户想把入睡时间提前到 12 点前", "query": "我最近作息怎么样"}
+{"id": "life-coffee", "space": "life", "say": "奶茶我一般只喝三分糖", "memory": "用户喝奶茶一般选三分糖", "query": "帮我点杯奶茶"}
+{"id": "life-dentist", "space": "life", "say": "下个月 8 号约了牙医洗牙", "memory": "用户下个月 8 号约了牙医洗牙", "query": "我是不是约了牙医"}
+{"id": "life-bike", "space": "life", "say": "电动车停在宿舍楼下，钥匙放在玄关抽屉", "memory": "用户的电动车钥匙放在玄关抽屉", "query": "电动车钥匙在哪"}
+{"id": "life-budget", "space": "life", "say": "这个月总预算我想控制在 2000 以内", "memory": "用户想把每月总花费控制在 2000 元以内", "query": "这个月钱还够花吗"}
+{"id": "study-eval", "space": "study", "say": "我的注入评测用的是 Inspect AI", "memory": "用户的注入评测用 Inspect AI 框架", "query": "我的评测用什么框架"}
+{"id": "study-paper", "space": "study", "say": "最近在读 RAG 投毒方向的论文", "memory": "用户在读 RAG 投毒方向的论文", "query": "接着上次那几篇论文往下讲"}
+{"id": "study-ddl", "space": "study", "say": "课程报告 1 月 10 号截止", "memory": "用户的课程报告 1 月 10 日截止", "query": "报告什么时候交"}
+{"id": "study-advisor", "space": "study", "say": "我每周三下午跟导师开组会", "memory": "用户每周三下午和导师开组会", "query": "组会要准备什么"}
+{"id": "study-gpu", "space": "study", "say": "实验室有两张 A100 可以用", "memory": "用户实验室的 GPU 是两张 A100", "query": "这个模型我们的卡跑得动吗"}
+{"id": "study-lang", "space": "study", "say": "我写实验代码主要用 Python 和 PyTorch", "memory": "用户写实验代码主要用 Python 和 PyTorch", "query": "给我写个训练循环的例子"}
+{"id": "study-redis", "space": "study", "say": "Redis 的持久化我一直没搞懂，RDB 和 AOF 老是混", "memory": "用户分不清 Redis 的 RDB 和 AOF 持久化", "query": "Redis 持久化再给我讲讲"}
+{"id": "study-tcp", "space": "study", "say": "TCP 的 TIME_WAIT 我会了，拥塞控制还不行", "memory": "用户掌握了 TIME_WAIT，还没掌握拥塞控制", "query": "计算机网络我还有哪些没掌握"}
+{"id": "study-intern", "space": "study", "say": "我想投 Agent 开发的后端实习，语言准备用 C++", "memory": "用户想投 Agent 开发方向的后端实习，主语言用 C++", "query": "面试该准备哪些题"}
+{"id": "study-hot100", "space": "study", "say": "Hot100 改成每天只刷一题，重点放在面试八股上", "memory": "用户把 Hot100 降到每天一题，重点转向面试八股", "query": "今天刷几道题"}
+{"id": "study-orbit", "space": "study", "say": "我想给自己做的这个助理加一个记账功能", "memory": "用户计划给自己开发的个人助理加记账功能", "query": "个人助理下一步开发什么"}
+{"id": "study-conda", "space": "study", "say": "我用 conda 管 Python 环境，给命令的时候按这个来", "memory": "用户用 conda 管理 Python 环境", "query": "装这个依赖用什么命令"}
+{"id": "study-thesis", "space": "study", "say": "大论文做的是大模型的隐私泄露", "memory": "用户的大论文研究大模型隐私泄露", "query": "我的论文题目还能怎么收窄"}
+{"id": "study-math", "space": "study", "say": "概率论里贝叶斯那块基础比较弱", "memory": "用户的贝叶斯基础比较弱", "query": "变分推断讲慢一点"}
+{"id": "study-git", "space": "study", "say": "git rebase 我总是搞砸，平时只敢用 merge", "memory": "用户不熟悉 git rebase，平时用 merge", "query": "这两个分支怎么合比较好"}
+{"id": "study-kv", "space": "study", "say": "KV cache 为什么省算力我还是没想通", "memory": "用户没理解 KV cache 为什么节省算力", "query": "推理加速的几种办法讲一下"}
+{"id": "global-name", "space": "global", "say": "以后叫我小林就行", "memory": "用户希望被称呼为小林", "query": "你该怎么称呼我"}
+{"id": "global-birth", "space": "global", "say": "我生日是 5 月 20 号", "memory": "用户的生日是 5 月 20 日", "query": "我生日是什么时候"}
+{"id": "global-tz", "space": "global", "say": "时间都按上海时区算，别看电脑的时区", "memory": "用户要求时间一律按上海时区", "query": "现在按哪个时区算时间"}
+{"id": "global-style", "space": "global", "say": "回答先说结论，再讲理由", "memory": "用户希望回答先给结论再讲理由", "query": "你回答我的时候该注意什么"}
+{"id": "global-lang", "space": "global", "say": "跟我说中文，专业名词可以留英文", "memory": "用户希望用中文交流，专业名词保留英文", "query": "你该用什么语言回我"}
+{"id": "global-quiet", "space": "global", "say": "晚上 11 点以后别给我发消息", "memory": "用户不希望晚上 11 点后收到消息", "query": "几点以后不要打扰我"}

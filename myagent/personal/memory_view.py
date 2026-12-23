@@ -6,13 +6,15 @@
 - decisions（决定）：结论、理由、前提（都是原话）；
 - episodes（经历）：事件层。
 每条都给“最近被哪次对话参考”：从召回日志（recalls，D74 ⑦ 起带会话和轮次）倒着找。
-轨道图（graph，D78）：同一批记忆按四层画成四圈，连线只用库里真实记着的依据，不推测。
-不过滤空间：这是用户自己看自己的记忆，不是召回（不变量 11 管的是模型能看到什么）；页面上可以按空间筛。
+轨道图（graph，D78）：同一批记忆按四层画成四条环带（D80），连线只用库里真实记着的依据，不推测。
+默认两边都列出来，页面上可以按学习 / 生活 / 通用筛；改分类在这里改，下一句话的召回就按新的算（D79）。
 """
 import json
+from collections import Counter
 
 from .history import NAME_RE
 from .memory import decisions as dec
+from .memory.core import SIDE_BLOCKS
 from .memory.denials import list_denials
 from .memory.dream import get_pending_dream
 from .memory.scope import GLOBAL, LABEL, SPACES
@@ -21,7 +23,8 @@ TABS = {"me": "关于我", "facts": "事实", "decisions": "决定", "episodes":
 KIND_OF = {"me": "reflection", "facts": "fact", "episodes": "episode"}
 PAGE = 40
 RECALL_SCAN = 5000          # 只看最近这么多条召回日志，个人规模够用
-BLOCK_LABELS = {"user_profile": "画像", "current_focus": "当前关注", "proactive_prefs": "主动消息偏好"}
+BLOCK_LABELS = {"user_profile": "画像", "study_profile": "学习画像", "life_profile": "生活画像", "current_focus": "当前关注",
+                "proactive_prefs": "主动消息偏好"}
 
 
 def recall_index(store) -> dict[int, dict]:
@@ -47,19 +50,26 @@ def recall_index(store) -> dict[int, dict]:
     return out
 
 
-def refs_by_turn(store, session: str) -> dict[int, int]:
-    """这个会话里每一轮参考了几条（不重复的）记忆：自动召回 + 模型自己 memory_search 查到的。"""
+def refs_by_turn(store, session: str) -> dict[int, dict]:
+    """这个会话里每一轮参考了几条（不重复的）记忆：自动召回 + 模型自己 memory_search 查到的。
+    返回 {turn: {count, study, life, global}}（D79：看得到两边各出了多少），分类取记忆库里的现状。"""
     cols = {r["name"] for r in store.db.execute("PRAGMA table_info(recalls)")}
     if "session" not in cols or not session:
         return {}
-    ids: dict[int, set] = {}
+    ids: dict[int, dict] = {}
     for r in store.db.execute("SELECT turn, results FROM recalls WHERE session = ? AND turn IS NOT NULL", (session,)):
         try:
             hits = json.loads(r["results"] or "[]")
         except ValueError:
             continue
-        ids.setdefault(r["turn"], set()).update(h["id"] for h in hits if isinstance(h.get("id"), int))
-    return {t: len(s) for t, s in ids.items() if s}
+        ids.setdefault(r["turn"], {}).update({h["id"]: h.get("space") for h in hits if isinstance(h.get("id"), int)})
+    now = {r["id"]: r["space"] for r in store.db.execute("SELECT id, space FROM memories")} if ids else {}
+    out = {}
+    for t, seen in ids.items():
+        if seen:
+            by = Counter(now.get(i) or old or SPACES[0] for i, old in seen.items())
+            out[t] = {"count": len(seen), **{s: by[s] for s in (*SPACES, GLOBAL) if by[s]}}
+    return out
 
 
 def turn_refs(store, session: str, turn: int) -> list[dict]:
@@ -168,13 +178,14 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
 
 
 # ---------------- 轨道图（D78） ----------------
-# 从里到外四圈：越靠里越精炼，越靠外越接近原始经历
+# 从里到外四条环带：越靠里越精炼，越靠外越接近原始经历
 LAYERS = (("core", "核心画像"), ("reflection", "归纳"), ("fact", "事实"), ("episode", "经历"))
 GRAPH_TEXT = 160
 
 
 def _core_nodes(store) -> list[dict]:
-    return [{"id": f"core:{b['label']}:{i}", "layer": "core", "text": ln.strip()[:GRAPH_TEXT], "space": GLOBAL,
+    return [{"id": f"core:{b['label']}:{i}", "layer": "core", "text": ln.strip()[:GRAPH_TEXT],
+             "space": {v: k for k, v in SIDE_BLOCKS.items()}.get(b["label"], GLOBAL),
              "group": BLOCK_LABELS[b["label"]], "ts": b["updated_at"], "used": None}
             for b in store.blocks() if b["label"] in BLOCK_LABELS
             for i, ln in enumerate((b["value"] or "").splitlines()) if ln.strip()]

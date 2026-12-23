@@ -6,7 +6,7 @@ from datetime import datetime
 from helpers import make_gateway, make_memory
 from myagent.personal import profile_view as pv
 from myagent.personal.daily.planner import plan_candidates, select_daily_plan
-from myagent.personal.memory.scope import visible
+from myagent.personal.memory.scope import quota
 from myagent.personal.vault import misconceptions as mis
 from test_learning_goals import _pass, _setup, _spot
 
@@ -138,12 +138,12 @@ def test_visibility_matches_recall_rules(tmp_path):
         store.add("fact", f"事实{i}", space=sp)
     v = pv.overview(store, clock)["visibility"]
     rows = {r["name"]: r for r in v["rows"]}
-    assert rows["生活记忆"] == {"name": "生活记忆", "count": 2, "spaces": ["life"]}
-    assert rows["不分空间的记忆"]["spaces"] == rows["核心画像"]["spaces"] == ["study", "life"]
-    for sp in ("study", "life"):                                          # 页面写的和召回真实用的规则一致
-        shown = sum(r["count"] for n, r in rows.items() if n.endswith("记忆") and sp in r["spaces"])
-        assert shown == len(store.select(spaces=list(visible(sp))))
-    assert rows["知识点和误解"]["spaces"] == ["study"]
+    assert rows["生活记忆"] == {"name": "生活记忆", "count": 2, "how": {"study": "few", "life": "main"}}
+    assert rows["通用记忆"]["how"] == {"study": "main", "life": "main"} and rows["通用画像"]["how"]["life"] == "always"
+    assert rows["学习画像"]["how"] == {"study": "always", "life": "none"}
+    assert rows["知识点和误解"]["how"] == {"study": "main", "life": "none"}
+    q = quota("study", memory.recall_k)                                   # 页面写的名额和召回真实用的一致
+    assert v["quota"] == {"main": q["main"], "few": q["life"]}
 
 
 def test_protocol_is_read_only_and_hides_calendar_secrets(tmp_path):

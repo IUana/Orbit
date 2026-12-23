@@ -1,12 +1,11 @@
-// 侧栏（D71 ②）：页面导航、空间（点一下就切换）、历史会话（只读）、左下角设置与连接状态。
+// 侧栏（D71 ②）：页面导航、历史会话（只读）、左下角设置与连接状态。
 import { $, dayKey, h, icon, shortTime, when } from './dom.js';
 import { on, request, state } from './gw.js';
 import { isViewingArchive, loadHistory, proactiveLabel, sys } from './chat.js';
-import { SPACES, currentSpace, onSpace, switchSpace } from './space.js';
 
 const PAGES = { chat: ['对话', 'chat'], goals: ['目标', 'target'], kb: ['知识库', 'book'], labels: ['论文标注', 'tag'],
   tasks: ['任务', 'tasks'], profile: ['我的画像', 'person'], memory: ['记忆', 'memory'] };
-const SHARED = ['tasks', 'profile', 'memory'];         // 两个空间都有的页面
+const GROUPS = [['chat'], ['goals', 'kb', 'labels'], ['tasks', 'profile', 'memory']];
 let shown = 'chat';
 let showPage = () => {};
 
@@ -17,23 +16,13 @@ export function initSidebar(pageSwitcher) {
   $('#settings-btn').addEventListener('click', () => showPage('settings'));
   $('#sessions-refresh').replaceChildren(icon('refresh', 14));
   $('#sessions-refresh').addEventListener('click', () => loadSessions());
-  renderSpaces();
 }
 
-// 上半截是这个空间自己的页面，下半截两个空间都有
 function renderNav() {
-  const own = SPACES[currentSpace()].pages;
-  $('#nav-pages').replaceChildren(...own.map((p) => navItem(p, ...PAGES[p])), h('div', { class: 'nav-gap' }),
-    ...SHARED.filter((p) => !own.includes(p)).map((p) => navItem(p, ...PAGES[p])));
+  $('#nav-pages').replaceChildren(...GROUPS.flatMap((g, i) => [
+    i ? h('div', { class: 'nav-gap' }) : null, ...g.map((p) => navItem(p, ...PAGES[p]))]).filter(Boolean));
   markPage(shown);
 }
-
-onSpace((space) => {
-  renderNav();
-  renderSpaces();
-  // 正开着的页面不属于新空间（比如知识库 → 生活）：回到对话
-  if (shown !== 'settings' && !SHARED.includes(shown) && !SPACES[space].pages.includes(shown)) showPage('chat');
-});
 
 function navItem(page, label, ic) {
   return h('button', { class: 'nav-item', dataset: { page }, onclick: () => {
@@ -64,20 +53,6 @@ export function markPage(page) {
   shown = page;
   for (const b of document.querySelectorAll('.nav-item')) b.classList.toggle('active', b.dataset.page === page);
   $('#settings-btn').classList.toggle('active', page === 'settings');
-}
-
-function renderSpaces() {
-  const cur = currentSpace();
-  const box = $('#spaces');
-  box.dataset.on = cur;
-  box.replaceChildren(h('span', { class: 'thumb' }), ...Object.entries(SPACES).map(([id, s]) => h('button', {
-    type: 'button', 'aria-pressed': String(id === cur), title: id === cur ? `现在在${s.label}空间` : `切换到${s.label}空间`,
-    onclick: async () => {
-      try {
-        const text = await switchSpace(id);
-        if (text && currentSpace() !== id) sys(text);      // 换成了不用说，整个界面都变了；没换成才解释为什么
-      } catch (e) { sys(e.message, true); }
-    } }, icon(s.icon, 16), h('span', { text: s.label }))));
 }
 
 // 历史会话按天分组（D72 后续）：一条 = 一个主会话文件。换会话的规则在网关（/new、空闲 4 小时、跨凌晨 4 点），
@@ -124,7 +99,6 @@ export async function loadSessions() {
 
 function renderStatus() {
   const st = state.status;
-  renderSpaces();
   const conn = $('#conn');
   conn.className = `conn ${state.connected ? 'ok' : 'off'}`;
   $('#conn-text').textContent = state.connected ? (st.feishu ? '已连接 · 飞书在线' : '已连接') : (conn.dataset.text || '未连接');

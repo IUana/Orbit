@@ -26,12 +26,34 @@ DEFAULT_BLOCKS = [
      "主动推送与推荐偏好（如关注主题、屏蔽主题、早报风格、打扰节奏）。建议按“键：值”分行写，"
      "例如：关注主题：... / 屏蔽主题：... / 早报偏好：... / 打扰节奏：...。"
      "硬安全边界由代码控制，不在此覆盖；严禁写入密钥/Token/密码或公司内部信息。"),
+    ("study_profile", "", 800,
+     "只在学习、科研、写代码、求职时用得上的稳定信息：水平、目标、怎么讲他听得进去。"
+     "两边都用得上的写进 user_profile。严禁写入密钥/Token/密码或公司内部信息。"),
+    ("life_profile", "", 800,
+     "只在日常办事时用得上的稳定信息：作息、饮食、花钱和出行习惯、家人的重要日子。"
+     "两边都用得上的写进 user_profile。严禁写入密钥/Token/密码或公司内部信息。"),
 ]
+# 画像分三部分（D79）：通用的常驻 system prompt；学习、生活两块跟着每句话的主次放进 <context>（system prompt 不随轮次变，不变量 2）
+SIDE_BLOCKS = {"study": "study_profile", "life": "life_profile"}
+
+
+def render_side_profile(store, lead: str | None) -> str:
+    """这句话以哪边为主，就带哪边的画像块；两边都相关就都带，判断不出来就都不带。空块不占地方。"""
+    out = []
+    for side, label in SIDE_BLOCKS.items():
+        value = (store.block(label) or {}).get("value", "").strip()
+        if value and lead in (side, "both"):
+            out.append(f'<block label="{label}">\n{value}\n</block>')
+    return "\n".join(out)
 
 
 def render_core(blocks: list[dict]) -> str:
     parts = ["<core_memory>\n下面是你对用户的核心记忆，每次对话都可见。"]
     for b in blocks:
+        if b["label"] in SIDE_BLOCKS.values():       # 内容在 <context> 里按需出现，这里只说明有这一块、写什么
+            parts.append(f'<block label="{b["label"]}" limit="{b["limit_chars"]}">\n<description>{b["description"]}'
+                         f'内容只在相关的消息里随 context 出现。</description>\n</block>')
+            continue
         parts.append(f'<block label="{b["label"]}" chars="{len(b["value"])}/{b["limit_chars"]}">\n'
                      f'<description>{b["description"]}</description>\n<value>\n{b["value"] or "（空）"}\n</value>\n</block>')
     parts.append("</core_memory>")

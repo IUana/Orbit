@@ -1,5 +1,5 @@
 /* Orbit 桌面界面（D78）。颜色从标志来：星球的雾蓝、墨线的深灰，底色是偏冷的白；深色模式是夜空的深蓝灰。
-   两个空间各有一套强调色（学习 = 星球蓝，生活 = 苔绿），由 body[data-space] 切换，其余 token 共用。
+   强调色只有一套星球蓝（D79）；--study / --life 只用来标记一条内容属于哪边（轨道图、摘要、参考的记忆）。
    拉丁文和数字的标题用 Newsreader（和个人网站同一款，assets/fonts，OFL），中文标题用雅黑细体：系统宋体在大字号下太细。
    --bg 要和 main.js 里标题栏叠加按钮的底色一致。 */
 @font-face { font-family: "Newsreader"; src: url("assets/fonts/newsreader-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: block; unicode-range: U+0000-024F, U+2018-201D, U+2026; }
@@ -16,10 +16,6 @@
   --serif: var(--display);
   color-scheme: light;
 }
-body[data-space="life"] {
-  --side: #f4f6ef; --side-hover: #eaeee1; --side-active: #dfe6d2; --line: #e4e8dc; --hair: #c8cfba; --code: #f5f7f0;
-  --accent: #56702a; --accent-soft: #edf2e0; --user: #e9f0da; --user-text: #232d10;
-}
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #111823; --side: #0c121b; --side-hover: #18212e; --side-active: #212d3d;
@@ -30,10 +26,6 @@ body[data-space="life"] {
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 14px 36px -8px rgba(0, 0, 0, .5);
     color-scheme: dark;
   }
-  body[data-space="life"] {
-    --side: #0d1315; --side-hover: #182120; --side-active: #243029; --line: #26312f; --hair: #40504a; --code: #0d1315;
-    --accent: #adc772; --accent-soft: #27311b; --accent-text: #141b08; --user: #2c3a1b; --user-text: #eef5df;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -43,8 +35,6 @@ body {
   font: 15px/1.7 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-/* 换空间时整个界面一起换色，慢一点，让人看见“换了个地方” */
-body, #side, main, .space-switch .thumb, .send, .bubble.user { transition: background-color .5s var(--ease), color .5s var(--ease), border-color .5s var(--ease); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 ::selection { background: color-mix(in srgb, var(--accent) 26%, transparent); }
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -97,13 +87,6 @@ textarea { resize: vertical; }
 @media (prefers-color-scheme: dark) { .mark { background-image: url("assets/orbit-mark-dark.png"); } }
 .brand-logo { width: 36px; height: 36px; margin-left: -2px; }
 .brand { font-family: var(--display); font-size: 24px; font-weight: 400; line-height: 1; padding-bottom: 3px; }
-/* 空间开关：两个并排，滑块停在当前空间上 */
-.space-switch { position: relative; display: grid; grid-template-columns: 1fr 1fr; margin: 6px 0 14px; padding: 3px; border-radius: 13px; background: var(--side-active); }
-.space-switch .thumb { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 10px; background: var(--card); box-shadow: 0 1px 3px rgba(20, 32, 48, .14); transition: transform .42s var(--ease), background-color .5s var(--ease); }
-.space-switch[data-on="life"] .thumb { transform: translateX(100%); }
-.space-switch button { position: relative; display: flex; align-items: center; justify-content: center; gap: 7px; border: 0; background: none; border-radius: 10px; padding: 7px 0; font-size: 14.5px; color: var(--muted); }
-.space-switch button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
-.space-switch button:hover { color: var(--text); }
 .side-section { display: flex; flex-direction: column; gap: 1px; }
 .side-section.scroll { flex: 1; min-height: 0; overflow-y: auto; margin-right: -8px; padding-right: 8px; }
 .side-head { display: flex; align-items: center; justify-content: space-between; padding: 20px 10px 6px; font-size: 12.5px; color: var(--faint); }
@@ -138,13 +121,14 @@ body { background: var(--side); }
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); border-top-left-radius: 20px; }
 .top { height: 60px; flex: none; display: flex; align-items: center; justify-content: center; padding: 0 146px; }
 .top-logo { width: 30px; height: 30px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line); flex: none; }
-/* 顶栏：现在在哪个空间、这个空间眼下有什么事 */
-.space-bar { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 13.5px; }
-.space-bar .name { color: var(--accent); font-weight: 600; white-space: nowrap; }
-.space-bar .today { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
-.space-bar .today button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; border: 0; background: none; border-radius: 8px; padding: 3px 8px; color: var(--muted); }
-.space-bar .today button:hover { background: var(--side-hover); color: var(--text); }
-.space-bar .today .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 顶栏：眼下的事，学习一条、生活一条 */
+.top-bar { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 13.5px; }
+.digest { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
+.digest button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; border: 0; background: none; border-radius: 8px; padding: 3px 8px; color: var(--muted); }
+.digest button.study svg, .welcome-today button.study svg { color: var(--study); }
+.digest button.life svg, .welcome-today button.life svg { color: var(--life); }
+.digest button:hover { background: var(--side-hover); color: var(--text); }
+.digest .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page { display: none; flex: 1; min-height: 0; flex-direction: column; }
 .page.active { display: flex; }
 .page-inner { width: min(980px, 100%); margin: 0 auto; padding: 4px 32px 40px; overflow-y: auto; flex: 1; }
@@ -194,7 +178,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .tools-detail .bad { color: var(--bad); }
 .tools-detail code { font-size: 11.5px; color: var(--faint); background: none; }
 
-/* 空白对话页：标语 + 这个空间眼下的事 + 三句可以直接说的话 */
+/* 空白对话页：标语 + 眼下的事 + 几句可以直接说的话 */
 .welcome { margin: 11vh auto 0; width: min(560px, 100%); }
 .welcome-logo { width: 74px; height: 74px; margin-left: -8px; display: block; }
 .welcome h2 { font-family: var(--display); font-weight: 300; font-size: 29px; line-height: 1.5; margin: 18px 0 8px; text-wrap: balance; }
@@ -538,18 +522,26 @@ button.link { border: none; background: none; padding: 0; color: var(--accent); 
 .orbit canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; border-radius: 16px; }
 .orbit canvas:focus-visible { outline-offset: -3px; }
 .orbit canvas.on-node { cursor: pointer; } .orbit canvas.dragging { cursor: grabbing; }
-.orbit-layers { position: absolute; left: 0; bottom: 0; width: 262px; margin: 0; padding: 0; list-style: none; }
-.orbit-layers button { display: grid; grid-template-columns: 14px 1fr auto 18px; align-items: center; gap: 2px 10px; width: 100%; border: 0; border-top: 1px solid var(--line); background: none; padding: 8px 4px; text-align: left; color: var(--text); font-size: 14px; }
+.orbit-side { position: absolute; right: 0; top: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; pointer-events: none; }
+.orbit-side > * { pointer-events: auto; }
+.orbit-zoom, .orbit-layers, .orbit-note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.orbit-zoom { display: flex; align-items: center; gap: 2px; padding: 3px; }
+.orbit-zoom .scale { min-width: 44px; padding-right: 8px; text-align: right; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.orbit-layers { margin: 0; padding: 5px; list-style: none; }
+.orbit-layers button { display: grid; grid-template-columns: 14px 1fr auto 16px; align-items: center; gap: 0 9px; width: 178px; border: 0; border-radius: 8px; background: none; padding: 6px 8px; text-align: left; color: var(--text); font-size: 13.5px; }
 .orbit-layers button:hover { background: var(--side); }
-.orbit-layers small { grid-column: 2 / -1; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
-.orbit-layers .n { font: 400 18px/1 var(--display); }
-.orbit-layers .ring { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center; }
-.orbit-layers .ring::after { content: ""; border-radius: 50%; background: currentColor; width: calc(2px + var(--d) * 1px); height: calc(2px + var(--d) * 1px); }
+.orbit-layers .n { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.orbit-layers .icon { color: var(--muted); }
+.orbit-layers .ring { justify-self: center; border-radius: 50%; background: currentColor; width: calc(3px + var(--d) * 1.6px); height: calc(3px + var(--d) * 1.6px); }
 .orbit-layers .off { color: var(--faint); } .orbit-layers .off .name { text-decoration: line-through; }
-.orbit-zoom { position: absolute; right: 0; top: 0; display: flex; gap: 2px; }
+.orbit-note { position: absolute; left: 0; bottom: 0; width: 262px; padding: 11px 14px 12px; font-size: 13px; }
+.orbit-note .key { display: flex; gap: 16px; } .orbit-note .key span { display: inline-flex; align-items: center; gap: 6px; } .orbit-note b { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.orbit-note i { width: 8px; height: 8px; border-radius: 50%; background: var(--text); } .orbit-note i.study { background: var(--study); } .orbit-note i.life { background: var(--life); }
+.orbit-note p { margin: 7px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
 .orbit-tip { position: absolute; z-index: 2; max-width: 300px; background: var(--text); color: var(--bg); border-radius: 10px; padding: 8px 12px; font-size: 13px; line-height: 1.55; pointer-events: none; overflow-wrap: anywhere; }
 .orbit-tip small { display: block; opacity: .75; font-size: 12px; }
-.orbit-panel { position: absolute; right: 0; bottom: 0; width: 320px; max-height: calc(100% - 48px); overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 14px 18px 16px; font-size: 14px; }
+.orbit-panel { position: absolute; left: 0; bottom: 0; width: 320px; max-height: 100%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 14px 18px 16px; font-size: 14px; }
+.orbit-panel.right { left: auto; right: 0; max-height: calc(100% - 216px); }
 .orbit-panel header { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
 .orbit-panel header .icon-btn { margin-left: auto; margin-right: -6px; }
 .orbit-panel .full { margin: 4px 0 10px; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
@@ -559,7 +551,8 @@ button.link { border: none; background: none; padding: 0; color: var(--accent); 
 .orbit-panel li button:hover { background: var(--side); }
 .orbit-panel li i { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
 .orbit-panel li i.study { background: var(--study); } .orbit-panel li i.life { background: var(--life); }
-.orbit.narrow .orbit-layers { width: 100%; display: flex; justify-content: center; gap: 6px; }
-.orbit.narrow .orbit-layers button { border: 0; border-radius: 9px; gap: 6px; padding: 7px 9px; }
-.orbit.narrow .orbit-layers small { display: none; }
-.orbit.narrow .orbit-panel { width: 280px; bottom: 44px; max-height: calc(100% - 92px); }
+.orbit.narrow .orbit-side { inset: 0; }
+.orbit.narrow .orbit-layers { position: absolute; left: 0; right: 0; bottom: 0; width: max-content; margin: 0 auto; display: flex; padding: 3px; }
+.orbit.narrow .orbit-layers button { width: auto; gap: 6px; padding: 5px 9px; }
+.orbit.narrow .orbit-note { display: none; }
+.orbit.narrow .orbit-panel { width: 280px; bottom: 48px; max-height: calc(100% - 96px); }
