@@ -67,7 +67,7 @@ def _feed(tui, msgs):
 def test_stream_tools_and_reply_are_committed_in_order(tmp_path):
     tui = _tui(tmp_path)
     asyncio.run(tui.submit("我记了几笔账？"))
-    assert tui.client.sent == [{"type": "input", "text": "我记了几笔账？"}] and tui.view.running
+    assert [(m["type"], m["text"]) for m in tui.client.sent] == [("input", "我记了几笔账？")] and tui.view.running
     _feed(tui, [
         {"type": "delta", "kind": "thinking", "text": "想一想"},
         {"type": "delta", "kind": "text", "text": "我先查一下。"},
@@ -158,12 +158,9 @@ def test_can_type_while_running_and_answer_approval_inline(tmp_path):
     assert tui.view.approval is not None
     asyncio.run(tui.answer("y"))
     assert {"type": "approval", "id": "a1", "choice": "once"} in tui.client.sent and tui.view.approval is None
-    asyncio.run(tui.submit("顺便看看这个月汇总"))                       # 运行中继续输入：照常发给网关（steering）
-    assert tui.client.sent[-1] == {"type": "input", "text": "顺便看看这个月汇总"}
     asyncio.run(tui.stop())
     assert tui.client.sent[-1] == {"type": "stop"}
-    out = _text(tui.emitted)
-    assert "已允许一次" in out and "顺便看看这个月汇总" in out
+    assert "已允许一次" in _text(tui.emitted)
 
 
 def test_ctrl_c_clears_then_stops_then_exits(tmp_path):

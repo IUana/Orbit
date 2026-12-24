@@ -103,6 +103,15 @@ def approval_panel(summary: str, theme: dict) -> Panel:
     return Panel(summary, title="需要审批", title_align="left", border_style=theme["approval_border"])
 
 
+def choice_panel(text: str, options: list[str], selected: int, theme: dict) -> Panel:
+    """任务还在跑时又发了一条（D82）：列出两种处理方式，选中的那行高亮。"""
+    preview = text if len(text) <= 200 else text[:200] + "…"
+    rows = [Text(f"{'›' if i == selected else ' '} [{i + 1}] {o}", style=f"bold {theme['accent']}" if i == selected else "")
+            for i, o in enumerate(options)]
+    return Panel(Group(Text(preview, style=theme["muted"]), Text(""), *rows), title="任务还在运行，这条消息怎么处理？",
+                 title_align="left", border_style=theme["approval_border"])
+
+
 def card_panel(title: str, body: str, buttons: list[str], theme: dict) -> Panel:
     """确认卡片（D64）：贴在对话流里；按键提示在状态栏。"""
     parts = [Markdown(body or "（空）")]
@@ -112,4 +121,4 @@ def card_panel(title: str, body: str, buttons: list[str], theme: dict) -> Panel:
 
 
 __all__ = ["THEMES", "load_theme", "user_block", "assistant_block", "tool_block", "proactive_panel",
-           "late_panel", "approval_panel", "card_panel"]
+           "late_panel", "approval_panel", "choice_panel", "card_panel"]

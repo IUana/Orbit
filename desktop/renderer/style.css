@@ -400,7 +400,7 @@ table.runs th { color: var(--muted); font-weight: 500; }
 
 /* ---------- 知识库 ---------- */
 .split { display: flex; gap: 20px; flex: 1; min-height: 0; }
-#kb-list, #goals-list, #judgments-list { width: 330px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
+#kb-list, #goals-list, #judgments-list, #trace-list { width: 330px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
 .spot { border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
 .spot:hover { background: var(--side); }
 .spot.active { background: var(--side-active); }
@@ -408,11 +408,63 @@ table.runs th { color: var(--muted); font-weight: 500; }
 .spot-top .title { flex: 1; min-width: 0; font-size: 14.5px; }
 .spot-top .lvl { font-size: 12px; color: var(--muted); }
 .spot-meta { display: flex; gap: 6px; margin-top: 2px; }
-#kb-detail, #goals-detail, #judgments-detail { flex: 1; min-width: 0; overflow-y: auto; border-left: 1px solid var(--line); padding: 4px 8px 20px 32px; }
-#kb-detail h2, #goals-detail h2, #judgments-detail h2 { margin: 0 0 8px; font: 300 26px/1.4 var(--display); }
-#kb-detail .meta, #goals-detail .meta, #judgments-detail .meta { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 13px; }
-#kb-detail h4, #goals-detail h4, #judgments-detail h4 { display: flex; align-items: center; gap: 6px; margin: 22px 0 6px; color: var(--muted); font-size: 14px; }
+#kb-detail, #goals-detail, #judgments-detail, #trace-detail { flex: 1; min-width: 0; overflow-y: auto; border-left: 1px solid var(--line); padding: 4px 8px 20px 32px; }
+#kb-detail h2, #goals-detail h2, #judgments-detail h2, #trace-detail h2 { margin: 0 0 8px; font: 300 26px/1.4 var(--display); }
+#kb-detail .meta, #goals-detail .meta, #judgments-detail .meta, #trace-detail .meta { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 13px; }
+#kb-detail h4, #goals-detail h4, #judgments-detail h4, #trace-detail h4 { display: flex; align-items: center; gap: 6px; margin: 22px 0 6px; color: var(--muted); font-size: 14px; }
 .events { margin: 0; padding-left: 1.2em; font-size: 13.5px; }
+
+/* 执行轨迹（D82）：条的颜色只用一套强调色的深浅加中性灰，每行都写着是什么，不靠颜色认；红色只给出错 */
+.page-head #trace-tools { flex: 1; }
+.tr-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.tr { border: none; background: transparent; text-align: left; padding: 9px 12px; border-radius: 12px; }
+.tr:hover { background: var(--side); }
+.tr.active { background: var(--side-active); }
+.tr .title { font-size: 14.5px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.pill.live { color: var(--accent); }
+#trace-list .btn { align-self: flex-start; margin-top: 8px; text-align: left; }
+#trace-detail h2.tr-title { font-size: 21px; overflow-wrap: anywhere; }
+#trace-detail .meta { flex-wrap: wrap; }
+.k-run, .k-cron, .k-brief, .k-goal, .k-judgment, .k-card, .k-venues, .k-ws { background: var(--hair); }
+.k-step { background: var(--accent); }
+.k-tool { background: color-mix(in srgb, var(--accent) 45%, var(--bg)); }
+.k-approval { background: repeating-linear-gradient(135deg, var(--faint) 0 2px, transparent 2px 5px); }
+.k-memory, .k-other { background: var(--line); }
+.k-steered, .k-compaction { background: var(--text); }
+.k-error { background: var(--bad); }
+.tr-share { margin: 0 0 18px; }
+.tr-strip { display: flex; gap: 2px; height: 10px; }
+.tr-strip i { min-width: 2px; border-radius: 3px; flex-basis: 0; }
+.tr-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13.5px; }
+.tr-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.tr-row { display: grid; grid-template-columns: minmax(150px, 34%) 1fr 92px; gap: 12px; align-items: center; width: 100%; border: 0; background: none; text-align: left; font: inherit; font-size: 13.5px; color: var(--text); padding: 5px 6px; border-radius: 8px; }
+.tr-row.can { cursor: pointer; }
+.tr-row.can:hover { background: var(--side); }
+.tr-row.head { color: var(--faint); font-size: 12px; padding-bottom: 2px; }
+.tr-axis { display: flex; justify-content: space-between; }
+.tr-row .num, .tr-usage .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tr-row > .num { color: var(--muted); font-size: 12.5px; }
+.tr-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.tr-name > span { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.tr-name .icon, .tr-name .gap { flex: none; width: 13px; color: var(--faint); transition: transform .15s var(--ease); }
+.tr-row[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.tr-name code { font: 12px/1.5 Consolas, monospace; color: var(--muted); background: none; padding: 0; }
+.tr-name em { font-style: normal; font-size: 12px; color: var(--warn); }
+.s-error .tr-name em { color: var(--bad); }
+.s-running .tr-name em { color: var(--accent); }
+.tr-track { position: relative; height: 12px; background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; }
+.tr-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.s-error .tr-track i { background: var(--bad); }
+.tr-parts { margin: 2px 0 10px 24px; padding: 8px 14px 10px; background: var(--code); border-radius: 10px; font-size: 13px; }
+.tr-parts b { display: block; margin-top: 4px; font-weight: 500; color: var(--muted); font-size: 12.5px; }
+.tr-parts pre, .tr-text, .tr-more pre { margin: 2px 0 6px; font: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
+.tr-text { font-size: 14px; max-width: 46em; }
+.tr-more { margin-top: 10px; font-size: 13px; }
+.tr-more summary { cursor: pointer; color: var(--muted); }
+.tr-usage { border-collapse: collapse; font-size: 13.5px; }
+.tr-usage th { font-weight: 400; color: var(--muted); text-align: left; }
+.tr-usage th, .tr-usage td { padding: 4px 22px 4px 0; border-bottom: 1px solid var(--line); }
+.tr-log { font-size: 13px; overflow-wrap: anywhere; }
 
 /* ---------- 设置 ---------- */
 .group { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px; margin-bottom: 14px; }
@@ -469,7 +521,7 @@ table.runs th { color: var(--muted); font-weight: 500; }
   .field { grid-template-columns: 1fr; }
   .field .help { grid-column: 1; }
   .split { flex-direction: column; }
-  #kb-list, #goals-list, #judgments-list { width: auto; max-height: 40vh; }
+  #kb-list, #goals-list, #judgments-list, #trace-list { width: auto; max-height: 40vh; }
   .jd-sides { grid-template-columns: 1fr; }
   .jd-sides > section + section { border-left: none; padding-left: 0; }
 }

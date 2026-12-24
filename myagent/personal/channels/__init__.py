@@ -10,6 +10,9 @@ from dataclasses import dataclass
 class Inbound:
     channel: str
     text: str
+    if_busy: str = "steer"      # 这条到的时候任务还在跑怎么办（D82）：steer 插进这一轮 / queue 排到下一轮 / interrupt 打断当前任务
+    ref: str = ""               # 客户端给的编号：排队的消息真的开始处理时，按它告诉客户端是哪一条
+    interrupted: bool = False   # 用户打断了上一个任务来说这句（网关自己标）：开始这一轮时告诉模型
 
 
 class FakeChannel:

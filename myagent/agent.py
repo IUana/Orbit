@@ -105,6 +105,7 @@ class Agent:
                 reply = await self.llm.stream(self.context(), schemas,
                                               on_delta=lambda kind, text: self.emit("delta", kind=kind, text=text))
                 self.last_prompt_tokens = reply.prompt_tokens or 0
+                self.emit("step_end", step=step, prompt_tokens=self.last_prompt_tokens)
                 # 接触过不可信内容之后的回复打上 tainted：episode 摘要不会把它当成可信内容记下来
                 self.session.add_message(reply.message, **({"tainted": True} if self.run_state["tainted"] else {}))
                 self.unanswered.clear()     # 模型看过这些话之后给出了完整的一步，不算没人理
@@ -165,6 +166,7 @@ class Agent:
         for hook in self.hooks["before_tool"]:
             reason = await maybe_await(hook(tool, args))  # 审批可能要等飞书卡片，所以允许 async
             if reason:
+                self.emit("tool_blocked", name=name, args=args, reason=reason)
                 return f"调用被拦截: {reason}", True
         self.emit("tool_start", name=name, args=args)
         token = PROGRESS.set(lambda **data: self.emit("tool_progress", name=name, **data))   # 只给人看，不进日志

@@ -4,8 +4,8 @@ import { on, request, state } from './gw.js';
 import { isViewingArchive, loadHistory, proactiveLabel, sys } from './chat.js';
 
 const PAGES = { chat: ['对话', 'chat'], goals: ['目标', 'target'], judgments: ['判断', 'scale'], kb: ['知识库', 'book'], labels: ['论文标注', 'tag'],
-  tasks: ['任务', 'tasks'], profile: ['我的画像', 'person'], memory: ['记忆', 'memory'] };
-const GROUPS = [['chat'], ['goals', 'judgments', 'kb', 'labels'], ['tasks', 'profile', 'memory']];
+  tasks: ['任务', 'tasks'], profile: ['我的画像', 'person'], memory: ['记忆', 'memory'], trace: ['执行轨迹', 'trace'] };
+const GROUPS = [['chat'], ['goals', 'judgments', 'kb', 'labels'], ['tasks', 'profile', 'memory', 'trace']];
 let shown = 'chat';
 let showPage = () => {};
 

@@ -207,6 +207,7 @@ class Tracer:
         self.clock = clock
         self.max_bytes = max_bytes
         self._lock = threading.Lock()
+        self.open: dict[str, dict] = {}      # 还没结束的 span（结束时才落盘）：轨迹页靠它显示正在跑的任务
 
     @staticmethod
     def new_trace_id() -> str:
@@ -278,6 +279,8 @@ class Tracer:
         t_tok = TRACE_ID.set(tid)
         s_tok = SPAN_ID.set(sid)
         t0 = time.perf_counter()
+        self.open[sid] = {"trace_id": tid, "span_id": sid, "parent_span_id": psid, "kind": kind, "name": name,
+                          "status": "running", "start": float(self.clock.time()), "attrs": handle.attrs}
         try:
             yield handle
         except asyncio.CancelledError:
@@ -289,6 +292,7 @@ class Tracer:
             raise
         finally:
             dur = (time.perf_counter() - t0) * 1000.0
+            self.open.pop(sid, None)
             self.record_span(
                 kind,
                 name,
@@ -304,14 +308,36 @@ class Tracer:
             TRACE_ID.reset(t_tok)
 
     def agent_event_hook(self, *, trace_id: str | None = None, parent_span_id: str | None = None):
-        """返回挂载到 Agent.on('event', ...) 的回调，追踪 step / tool / compaction / hook_error。"""
+        """返回挂载到 Agent.on('event', ...) 的回调，追踪 step / tool / compaction / hook_error。
+
+        一步 = 一次模型调用，结束时才记（D82）：以前在开始时记一条、耗时恒为 0，看不出时间花在模型还是工具上。"""
         active_tools: dict[str, list[tuple[str, float, str]]] = {}
+        steps: dict[str, float] = {}         # 正在等模型的那一步 → 开始时刻
 
         def on_event(type_: str, data: dict) -> None:
             tid = trace_id or TRACE_ID.get() or self.new_trace_id()
             psid = parent_span_id if parent_span_id is not None else SPAN_ID.get()
             if type_ == "step_start":
-                self.record_span("step", f"step:{data.get('step')}", trace_id=tid, parent_span_id=psid)
+                steps[f"step:{data.get('step')}"] = time.perf_counter()
+            elif type_ == "step_end":
+                name = f"step:{data.get('step')}"
+                self.record_span("step", name, trace_id=tid, parent_span_id=psid,
+                                 duration_ms=(time.perf_counter() - steps.pop(name, time.perf_counter())) * 1000.0,
+                                 attrs={"prompt_tokens": data.get("prompt_tokens") or 0})
+            elif type_ == "agent_end":       # 被中断或模型出错：没等到结果的步骤和工具也记下来，不然轨迹里就像没发生过
+                for name, t0 in steps.items():
+                    self.record_span("step", name, trace_id=tid, parent_span_id=psid, status="cancelled",
+                                     duration_ms=(time.perf_counter() - t0) * 1000.0)
+                for name, stack in active_tools.items():
+                    for sid, t0, args_preview in stack:
+                        self.record_span("tool", name, trace_id=tid, parent_span_id=psid, span_id=sid, status="cancelled",
+                                         duration_ms=(time.perf_counter() - t0) * 1000.0, attrs={"args": args_preview})
+                steps.clear()
+                active_tools.clear()
+            elif type_ == "tool_blocked":
+                self.record_span("tool", str(data.get("name") or "unknown"), trace_id=tid, parent_span_id=psid, status="blocked",
+                                 attrs={"args": json.dumps(data.get("args") or {}, ensure_ascii=False)[:160],
+                                        "preview": str(data.get("reason") or "")[:160]})
             elif type_ == "tool_start":
                 tname = str(data.get("name") or "unknown")
                 args_preview = json.dumps(data.get("args") or {}, ensure_ascii=False)[:160]
@@ -375,8 +401,18 @@ class Tracer:
     def read_spans(self, limit: int = 500) -> list[dict]:
         return self._read_jsonl(self.trace_path, limit)
 
+    def all_spans(self) -> list[dict]:
+        """留着的全部 span，包括轮转出去的那一份（两份合计最多约 10 MB）。"""
+        return [s for p in (self.trace_path.with_name(self.trace_path.name + ".1"), self.trace_path)
+                for s in self._read_jsonl(p, 10 ** 9)]
+
     def get_trace(self, trace_id: str) -> list[dict]:
-        return [s for s in self.read_spans(limit=2000) if s.get("trace_id") == trace_id]
+        return [s for s in self.all_spans() if s.get("trace_id") == trace_id]
+
+    def trace_logs(self, trace_id: str, limit: int = 10) -> list[dict]:
+        """这次执行期间的告警和报错日志。"""
+        return [e for e in self._read_jsonl(self.events_path, 10 ** 9)
+                if e.get("trace_id") == trace_id and e.get("level") in ("WARNING", "ERROR", "CRITICAL")][-limit:]
 
     def recent_traces(self, limit: int = 10) -> list[dict]:
         spans = self.read_spans(limit=1000)

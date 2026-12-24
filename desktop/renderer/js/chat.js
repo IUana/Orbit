@@ -182,6 +182,7 @@ export async function loadHistory(session = null) {
   more = res.more;
   lastTs = last;
   if (session) archiveBar.querySelector('.when').textContent = res.items.length ? when(res.items[0].ts) : '';
+  if (!session && turn) list.append(...[turn.bubble?.row, turn.status].filter(Boolean));      // 任务还在跑：接着显示进度和流式正文
   if (!session) for (const a of pendingApprovals) list.append(a);    // 切回来时没处理的审批还在
   if (!session && queued.length) { for (const t of queued.splice(0)) list.append(systemLine(t)); }
   requestAnimationFrame(() => toBottom(true));
@@ -243,7 +244,7 @@ function ensureBubble(t) {
   if (!t.bubble) {
     const b = h('div', { class: 'bubble ai' });
     t.bubble = { row: h('div', { class: 'row ai' }, b), box: b };
-    list.insertBefore(t.bubble.row, t.status);
+    if (t.status.isConnected) list.insertBefore(t.bubble.row, t.status);      // 正在看旧会话时先不插，回来时由 loadHistory 接上
   }
   return t.bubble;
 }
@@ -333,7 +334,7 @@ on('tool_start', (msg) => {
   settleBubble(t);
   t.tools.push(msg.name || '?');
   setStatus(t, `正在${verb(msg.name)}…`);
-  list.append(t.status);
+  if (!viewing) list.append(t.status);
   toBottom();
 });
 on('tool_end', (msg) => {
@@ -359,6 +360,7 @@ on('interim', (msg) => {
   finalize(msg.text || '');
 });
 on('reply', (msg) => {
+  if (msg.running) { if (msg.text) addLive(assistantBubble(msg.text)); return; }     // 任务跑着时发的斜杠命令回话了，这一轮还没结束
   if (!msg.text && !turn) { setRunning(false); return; }
   if (turn && !turn.firstBubble && msg.text) {
     const b = ensureBubble(turn);

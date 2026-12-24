@@ -12,11 +12,12 @@ import { applyTheme, loadSettings, savedTheme } from './settings.js';
 import { draftInChat, initSidebar, markPage, openPage } from './sidebar.js';
 import { initHomeBar, refreshHome } from './home.js';
 import { loadTasks } from './tasks.js';
+import { loadTrace } from './trace.js';
 import { playWelcome, welcomeReady, welcomeStatus } from './welcome.js';
 import { checkWizard } from './wizard.js';
 import { icon } from './dom.js';
 
-const loaders = { tasks: loadTasks, goals: loadGoals, judgments: loadJudgments, profile: loadProfile, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
+const loaders = { tasks: loadTasks, goals: loadGoals, judgments: loadJudgments, profile: loadProfile, memory: loadMemory, labels: loadLabels, kb: loadKb, trace: loadTrace, settings: loadSettings };
 let current = 'chat';
 
 function showPage(name) {
@@ -39,6 +40,8 @@ $('#send').replaceChildren(icon('send', 18));
 $('#to-bottom').replaceChildren(icon('down', 16));
 $('#tasks-refresh').replaceChildren(icon('refresh', 15), '刷新');
 $('#tasks-refresh').addEventListener('click', () => loadTasks().catch((e) => sys(e.message, true)));
+$('#trace-refresh').replaceChildren(icon('refresh', 15), '刷新');
+$('#trace-refresh').addEventListener('click', () => loadTrace().catch((e) => sys(e.message, true)));
 markPage('chat');
 
 on('welcome', async (msg) => {

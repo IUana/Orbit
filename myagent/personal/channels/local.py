@@ -1,7 +1,7 @@
 """本机渠道（D55）：常驻网关开一个只听 127.0.0.1 的 TCP 端口，`pa`（TUI / 子命令）作为客户端连上来。
 
 协议：每行一条 UTF-8 JSON。
-    客户端 → 网关：hello{token, client, proto} · input{text} · approval{id, choice} · card_action{card, index}
+    客户端 → 网关：hello{token, client, proto} · input{text, if_busy?, id?}（D82：if_busy = steer | queue | interrupt）· approval{id, choice} · card_action{card, index}
                    · stop · status · shutdown · ping
                    · settings_get · settings_set{changes} · config_file_get{name} · config_file_set{name, text}
                      · wizard_state · wizard_test_chat{provider, api_key, model?, base_url?} · wizard_test_embedding{同上}
@@ -9,8 +9,9 @@
                      · wizard_test_feishu{app_id, app_secret} · wizard_save_feishu{同上} · wizard_feishu_pair · wizard_feishu_status
                      · wizard_finish · kb_overview · kb_spot{id} · kb_graph
                      · profile_overview · profile_spot{id} · profile_calendar（D70：都可带 req，回复原样带回）
-                     · home（D79）· memory_graph（D78），都只读
-    网关 → 客户端：welcome{name, commands, status} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply
+                     · home（D79）· memory_graph（D78）· trace_overview{show, routine, limit} · trace_detail{id}（D82），都只读
+    网关 → 客户端：welcome{name, commands, status, features} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
+                   · queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
                    · card_result{card, text} · proactive{text, source, mirror} · input_returned{texts}（中断后退回输入框）
                    · notice{text} · status{...} · error{text} · bye
@@ -22,6 +23,7 @@
                    · kb_overview{root, exists, counts, spots} · kb_spot{id, title, level, retention, text, events} · kb_graph{nodes, edges}
                    · profile_overview{core, study, life, visibility} · profile_spot{events, prereqs} · profile_calendar{configured, days, error?}（D76，只读）
                    · home{items} · memory_graph{layers, spaces, nodes, links}（D78，只读）
+                   · trace_overview{traces, hidden, more} · trace_detail{…}（D82 执行轨迹页，只读）
 
 为什么每条连接都是网关里一个独立渠道（名字 local:N）：Gateway 按 origin 渠道回复、转发流式事件、发审批，
 连接就是渠道之后，“回复和审批只发给发起的那条连接”不用额外记账，审批答复也只能从这条连接回来（D55 ③）。
@@ -46,6 +48,7 @@ from . import Inbound
 log = logging.getLogger("myagent.local")
 
 PROTO = 1
+FEATURES = ["if_busy"]      # 客户端据此判断能不能让用户选“打断 / 排队”：连着更新前的网关时退回以前的插话
 MAX_LINE = 1 << 20
 HELLO_TIMEOUT = 5.0
 FORWARD_EVENTS = {"delta", "tool_start", "tool_progress", "tool_end", "compaction"}
@@ -180,9 +183,18 @@ class LocalConn:
         await self.flush()
 
     async def reply(self, text):
-        self.write({"type": "reply", "text": text})
-        self.write({"type": "status", **self.server.gateway.status_snapshot()})
+        # 任务跑着的时候也能发斜杠命令，它的回复不代表任务结束：不标出来，客户端会把还在跑的工具和待答的审批一起收掉
+        gw = self.server.gateway
+        running = gw.busy() and gw.origin == self.name and asyncio.current_task() is not gw.main_task
+        self.write({"type": "reply", "text": text, **({"running": True} if running else {})})
+        self.write({"type": "status", **gw.status_snapshot()})
         await self.flush()
+
+    def queue_changed(self, texts: list[str]):
+        self.write({"type": "queued", "texts": texts})
+
+    def turn_started(self, ref: str):
+        self.write({"type": "turn_started", "id": ref})
 
     async def send_refs(self, session: str, turn: int, count: dict):
         """D74 ⑦：刚才那一轮参考了几条记忆。桌面端挂在这一轮最后一条回复下面；TUI 不认识这个类型，忽略。"""
@@ -333,7 +345,7 @@ class LocalServer:
         """断开的连接如果不是正在运行的 run 的 origin，就从网关的渠道表里摘掉。
         收件箱里还有排队消息时先不摘：那些消息可能来自这条连接，处理时还要找得到它（回复会被静默丢弃）。"""
         gw = self.gateway
-        if not gw.inbox.empty():
+        if not gw.inbox.empty() or gw.followups:
             return
         for name, c in list(self.conns.items()):
             if c.closed and not (gw.busy() and gw.origin == name):
@@ -365,7 +377,7 @@ class LocalServer:
         conn = LocalConn(self, name, writer, "tui" if hello.get("client") in ("tui", "desktop") else "cmd")
         self.conns[name] = conn
         gw.channels[name] = conn
-        conn.write({"type": "welcome", "name": name, "proto": PROTO, "commands": gw.command_catalog(),
+        conn.write({"type": "welcome", "name": name, "proto": PROTO, "commands": gw.command_catalog(), "features": FEATURES,
                     "status": gw.status_snapshot()})
         await conn.flush()
         try:
@@ -390,6 +402,10 @@ class LocalServer:
         conn.write(await self.gateway.profile_request(msg))
         await conn.flush()
 
+    async def _reply_trace(self, conn: LocalConn, msg: dict):
+        conn.write(await self.gateway.trace_request(msg))
+        await conn.flush()
+
     async def _dispatch(self, conn: LocalConn, msg: dict):
         gw = self.gateway
         kind = msg.get("type")
@@ -402,7 +418,9 @@ class LocalServer:
                 conn.write({"type": "error", "text": f"{where}有任务在运行，等它结束再发（斜杠命令不受影响）"})
                 await conn.flush()
                 return
-            gw.submit(Inbound(conn.name, text))
+            mode = msg.get("if_busy")
+            gw.submit(Inbound(conn.name, text, if_busy=mode if mode in ("queue", "interrupt") else "steer",
+                              ref=str(msg.get("id") or "")[:40]))
         elif kind == "approval":
             conn.answer(str(msg.get("id") or ""), str(msg.get("choice") or "deny"))
         elif kind == "card_action":
@@ -449,6 +467,8 @@ class LocalServer:
         elif kind in ("judgments_overview", "judgment_detail", "judgment_action"):         # D81 ⑭ 判断页
             conn.write(gw.judgments_request(msg))
             await conn.flush()
+        elif kind in ("trace_overview", "trace_detail"):                                   # D82 执行轨迹页（只读）
+            conn.spawn(self._reply_trace(conn, msg))         # 要读几 MB 的轨迹文件：另起任务，不挡后面的消息
         elif kind in ("memory_overview", "memory_action", "memory_refs", "memory_graph"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
             conn.write(await gw.memory_request(msg))
             await conn.flush()

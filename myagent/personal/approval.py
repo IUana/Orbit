@@ -7,6 +7,7 @@
 import asyncio
 import itertools
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from .autonomy import MEMORY_WRITES, Autonomy  # noqa: F401  MEMORY_WRITES 保留旧的导入路径
@@ -56,6 +57,7 @@ class Approvals:
     def __init__(self, timeout: float = 300.0):
         self.timeout = timeout
         self.counter = itertools.count(1)
+        self.span = lambda kind, name: nullcontext()    # 网关换成 tracer.span
 
     def hook(self, agent, policy, channel_getter, *, task_grants=False):
         granted: set[str] = set()   # 这个 agent（一个任务）生命周期内有效
@@ -73,9 +75,14 @@ class Approvals:
             summary = summarize(tool.name, args, getattr(tool, "describe", None))
             req = ApprovalRequest(f"a{next(self.counter)}", tool.name, args, summary, task_grants,
                                   last_words(agent))
-            try:
-                choice = await asyncio.wait_for(channel.ask_approval(req), self.timeout)
-            except TimeoutError:
+            with self.span("approval", tool.name) as sp:       # 等用户点头的时间单独记，轨迹里不算成模型慢
+                try:
+                    choice = await asyncio.wait_for(channel.ask_approval(req), self.timeout)
+                except TimeoutError:
+                    choice = "timeout"
+                if sp is not None:
+                    sp.set_attr("choice", choice)
+            if choice == "timeout":
                 return f"{int(self.timeout)} 秒内没有人审批，按拒绝处理"
             if choice == "task" and task_grants:
                 granted.add(tool.name)

@@ -20,8 +20,10 @@
   这里加了 Shift 门槛，平时的点击和滚轮照常翻页）。Shift 状态优先取鼠标事件里的修饰键，Windows 上取不到就直接读键盘状态。
 
 交互：
-- 运行中也能输入：普通消息会被网关当成 steering 插进正在跑的那一轮（跑完了就排到下一轮），斜杠命令立即执行；
-- Esc 中断自己发起的 run；有待答审批时 y / t / n 直接作答（Esc 也算拒绝）。中断时还没得到回应的插话会退回输入框；
+- 运行中也能输入：斜杠命令立即执行；普通消息按 Enter 后二选一（D82）：打断当前任务，或排到下一轮。默认选中排队，
+  多按一次 Enter 不会误停任务；Esc 把这条放回输入框。以前是不问就插进正在跑的那一轮，用户分不清它到底有没有打断任务。
+  还没选任务就跑完了：两种选法结果一样，直接发出去。排队的几条列在对话区底部，轮到时才作为用户消息出现；
+- Esc 中断自己发起的 run；有待答审批时 y / t / n 直接作答（Esc 也算拒绝）。中断时还排着队的消息会退回输入框；
 - 确认卡片（D64，Playbook / Spot / 行程预览等）贴在对话流里、跟在回复后面，输入框空着时按数字键选按钮，Esc 收起，
   /card 重新打开。原来是居中弹窗，会压住正在看的内容（12-22 用户实测），已取消；
   按钮的具体值留在网关，客户端只回传“卡片编号 + 第几个按钮”；
@@ -61,13 +63,16 @@ from rich.text import Text
 
 from .client import GatewayOffline, GatewayRejected, connect
 from .clipboard import ClipboardError, copy_text
-from .theme import approval_panel, assistant_block, card_panel, load_theme, proactive_panel, tool_block, user_block
+from .theme import (approval_panel, assistant_block, card_panel, choice_panel, load_theme, proactive_panel, tool_block,
+                    user_block)
 
 LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运行）"},
                   {"cmd": "/clear", "desc": "清屏"},
                   {"cmd": "/copy", "desc": "复制上一条回复到剪贴板（/copy all 复制整段对话，/copy 2 复制倒数第 2 条）"},
                   {"cmd": "/card", "desc": "重新打开收起的确认卡片"}]
 TEXTS_LIMIT = 400
+BUSY_CHOICES = (("interrupt", "打断当前任务，马上处理这条"), ("queue", "排到下一轮，等当前任务结束再处理"))
+QUEUE = 1                 # 默认选中的一项：排队不会丢掉正在做的事
 PROACTIVE_TITLE = {"morning": "早报", "evening": "晚间打卡", "deadline": "截止提醒", "trip": "出发提醒",
                    "missed-reminders": "错过的提醒", "judgment": "独立判断"}
 
@@ -108,6 +113,10 @@ class View:
         self.card_hidden: dict | None = None   # Esc 收起、还没处理的卡片（/card 重新打开）
         self.texts: list[tuple[str, str]] = []   # (谁, 纯文本)：/copy 用，rich 块里取不回原文
         self.running = False                # 自己发起的输入还没收到回复
+        self.turn = False                   # 其中有一轮对话在跑（不只是斜杠命令）：这时再发消息要先选打断还是排队
+        self.choice: dict | None = None     # 等用户选的那条消息 {text, sel}
+        self.queued: list[str] = []         # 网关里排队的消息（以网关告诉的为准）
+        self.unshown: dict[str, str] = {}   # 发出去、但还没显示成用户消息的：编号 → 原文，轮到时再显示
         self.started: float | None = None   # 这次运行从什么时候开始（状态栏显示秒数）
         self.waiting_since: float | None = None   # 发出后还没收到任何事件
         self.streamed = False
@@ -115,8 +124,9 @@ class View:
         self.closed = False
 
     # ---------- 发出输入 ----------
-    def on_sent(self):
+    def on_sent(self, turn: bool = True):
         now = self.clock()
+        self.turn = self.turn or turn
         if not self.running:
             self.started = now
         self.running = True
@@ -143,6 +153,7 @@ class View:
 
     def _done(self):
         self.running, self.started, self.waiting_since, self.streamed = False, None, None, False
+        self.turn = False
         self.thinking.clear()
 
     def remember(self, who: str, text: str):
@@ -155,8 +166,23 @@ class View:
         t = msg.get("type")
         if t in ("delta", "tool_start", "tool_progress", "tool_end", "interim", "approval_request", "compaction"):
             self.waiting_since = None
+            self.turn = True
             if not self.running:        # 比如排队的后续消息开始跑了
                 self.running, self.started = True, self.clock()
+        if t == "queued":
+            self.queued = [str(x) for x in msg.get("texts") or []]
+            return []
+        if t == "turn_started":
+            text = self.unshown.pop(msg.get("id"), None)
+            self.on_sent()
+            if text is None:            # 发的时候已经显示过了
+                return []
+            self.remember("我", text)
+            return [user_block(text, th)]
+        if t == "input_returned":
+            back = msg.get("texts") or []       # 退回输入框的不会再“轮到它”
+            self.unshown = {k: v for k, v in self.unshown.items() if v not in back}
+            return []
         if t == "status":
             self.status = {k: v for k, v in msg.items() if k != "type"}
             return []
@@ -224,6 +250,10 @@ class View:
             return out
         if t == "reply":
             reply = msg.get("text") or ""
+            if msg.get("running"):      # 任务跑着时发的斜杠命令回话了：任务没结束，流式正文、工具、审批都别动
+                self.waiting_since = None
+                self.remember("PA", reply)
+                return [assistant_block(reply)] if reply else []
             out = self._flush_pending("（没有结果：已停止）" if reply.startswith("[已停止]") else "（没有结果）")
             last = "".join(self.buf)
             streamed = self.streamed
@@ -277,6 +307,11 @@ class View:
             grant = " · [t] 本任务内总是允许" if self.approval.get("allow_task_grant") else ""
             summary = self.approval.get("summary") or self.approval.get("tool") or ""
             parts += [Text(""), approval_panel(f"{summary}\n\n[y] 允许一次{grant} · [n] 拒绝（Esc 也是拒绝）", th)]
+        if self.queued:
+            parts.append(Text(""))
+            parts += [Text(f"· 排到下一轮：{' '.join(t.split())[:80]}", style=th["muted"]) for t in self.queued]
+        if self.choice:
+            parts += [Text(""), choice_panel(self.choice["text"], [label for _, label in BUSY_CHOICES], self.choice["sel"], th)]
         return parts
 
     def card_keys(self) -> str:
@@ -284,11 +319,13 @@ class View:
         return f"输入框空着时按 1{'-' + str(n) if n > 1 else ''} 选择 · Esc 收起（之后输入 /card 重新打开）"
 
     def footer_hint(self) -> str:
+        if self.choice:
+            return "按 1 打断 · 2 排队（Enter = 选中的那项，↑↓ 切换）· Esc 放回输入框"
         if self.approval:
             return "等待审批：y 允许一次 · n 拒绝" + (" · t 本任务内总是允许" if self.approval.get("allow_task_grant") else "")
         if self.running:
             sec = int(self.clock() - (self.started or self.clock()))
-            return f"运行中 {sec}s · Esc 中断 · 可以继续输入（会插进这一轮）"
+            return f"运行中 {sec}s · Esc 中断 · 可以继续输入" + ("（发送时选打断还是排队）" if self.turn else "")
         if self.card:
             return "确认卡片：" + self.card_keys()
         return ""
@@ -398,6 +435,8 @@ class Tui:
         self._last_total = 0
         self.chat_height = 20
         self._ctrl_c_at = 0.0
+        self.can_choose = True              # 网关支持“打断 / 排队”（连着更新前的网关时没有，退回以前的插话）
+        self._seq = 0                       # 消息编号
         self.notice = ""                    # 状态栏里的一次性提示（比如“再按一次 Ctrl+C 退出”）
         self.emitted: list | None = None    # 测试时设成列表：定稿块另存一份，方便断言
         self.copier = copy_text             # 测试时换成假的，不碰真剪贴板
@@ -608,11 +647,65 @@ class Tui:
             self.notice = "网关已断开，发不出去：orbit start 之后重新打开 orbit"
             return True
         self.scroll = 0                     # 发消息就回到底部
-        await self.emit([user_block(text, self.theme)])
-        self.view.remember("我", text)
-        await self.client.send({"type": "input", "text": text})
-        self.view.on_sent()
+        if self.can_choose and self.view.turn and not text.startswith("/"):
+            if self.view.choice is not None:             # 还没选又写了一条：并到一起选
+                self.view.choice["text"] += f"\n{text}"
+            else:
+                self.view.choice = {"text": text, "sel": QUEUE}
+            self._invalidate()
+            return True
+        await self._send_input(text)
         return True
+
+    async def _send_input(self, text: str, mode: str = "queue", *, show: bool = True):
+        """show=False：现在还轮不到它，先不显示成用户消息，等网关说开始处理了再显示，对话区的先后才和实际一致。
+        默认也带 queue：万一这一刻网关其实在忙（TUI 还没收到事件），宁可排队也不要悄悄插话。"""
+        msg = {"type": "input", "text": text}
+        if self.can_choose:
+            self._seq += 1
+            msg |= {"if_busy": mode, "id": f"m{self._seq}"}
+        if show:
+            await self.emit([user_block(text, self.theme)])
+            self.view.remember("我", text)
+        else:
+            self.view.unshown[msg["id"]] = text
+        await self.client.send(msg)
+        if show:
+            self.view.on_sent(turn=not text.startswith("/"))
+
+    async def choose_busy(self, index: int | None = None):
+        """任务运行中发的那条：0 打断当前任务，1 排到下一轮；不给就用选中的那项。"""
+        c, self.view.choice = self.view.choice, None
+        if c is None:
+            return
+        await self._send_input(c["text"], BUSY_CHOICES[c["sel"] if index is None else index][0], show=False)
+        self._invalidate()
+
+    def move_choice(self):
+        if self.view.choice:
+            self.view.choice["sel"] = 1 - self.view.choice["sel"]
+            self._invalidate()
+
+    def cancel_choice(self, notice: str = "已放回输入框，任务继续运行"):
+        c, self.view.choice = self.view.choice, None
+        if c:
+            self.restore_input([c["text"]], notice)
+
+    async def settle_choice(self, msg: dict):
+        """还没选，这一轮就结束了。正常跑完：两种选法结果一样，直接发。被停下或断线：用户可能改主意了，放回输入框。"""
+        if self.view.closed:                # 排队的消息只在网关内存里，断开就没了：全部放回来，别让它们悄悄消失
+            texts, self.view.queued = self.view.queued + ([self.view.choice["text"]] if self.view.choice else []), []
+            self.view.choice = None
+            self.restore_input(texts, "网关断开了，还没处理的消息放回输入框了")
+            return
+        if self.view.choice is None or self.view.turn:
+            return
+        if msg.get("type") != "reply" or str(msg.get("text") or "").startswith("[已停止]"):
+            self.cancel_choice("任务停下了，刚才那条放回输入框了，按 Enter 发送")
+            return
+        c, self.view.choice = self.view.choice, None
+        await self._send_input(c["text"], show=not self.view.queued)     # 前面还有排队的：照样等轮到再显示
+        self.notice = "任务刚好结束，这条直接发出去了"
 
     def copy(self, arg: str = "") -> str:
         """/copy：上一条回复；/copy N：倒数第 N 条回复；/copy all：整段对话（含自己的输入）。返回提示文字。"""
@@ -665,22 +758,25 @@ class Tui:
             self.notice = "已发送中断（只能中断自己发起的任务；排队中的命令停不了）"
             self._invalidate()
 
-    def restore_input(self, texts: list[str]):
-        """中断时没得到回应的插话放回输入框；正在打的草稿接在后面，不覆盖。"""
+    def restore_input(self, texts: list[str], notice: str = "已中断：刚才还没处理的消息放回输入框了，改完按 Enter 重发"):
+        """中断时排着队、没得到回应的消息放回输入框；正在打的草稿接在后面，不覆盖。"""
         back = "\n".join(t for t in texts if t)
         if not back or self.buffer is None:
             return
         draft = self.buffer.text
         self.buffer.text = f"{back}\n{draft}" if draft else back
         self.buffer.cursor_position = len(self.buffer.text)
-        self.notice = "已中断：刚才还没处理的消息放回输入框了，改完按 Enter 重发"
+        self.notice = notice
         self._invalidate()
 
     def on_ctrl_c(self, buffer) -> str:
-        """返回动作：clear / stop / arm / exit（测试用）。"""
+        """返回动作：clear / back / stop / arm / exit（测试用）。"""
         if buffer.text:
             buffer.reset()
             return "clear"
+        if self.view.choice:
+            self.cancel_choice()
+            return "back"
         if self.view.running:
             asyncio.ensure_future(self.stop())
             return "stop"
@@ -705,7 +801,9 @@ class Tui:
         kb = KeyBindings()
         approval = Condition(lambda: self.view.approval is not None)
         # 卡片贴在对话流里，不占焦点：输入框里有字时数字键就是打字；还在运行时 Esc 先管中断
-        card_open = Condition(lambda: self.view.card is not None and self.view.approval is None)
+        choice_open = Condition(lambda: self.view.choice is not None)
+        choice_pick = choice_open & Condition(lambda: self.buffer is None or not self.buffer.text)   # 又在打字了，按键就归输入框
+        card_open = Condition(lambda: self.view.card is not None and self.view.approval is None and self.view.choice is None)
         card_pick = card_open & Condition(lambda: self.buffer is None or not self.buffer.text)
         card_esc = card_open & Condition(lambda: not self.view.running)
 
@@ -717,6 +815,24 @@ class Tui:
                 return
             buf.validate_and_handle()
 
+        for i, key in enumerate(("1", "2")):
+            @kb.add(key, filter=choice_pick, eager=True)
+            def _(event, i=i):
+                asyncio.ensure_future(self.choose_busy(i))
+
+        @kb.add("enter", filter=choice_pick, eager=True)
+        def _(event):
+            asyncio.ensure_future(self.choose_busy())
+
+        @kb.add("up", filter=choice_pick, eager=True)
+        @kb.add("down", filter=choice_pick, eager=True)
+        def _(event):
+            self.move_choice()
+
+        @kb.add("escape", filter=choice_open, eager=True)
+        def _(event):
+            self.cancel_choice()
+
         @kb.add("escape", "enter")
         @kb.add("c-j")
         def _(event):
@@ -727,7 +843,7 @@ class Tui:
             def _(event, key=key):
                 asyncio.ensure_future(self.answer(key))
 
-        @kb.add("escape", filter=approval, eager=True)
+        @kb.add("escape", filter=approval & ~choice_open, eager=True)
         def _(event):
             asyncio.ensure_future(self.answer("n"))
 
@@ -740,7 +856,7 @@ class Tui:
         def _(event):
             self.hide_card()
 
-        @kb.add("escape", filter=~approval & ~card_esc)
+        @kb.add("escape", filter=~approval & ~card_esc & ~choice_open)
         def _(event):
             asyncio.ensure_future(self.stop())
 
@@ -802,6 +918,7 @@ class Tui:
             if msg.get("type") == "input_returned":
                 self.restore_input([str(t) for t in msg.get("texts") or []])
             await self.emit(self.view.handle(msg))
+            await self.settle_choice(msg)
             self._invalidate()
             if self.view.closed:
                 return
@@ -813,7 +930,9 @@ class Tui:
             Text.assemble(("Orbit", f"bold {th['accent']}"), ("  Keep your focus. I’ll keep the orbit.", th["muted"])),
             Text("Enter 发送 · Ctrl+J 换行 · Esc 中断 · Ctrl+C 清空/退出 · 滚轮 / PageUp 翻看 · "
                  "Shift+拖选 复制（松开即复制）· /copy 复制上一条回复 · /exit 退出", style=th["muted"]),
-            Text(f"已连接网关 127.0.0.1:{self.port}，运行中也可以继续输入。", style=th["muted"]),
+            Text(f"已连接网关 127.0.0.1:{self.port}，运行中也可以继续输入" + (
+                "：发送时选打断当前任务，还是排到下一轮。" if self.can_choose
+                else "。网关还是更新前的版本，重启后（orbit stop、orbit start）才能选打断还是排队。"), style=th["muted"]),
         )]
 
     async def run(self) -> int:
@@ -824,6 +943,7 @@ class Tui:
             return 1
         welcome = self.client.welcome
         self.view.status = welcome.get("status") or {}
+        self.can_choose = "if_busy" in (welcome.get("features") or [])
         self.port = self.client.state.get("port")
         self.home.mkdir(parents=True, exist_ok=True)
         app = self.build(welcome.get("commands") or [])

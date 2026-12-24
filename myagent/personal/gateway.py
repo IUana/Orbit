@@ -13,6 +13,7 @@
 """
 import asyncio
 import contextvars
+import dataclasses
 import inspect
 import logging
 import re
@@ -145,7 +146,7 @@ COMMANDS = [
     ("/reflect", "立即反思一次"),
     ("/context", "看这次请求的上下文占用"),
     ("/inspect", "导出记忆检查页；/inspect metrics [天数] 看指标"),
-    ("/trace", "执行轨迹：/trace · <id> · replay <id> · errors"),
+    ("/trace", "执行轨迹：/trace · <id> · replay <id> · errors（桌面端有可视化的“执行轨迹”页）"),
     ("/autonomy", "自主权档位；/autonomy reload"),
     ("/remind", "提醒与定时任务：即将到来 · 最近投递 · cancel id"),
     ("/cron", "调度器里的全部任务（含内置）"),
@@ -201,11 +202,14 @@ class Gateway:
         self.active: list[Agent] = []        # 正在运行的 agent 栈；steering 发给最里层
         self.origin: str | None = None        # 当前主 run 来自哪个渠道
         self.pending_notes: list[str] = []    # 主 run 进行中发出的主动消息，run 结束后补进主会话
-        self.followups: list[Inbound] = []    # run 收尾阶段（agent 已停、任务未结束）到达的消息，结束后重新入队
+        self.followups: list[Inbound] = []    # 这一轮结束后再处理的消息：用户选了“排到下一轮”，或到达时 agent 已停、任务还没收尾
+        self.stopped_queue: list[str] = []    # 用户中断时还排着队的消息：停下来之后和插话一起退回输入框
+        self._after_interrupt = False         # 这一轮是用户打断上一个任务后开始的（D82）
         self._kickoff: str | None = None      # 命令回复之后要接着跑的一轮（from_user=False），比如 /复盘 的访谈说明
         self.background: set[asyncio.Task] = set()
         self.active_skill_state: dict = {}
         self.tracer = Tracer(cfg.home / "logs" / "traces.jsonl", clock, events_path=cfg.home / "logs" / "events.jsonl")
+        self.approvals.span = self.tracer.span
         if getattr(self.memory, "tracer", None) is None:
             self.memory.tracer = self.tracer
         self._attach_usage()
@@ -1091,6 +1095,7 @@ class Gateway:
             agent = Agent(self.llm, self.tools, self._current_session(), self.system_prompt(), name="main")
             agent.on("before_run", self.memory.recall)
             agent.on("before_run", self._judgment_context)
+            agent.on("before_run", self._interrupt_note)
             agent.on("run_end", self.memory.after_run)
             agent.on("before_tool", make_skill_guard(self.active_skill_state))
             agent.on("before_tool", self.approvals.hook(agent, self._policy("main"), self.approval_channel))
@@ -1171,6 +1176,7 @@ class Gateway:
                     await self._maybe_suggest(channel, text, agent.session.events[start_idx:])
             except asyncio.CancelledError:
                 run_err = "cancelled"
+                sp.set_status("cancelled")
                 await self.channels[channel].reply("[已停止]")
                 await self._return_unanswered(channel)
             except Exception as e:  # 模型或网络出错：告诉用户，进程不退出
@@ -1195,12 +1201,16 @@ class Gateway:
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
 
-    def stop_run(self) -> bool:
+    def stop_run(self, *, keep_queue: bool = False) -> bool:
         """用户中断正在跑的一轮（Esc / 停止按钮 / /stop）。发起的渠道有输入框时，先让 agent 把没回答的插话留着，
-        停下来之后退回输入框；没有输入框的（飞书）照旧写进会话日志。"""
+        停下来之后退回输入框；没有输入框的（飞书）照旧写进会话日志。
+        排着队的消息也一起退回：用户说停，就不该紧接着又跑起下一条。keep_queue=True（选了“打断当前任务”）时队列照常往下走。"""
         if not self.busy():
             return False
         if hasattr(self.channels.get(self.origin), "return_input"):
+            if not keep_queue:
+                self.stopped_queue = [i.text for i in self.followups if i.channel == self.origin]
+                self.followups = [i for i in self.followups if i.channel != self.origin]
             self.stopped = list(self.active)     # 停止过程中 coder 会从 active 里摘掉，先记下来
             for a in self.stopped:
                 a.hold_inbox = True
@@ -1209,9 +1219,28 @@ class Gateway:
 
     async def _return_unanswered(self, channel: str):
         agents, self.stopped = self.stopped, []
-        texts = [t for a in agents for t in a.take_unanswered()]
+        queued, self.stopped_queue = self.stopped_queue, []
+        texts = [t for a in agents for t in a.take_unanswered()] + queued
+        if queued:
+            self._notify_queue(channel)
         if texts:
             await self.channels[channel].return_input(texts)
+
+    def _notify_queue(self, channel: str):
+        """排队的消息变了：告诉发起的客户端（TUI 把排队中的几条列在对话区底部）。"""
+        ch = self.channels.get(channel)
+        if hasattr(ch, "queue_changed"):
+            ch.queue_changed([i.text for i in self.followups if i.channel == channel])
+
+    def _hold(self, item: Inbound, *, first: bool = False):
+        """这条消息等当前这一轮结束再处理。再次轮到它时如果又有任务在跑，也只排队、不插话。"""
+        self.followups.insert(0 if first else len(self.followups), item)
+        self._notify_queue(item.channel)
+
+    def _interrupt_note(self, _text: str) -> str:
+        """before_run 钩子：上一个任务是被这句话打断的。不说明的话，日志里是两条连着的用户消息，模型会把被打断的也接着做完。"""
+        after, self._after_interrupt = self._after_interrupt, False
+        return "\n<interrupted>用户打断了上一个任务来说下面这句话。先处理这句；没做完的部分不要自己接着做，除非用户要求。</interrupted>" if after else ""
 
     async def _maybe_suggest(self, channel: str, text: str, new_events):
         """顺带建议（D70 ⑧）：时机由代码判断，跟在回复后面发一张带按钮的卡片。出错只记日志，不影响对话。"""
@@ -1236,21 +1265,37 @@ class Gateway:
 
     def _trace_replay(self, trace_id: str) -> str:
         """/trace replay：按 run span 上记的会话文件和事件区间，从会话日志重放这一次 run。"""
+        from .trace_view import session_events
         spans = self.tracer.get_trace(trace_id)
-        roots = [s for s in spans if (s.get("attrs") or {}).get("session") and (s.get("attrs") or {}).get("events")]
-        if not roots:
-            return f"trace {trace_id} 没有关联的会话区间（只有主会话和定时任务的 run 能回放）。"
-        root = roots[0]
-        path = self.cfg.home / root["attrs"]["session"]
-        if not path.is_file():
-            return f"会话文件 {root['attrs']['session']} 不在了（可能已轮转），无法回放。"
-        start, end = root["attrs"]["events"]
-        events = Session(path).events
-        if end > len(events):
-            return f"会话文件 {root['attrs']['session']} 比记录的短（可能已轮转），无法回放。"
+        root, events, why = session_events(self.cfg.home, spans)
+        if events is None:
+            return f"trace {trace_id} {why}，无法回放。"
         store = self.memory.store
         usage = store.usage_rows(trace_id=trace_id) if hasattr(store, "usage_rows") else []
-        return render_replay(trace_id, root, events[start:end], usage)
+        return render_replay(trace_id, root, events, usage)
+
+    async def trace_request(self, msg: dict) -> dict:
+        """本机渠道的 trace_overview / trace_detail（D82 执行轨迹页）：只读轨迹、会话日志和 token 记账，不调模型。"""
+        from . import trace_view as tv
+        kind, req = msg.get("type"), msg.get("req")
+        try:
+            spans = await asyncio.to_thread(self.tracer.all_spans)      # 最多约 10 MB，别卡住对话
+            live = [dict(s) for s in self.tracer.open.values()]
+            if kind == "trace_overview":
+                out = tv.overview(self.memory.store, self.clock, spans, live, show=str(msg.get("show") or "all"),
+                                  routine=bool(msg.get("routine")), limit=msg.get("limit"))
+            elif kind == "trace_detail":
+                tid = str(msg.get("id") or "")
+                logs = await asyncio.to_thread(self.tracer.trace_logs, tid)
+                out = tv.detail(self.memory.store, self.clock, self.cfg.home, spans, live, tid, logs)
+            else:
+                raise ValueError(f"不认识的轨迹请求：{kind}")
+            out = {"type": kind, **out}
+        except ValueError as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
 
     def _flush_notes(self):
         if self.pending_notes and not self.busy():
@@ -1321,7 +1366,7 @@ class Gateway:
         text = item.text.strip()
         asked = judgments_mod.as_request(text)
         if asked:                      # /判断 <问题>：先由主 agent 整理成卡片，当成用户说的一句话处理
-            text, item = asked, Inbound(item.channel, asked)
+            text = asked               # item 留着原话：排队后退回输入框的应该是用户敲的那一句
         if text.startswith("/"):
             # 先执行命令，再找回复对象：pa 的连接可能在排队期间断开了（2026-12-08：这里抛 KeyError 把网关整个带崩，
             # 那笔 /记账 也没记上）。命令照常执行，回复对象不在就只记日志
@@ -1339,12 +1384,16 @@ class Gateway:
             await self.channels[item.channel].reply(res["message"])
             return
         if self.busy():
-            if self.active and self.active[-1].running:
+            running = bool(self.active and self.active[-1].running)
+            if item.if_busy == "steer" and running:
                 self.active[-1].steer(text)   # 正在干活：插进下一个 step（有 sub-agent 时发给 sub-agent）
-            else:
-                self.followups.append(item)   # agent 已经停了、回复还在发送：等这个 run 结束后当新消息处理
+            elif item.if_busy == "interrupt" and running and self.origin == item.channel:   # 只能打断自己发起的
+                self._hold(dataclasses.replace(item, if_busy="queue", interrupted=True), first=True)
+                self.stop_run(keep_queue=True)
+            else:                             # 用户选了排队；或者 agent 已经停了、回复还在发送：等这个 run 结束后当新消息处理
+                self._hold(item)
             return
-        self._start_main(text, item.channel)
+        self._start_main(text, item.channel, item=item)
 
     async def _handle_command(self, text: str, item: Inbound):
         try:
@@ -1363,16 +1412,21 @@ class Gateway:
         if kickoff is not None and not self.busy():   # /复盘 这类命令：回完提示后由 agent 接着往下聊
             self._start_main(kickoff, item.channel, from_user=False)
 
-    def _start_main(self, text: str, channel: str, *, from_user: bool = True):
+    def _start_main(self, text: str, channel: str, *, from_user: bool = True, item: Inbound | None = None):
         if self.needs_reset(self.main_agent().session):
             self.rotate("idle/daily")
+        self._after_interrupt = bool(item and item.interrupted)
+        if item and item.ref and hasattr(self.channels.get(channel), "turn_started"):
+            self.channels[channel].turn_started(item.ref)
         self.main_task = asyncio.create_task(self._run_main(text, channel, from_user=from_user))
         self.main_task.add_done_callback(self._requeue_followups)
 
     def _requeue_followups(self, _task):
-        for item in self.followups:
+        items, self.followups = self.followups, []
+        for item in items:
             self.inbox.put_nowait(item)
-        self.followups.clear()
+        for channel in {i.channel for i in items}:
+            self._notify_queue(channel)
 
     async def command(self, text: str, *, channel: str | None = None) -> str:
         cmd, _, arg = text.partition(" ")
