@@ -98,11 +98,13 @@ def test_nl_intent_eval_runs_offline(tmp_path):
     names = set(gw.tools)
     notes = {"list_notes", "read_note", "search_notes"}                 # 配了学习目录才有；评测网关里没配
     for c in cases:
-        assert set(c["expect"]) <= names | notes, c["id"]              # 期望的工具都真实存在
+        assert set(c.get("expect") or c["avoid"]) <= names | notes, c["id"]     # 期望 / 要避开的工具都真实存在
 
     def answer(messages):
         text = messages[-1]["content"]
         case = next(c for c in cases if c["text"] == text)
+        if "avoid" in case:
+            return "直接回答"
         return {"content": None, "tool_calls": [call("x", case["expect"][0], **(case.get("args") or {}))]}
     llm = FakeLLM(script=[answer] * len(cases))
     res = asyncio.run(run_cases(llm, cases, tmp_path / "eval"))

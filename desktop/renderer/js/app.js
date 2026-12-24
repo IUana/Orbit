@@ -3,6 +3,7 @@ import { $, setZone } from './dom.js';
 import { on, state } from './gw.js';
 import { closeMenus, loadHistory, renderPermission, sys } from './chat.js';
 import { loadGoals } from './goals.js';
+import { loadJudgments } from './judgments.js';
 import { loadKb } from './kb.js';
 import { loadLabels } from './labels.js';
 import { loadMemory } from './memory.js';
@@ -15,7 +16,7 @@ import { playWelcome, welcomeReady, welcomeStatus } from './welcome.js';
 import { checkWizard } from './wizard.js';
 import { icon } from './dom.js';
 
-const loaders = { tasks: loadTasks, goals: loadGoals, profile: loadProfile, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
+const loaders = { tasks: loadTasks, goals: loadGoals, judgments: loadJudgments, profile: loadProfile, memory: loadMemory, labels: loadLabels, kb: loadKb, settings: loadSettings };
 let current = 'chat';
 
 function showPage(name) {

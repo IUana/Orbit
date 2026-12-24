@@ -295,3 +295,61 @@ def test_decision_review_needs_approval_but_command_works(tmp_path):
     assert "待重新评估" in asyncio.run(gw.command(f"/决定 review {did}"))
     assert dec.get_decision(memory.store, did)["status"] == "review"
     assert "不能标成" in asyncio.run(gw.command(f"/决定 review {did}"))
+
+
+# ---------------- D81 ⑬：不看用户的结论、专门找反例、写清查了什么 ----------------
+def test_reader_never_sees_the_decision_behind_a_premise():
+    premises = [{"id": "d1.0", "decision_id": 1, "conclusion": "先不做 PII 基准", "text": "没有公开数据集", "terms": []}]
+    prompt = research.judge_prompt({"problem": "PII 抽取"}, premises, {"title": "x", "abstract": "y"})
+    assert "没有公开数据集" in prompt and "先不做 PII 基准" not in prompt
+
+
+def test_counter_terms_are_written_once_and_searched_separately(tmp_path):
+    memory, clock = make_memory(tmp_path, start=START)
+    store = memory.store
+    goal = _goal(store, clock)
+    did = _decision(store, clock)
+    asked, waits, written = [], [], []
+
+    def quarantine(messages):
+        if "检索词助手" in messages[0]["content"]:
+            written.append(messages[0]["content"])
+            return json.dumps({"terms": [{"id": f"d{did}.0", "counter": ["annotated corpus release", "x"]}, {"id": "d9.9", "counter": ["zzz"]}]})
+        return json.dumps({"relation": "unrelated"})
+
+    async def fetch(words, since, until):
+        asked.append(words)
+        if words == ["annotated corpus release"]:
+            return [{"ext_id": "2612.1", "title": "Releasing Annotated Corpora", "url": "", "body": "Labels for everyone.", "published": 1.0}]
+        return []
+
+    async def sleep(s):
+        waits.append(s)
+    run = lambda: asyncio.run(research.run_goal(store, clock, FakeLLM(completions=quarantine), goal, arxiv_fetch=fetch, sleep=sleep))
+    res = run()
+    assert asked == [["PII", "membership inference", "memorization"], ["annotated corpus release"]] and waits == [3]
+    assert res["judged"] == 1                                              # arXiv 按词形匹配到的反例，不因为字面不同被丢掉
+    assert "先不做" not in written[0]
+    assert "arXiv 主题词 0 篇、arXiv 反例词 1 篇" in res["digest"] and "没查成" not in res["digest"]
+    premise = dec.get_decision(store, did)["premises"][0]
+    assert premise["counter_terms"] == ["annotated corpus release"] and premise["text"] == "没有公开的 PII 数据集"
+    run()
+    assert len(written) == 1                                               # 存下来了，下周不用再写
+
+
+def test_digest_separates_failed_from_nothing_new(tmp_path):
+    memory, clock = make_memory(tmp_path, start=START)
+    goal = _goal(memory.store, clock)
+
+    async def fetch(words, since, until):
+        raise TimeoutError
+    res = asyncio.run(research.run_goal(memory.store, clock, FakeLLM(), goal, arxiv_fetch=fetch))
+    assert "没查成：arXiv 主题词（TimeoutError）" in res["digest"] and "顶会论文池 0 篇" in res["digest"]
+
+
+def test_counterexamples_keep_slots_in_the_coarse_filter():
+    main = [{"key": f"m{i}", "title": f"PII memorization study {i}", "abstract": "PII memorization", "published": i} for i in range(20)]
+    rare = [{"key": "c", "title": "Public corpus", "abstract": "We release labels.", "published": 0}]
+    premises = [{"terms": [], "counter_terms": ["public corpus"]}]
+    picked, skipped = asyncio.run(research.coarse_filter(main + rare, keywords=["PII", "memorization"], premises=premises, card="PII", limit=6))
+    assert "c" in {p["key"] for p in picked} and len(picked) == 6 and len(skipped) == 15

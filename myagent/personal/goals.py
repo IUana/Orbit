@@ -245,9 +245,10 @@ def parse_decision_text(arg: str) -> dict:
     return {"conclusion": m["c"], "conclusion_quote": m["c"], "reasons": split(m["r"]), "premises": split(m["p"])}
 
 
-def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda: "standard", vault=None):
+def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda: "standard", vault=None, judged=None):
     """目标与决定的 Action。show_card(card, text_fallback) -> bool：发给发起这一轮的渠道，发不出去返回 False；
-    user_turns() -> 当前会话里用户的原话（raw），决定的 quote 只在这里面核对（不变量 3）。"""
+    user_turns() -> 当前会话里用户的原话（raw），决定的 quote 只在这里面核对（不变量 3）；
+    judged(结论) -> Orbit 判断过同一件事时返回那条判断（D81 ⑧），没有就 None。"""
     from ..tools import params
     from .actions import Action, empty
     from .memory import decisions as dec
@@ -265,9 +266,12 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
     async def decision_propose(conclusion: str, conclusion_quote: str = "", reasons=None, premises=None,
                                goal_id: str = "", replaces: int = 0) -> str:
         res = dec.propose(store, clock, conclusion=conclusion, conclusion_quote=conclusion_quote, reasons=reasons,
-                          premises=premises, space="study", goal_id=(goal_id or "").strip(), replaces=int(replaces or 0))
+                          premises=premises, space="study", goal_id=(goal_id or "").strip(), replaces=int(replaces or 0),
+                          judgment=await judged(conclusion) if judged else None)
         pid = res["preview_id"]
         hint = f"\n\n发 `/决定 confirm {pid}` 记下，或 `/决定 discard {pid}` 不记。"
+        if res["judgment"]:
+            hint += f"想顺便记下有没有照判断做，发 `/决定 confirm {pid} 照做` 或 `/决定 confirm {pid} 没照做`。"
         if await show_card(res["card"], res["markdown"] + hint):
             return f"决定预览会跟在你这条回复后面发给用户（id={pid}）。用一句话请用户点卡片确认，不要复述整张卡片。"
         return res["markdown"] + hint

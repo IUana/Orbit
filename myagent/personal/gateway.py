@@ -80,6 +80,9 @@ from .tasks import make_task_actions
 from . import goals as goals_mod
 from . import learning as learning_mod
 from . import research as research_mod
+from . import judgment_evidence, judgment_review
+from . import judgment_record as record_mod
+from . import judgments as judgments_mod
 from .memory import decisions as decisions_mod
 from .telemetry import Tracer, attach_usage_recorder, render_replay
 from .vault.graphcolor import update_obsidian_graph_colors
@@ -135,6 +138,7 @@ COMMANDS = [
     ("/路径", "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> [不设期限] | discard <id>"),
     ("/目标", "目标（科研跟踪 / 学习目标）：/目标 看全部 · pause | resume | close <id> · level <id> <档位> · run <id> · deadline | skip | cap · confirm | discard <草稿 id>"),
     ("/决定", "决策记忆：/决定 看全部 · <结论> 因为 <理由>[；前提：…] · review <id> · retract <id> · confirm | discard <预览 id>"),
+    ("/判断", "独立判断：/判断 看全部 · <问题> 要一次判断 · show <id> · object <id> [理由] · delete <id> · mark <预测 id> 对|错|看不出来 · record 成绩 · auto 科研|项目 on|off · confirm | discard <卡片 id>"),
     ("/skill", "Skill：列表 · propose · approve · disable"),
     ("/vault", "Vault 扫描与状态"),
     ("/graph", "概念图谱：概念 | list | prune | rm 概念"),
@@ -154,7 +158,8 @@ HEARTBEAT_PROMPT = """现在是例行检查时间。对照 <scratch> 里的清�
 class Gateway:
     def __init__(self, cfg, llm, memory, clock, channels: dict, *, extra_tools=(), arxiv=True,
                  quarantine_llm=None, daily_fetcher=None, cal_fetcher=None, travel_llm=None, travel_sources=None,
-                 venue_pool_factory=None, goal_arxiv=None, setup_missing=()):
+                 venue_pool_factory=None, goal_arxiv=None, setup_missing=(), judge_llm=None,
+                 review_llm=None, judge_arxiv=None):
         self.cfg, self.llm, self.memory, self.clock = cfg, llm, memory, clock
         # D70：启动时缺的必填模型配置。非空 = 只开渠道和设置接口，不跑定时任务，对话一律回“先完成向导”
         self.setup_missing = list(setup_missing)
@@ -165,6 +170,12 @@ class Gateway:
             self.memory.vault_root = Path(cfg.vault)
         self.quarantine_llm = quarantine_llm or memory.llm
         self.travel_llm = travel_llm or llm   # 差旅 agent 要调工具，默认用主模型（D58）
+        self.judge_llm = judge_llm or llm     # D81：单独判断用的模型（无工具、看不到对话）
+        self.review_llm = review_llm          # D81 ⑥：审阅判断用的模型；没配就让判断者的模型单独审，并标明
+        self.judge_arxiv = judge_arxiv        # 判断前查 arXiv 的函数（只读、按相关度），只有 cli 注入真实的；不给就不查
+        self._turn_judgment: dict | None = None      # 这一轮说到的判断 {"d", "attach"}，回复下面附结论用
+        self._turn_from_user = False
+        self._judging: set[int] = set()       # 正在重判的判断编号，同一条不并发
         self.daily_fetcher = daily_fetcher
         # D73 ⑥：科研目标每周按检索词查 arXiv，(keywords, since, until) -> raw items。只有 cli 传真实的；测试不联网
         self.goal_arxiv = goal_arxiv
@@ -219,6 +230,10 @@ class Gateway:
             attach_usage_recorder(self.quarantine_llm, store, "quarantine")
         if self.llm is not self.memory.llm and self.llm is not self.quarantine_llm:
             attach_usage_recorder(self.llm, store, "main")
+        if all(self.judge_llm is not x for x in (self.llm, self.memory.llm, self.quarantine_llm)):
+            attach_usage_recorder(self.judge_llm, store, "main")
+        if self.review_llm is not None and all(self.review_llm is not x for x in (self.llm, self.memory.llm, self.quarantine_llm, self.judge_llm)):
+            attach_usage_recorder(self.review_llm, store, "main")
         if all(self.travel_llm is not x for x in (self.llm, self.memory.llm, self.quarantine_llm)):
             # 差旅 agent 是主模型档位（要调工具）；llm_usage.caller 有 CHECK 约束，不为它改表，记在 main 下
             attach_usage_recorder(self.travel_llm, store, "main")
@@ -261,7 +276,12 @@ class Gateway:
             make_task_actions(store, self.clock),
             goals_mod.make_goal_actions(store, self.clock, show_card=self._show_card,
                                         user_turns=lambda: [t["text"] for t in self.main_agent().session.user_turns()],
-                                        permission=lambda: self.autonomy.permission(), vault=self.cfg.vault),
+                                        permission=lambda: self.autonomy.permission(), vault=self.cfg.vault,
+                                        judged=self._judged_for),
+            judgments_mod.make_judgment_actions(
+                store, self.clock, self.memory.embedder, show_card=self._show_judgment_card,
+                said=lambda: [t["text"] for t in self.main_agent().session.user_turns()],
+                start_update=self._start_judgment_update, cite=self._cite_judgment, begin=self._begin_judgment),
             make_reminder_actions(self.reminders),
             trips_mod.make_trip_actions(store, self.cfg.home),
             self._gateway_actions(),
@@ -659,8 +679,9 @@ class Gateway:
                 before = msg.get("before")
                 from .memory_view import refs_by_turn
                 refs = refs_by_turn(self.memory.store, path.name)
+                notes = judgments_mod.notes_of(self.memory.store, path.name)
                 out = {"type": "history", "session": None if path == current else path.name,
-                       **hist.page(hist.items(events, refs), int(before) if before is not None else None,
+                       **hist.page(hist.items(events, refs, notes), int(before) if before is not None else None,
                                    int(msg.get("limit") or hist.PAGE))}
             elif kind == "history_sessions":
                 out = {"type": "history_sessions", "sessions": hist.list_sessions(sessions_dir, current)}
@@ -721,6 +742,44 @@ class Gateway:
             else:
                 raise ValueError(f"不认识的目标请求：{kind}")
         except (ValueError, ToolError) as e:
+            out = {"type": "error", "text": str(e)}
+        if req is not None:
+            out["req"] = req
+        return out
+
+    def judgments_request(self, msg: dict) -> dict:
+        """D81 ⑭ 判断页：列表、详情和按钮。按钮是用户亲手点的，等同 /判断 的子命令；页面不能改写结论，也不能直接重判——
+        有新情况要在对话里说，走 judgment_update 那条带原话核对的路。整条删除不能恢复，前端先弹确认。"""
+        from . import judgment_view
+        kind, req = msg.get("type"), msg.get("req")
+        store = self.memory.store
+        try:
+            if kind == "judgments_overview":
+                out = {"type": kind, **judgment_view.overview(store, self.clock)}
+            elif kind == "judgment_detail":
+                version = msg.get("version")
+                out = {"type": kind, **judgment_view.detail(store, self.clock, msg.get("topic"), int(version) if version is not None else None)}
+            elif kind == "judgment_action":
+                action, topic, card = str(msg.get("action") or ""), msg.get("topic"), str(msg.get("card") or "")
+                if action == "mark":
+                    text = record_mod.marked_text(record_mod.mark(store, self.clock, msg.get("prediction"), msg.get("result")))
+                elif action == "auto":
+                    text = record_mod.set_auto(store, self.clock, str(msg.get("category") or ""), msg.get("on") is True)
+                elif action == "object":          # 不经 judgment_object：它会把结论附到正在跑的那一轮回复下面
+                    text = judgments_mod.objected_text(judgments_mod.object_to(store, self.clock, topic, str(msg.get("quote") or "")))
+                elif action == "delete":
+                    text = self._judgment_command(f"delete {judgments_mod.need(store, topic)['topic']}")
+                elif action == "discuss":       # 接下来几句话算在说它，用户就不用再解释是哪件事
+                    judgments_mod.set_focus(store, self.main_agent().session.path.name, judgments_mod.need(store, topic)["topic"])
+                    text = ""
+                elif action in ("confirm", "discard") and card:
+                    text = self._judgment_command(f"{action} {card}")
+                else:
+                    raise ValueError(f"不认识的判断操作：{action}")
+                out = {"type": "judgment_result", "text": text, **judgment_view.overview(store, self.clock)}
+            else:
+                raise ValueError(f"不认识的判断请求：{kind}")
+        except (TypeError, ValueError, ToolError) as e:
             out = {"type": "error", "text": str(e)}
         if req is not None:
             out["req"] = req
@@ -1031,6 +1090,7 @@ class Gateway:
         if self.main is None:
             agent = Agent(self.llm, self.tools, self._current_session(), self.system_prompt(), name="main")
             agent.on("before_run", self.memory.recall)
+            agent.on("before_run", self._judgment_context)
             agent.on("run_end", self.memory.after_run)
             agent.on("before_tool", make_skill_guard(self.active_skill_state))
             agent.on("before_tool", self.approvals.hook(agent, self._policy("main"), self.approval_channel))
@@ -1089,6 +1149,7 @@ class Gateway:
             run_err = None
             _CARDS.set([])      # 这一轮跑在自己的 Task 里，不用复位
             self.stopped = []
+            self._turn_judgment, self._turn_from_user = None, from_user
             try:
                 self.pending_undo.clear()
                 reply = await agent.run(text, from_user=from_user, meta={"via": via} if via else None)
@@ -1099,6 +1160,7 @@ class Gateway:
                 )
                 if skill_res and skill_res["ok"] == 0:
                     reply = f"{reply}\n\n[Skill「{skill_res['skill']}」执行出现拦截或异常，已记录修订提议：{skill_res['error']}]"
+                reply = self._with_judgment(reply, agent.session.path.name, start_idx)
                 await self.channels[channel].reply(reply)
                 await self._send_refs(channel, agent, start_idx)
                 if local is not None and hasattr(local, "relay") and via:
@@ -1194,7 +1256,9 @@ class Gateway:
         if self.pending_notes and not self.busy():
             session = self.main_agent().session
             for note in self.pending_notes:
-                session.add_message({"role": "assistant", "content": note})
+                # 判断不是关于用户的事实（D81）：标上 tainted，整理 episode 时只留占位，不会混进长期记忆
+                extra = {"tainted": True} if note.startswith("[提醒 · judgment") else {}
+                session.add_message({"role": "assistant", "content": note}, **extra)
             self.pending_notes.clear()
 
     # ---------------- 入口 ----------------
@@ -1255,6 +1319,9 @@ class Gateway:
 
     async def handle(self, item: Inbound):
         text = item.text.strip()
+        asked = judgments_mod.as_request(text)
+        if asked:                      # /判断 <问题>：先由主 agent 整理成卡片，当成用户说的一句话处理
+            text, item = asked, Inbound(item.channel, asked)
         if text.startswith("/"):
             # 先执行命令，再找回复对象：pa 的连接可能在排队期间断开了（2026-12-08：这里抛 KeyError 把网关整个带崩，
             # 那笔 /记账 也没记上）。命令照常执行，回复对象不在就只记日志
@@ -1368,6 +1435,8 @@ class Gateway:
             return self._goal_command(arg)
         if cmd == "/决定":
             return self._decision_command(arg)
+        if cmd == "/判断":
+            return self._judgment_command(arg)
         if cmd == "/skill":
             return await self._skill_command(arg, channel=channel)
         if cmd == "/vault":
@@ -1728,7 +1797,8 @@ class Gateway:
                 with self.tracer.span("goal", g["id"], trace_id=tid, attrs={"trigger": trigger}):
                     res = await research_mod.run_goal(
                         store, self.clock, self.quarantine_llm, g, vault=self.cfg.vault, embedder=self.memory.embedder,
-                        arxiv_fetch=self.goal_arxiv, permission=self.autonomy.permission(), trigger=trigger, trace_id=tid)
+                        arxiv_fetch=self.goal_arxiv, permission=self.autonomy.permission(), trigger=trigger, trace_id=tid,
+                        sleep=self.clock.sleep)
             except Exception as e:
                 log.exception("目标 %s 的跟踪失败", g["id"])
                 research_mod.fail_run(store, self.clock, g["id"], f"{type(e).__name__}: {e}")
@@ -1756,12 +1826,13 @@ class Gateway:
         return f"目标已开始：`{res['id']}` {res['goal']}。{tail}/目标 pause {res['id']} 可以随时暂停。"
 
     def _decision_command(self, arg: str) -> str:
-        """/决定 confirm|discard <预览 id>：只有用户能发（D73 ④），模型只能提议。"""
+        """/决定 confirm|discard <预览 id>：只有用户能发（D73 ④），模型只能提议。confirm 后面可以带 照做 / 没照做（D81 ⑧）。"""
         sub, _, rest = arg.partition(" ")
-        pid = rest.strip()
+        pid, _, how = rest.strip().partition(" ")
+        followed = {"照做": True, "没照做": False}.get(how.strip())
         if sub in ("confirm", "确认") and pid:
             try:
-                return self._describe_decision_commit(decisions_mod.commit(self.memory.store, self.clock, pid))
+                return self._describe_decision_commit(decisions_mod.commit(self.memory.store, self.clock, pid, followed))
             except ValueError as e:
                 return str(e)
         if sub in ("discard", "丢弃") and pid:
@@ -1774,6 +1845,194 @@ class Gateway:
             return f"这份预览已经处理过了（{res.get('reason')}）。"
         tail = f"，取代了 #{res['replaced']}" if res.get("replaced") else ""
         return f"已记下决定 #{res['id']}：{res['conclusion']}{tail}。前提有变时我会提醒你重新考虑。"
+
+    # ---------------- 独立判断（D81） ----------------
+    async def _judgment_context(self, text: str) -> str:
+        """before_run 钩子：这句话说到以前判断过的事，就把那条判断带进这一轮。认不认得出由代码按向量和“刚说过”决定，不调模型。"""
+        if not self._turn_from_user:
+            return ""
+        store = self.memory.store
+        try:
+            if not judgments_mod.any_current(store):
+                return ""
+            try:
+                vec = (await self.memory.embedder.embed([text]))[0]     # 和记忆召回是同一句话，向量有缓存
+            except Exception:
+                vec = None
+            d, attach = judgments_mod.pick(store, self.main_agent().session.path.name, text, vec)
+        except Exception:
+            log.exception("查找相关判断失败")
+            return ""
+        if d is None:
+            return ""
+        self._turn_judgment = {"d": d, "attach": attach}
+        return "\n" + judgments_mod.context_block(store, d, self.clock.now().tzinfo)
+
+    def _cite_judgment(self, d: dict):
+        self._turn_judgment = {"d": d, "attach": True}
+
+    def _with_judgment(self, reply: str, session: str, turn: int) -> str:
+        """回复下面由代码附上原结论：模型怎么说都改不了这一行。它不进会话日志，另记一份给历史页用。"""
+        seen = self._turn_judgment
+        if not seen or not seen["attach"]:
+            return reply
+        store = self.memory.store
+        try:
+            d = judgments_mod.current(store, seen["d"]["topic"])        # 这一轮里可能刚更新过、或者被删了
+            if d is None:
+                return reply
+            note = judgments_mod.footer(d, self.clock.now().tzinfo, updating=judgments_mod.next_update(store, d["topic"]) is not None,
+                                        caved=d["id"] == seen["d"]["id"] and bool(judgments_mod.CAVED.search(reply)))
+            judgments_mod.log_ref(store, self.clock, session, turn, d, note)
+            return f"{reply}\n\n{note}"
+        except Exception:
+            log.exception("附上判断结论失败")
+            return reply
+
+    async def _judged_for(self, conclusion: str) -> dict | None:
+        """要记的决定 Orbit 是不是判断过（⑧）。查不成只是卡片上少两个按钮，不挡记决定。"""
+        try:
+            return await judgments_mod.for_decision(self.memory.store, self.memory.embedder, conclusion)
+        except Exception:
+            log.exception("给决定找相关判断失败")
+            return None
+
+    def _begin_judgment(self, p: dict) -> bool:
+        """这一类放过权就不等用户点（⑫）。「每步都问」「只读」模式下照样等。"""
+        return self._turn_from_user and record_mod.auto_start(self.memory.store, self.autonomy.permission(), p) \
+            and "judging" in self._start_judgment(p["preview_id"])
+
+    async def _show_judgment_card(self, card: dict, text_fallback: str, replaced: str | None) -> bool:
+        if replaced:
+            self._drop_cards({replaced})
+        return await self._show_card(card, text_fallback)
+
+    def _judgment_command(self, arg: str) -> str:
+        """只有用户能发的几个：开始判断、丢弃卡片、整条删除、放权；还有看成绩。"""
+        sub, _, rest = arg.partition(" ")
+        rest, store = rest.strip(), self.memory.store
+        if sub in ("record", "成绩"):
+            return record_mod.format_record(store, self.clock)
+        if sub in ("auto", "放权"):
+            name, _, switch = rest.partition(" ")
+            on = {"on": True, "开": True, "off": False, "关": False}.get(switch.strip().lower())
+            if on is None:
+                return judgments_mod.USAGE
+            try:
+                return record_mod.set_auto(store, self.clock, record_mod.parse_category(name), on)
+            except ToolError as e:
+                return str(e)
+        if sub in ("confirm", "确认") and rest:
+            return judgments_mod.describe_start(self._start_judgment(rest))
+        if sub in ("discard", "丢弃") and rest:
+            return "好，不判断了。" if judgments_mod.discard(store, rest) else f"找不到等着确认的判断卡片 {rest}。"
+        if sub in ("delete", "删除") and rest.lstrip("#").isdigit():
+            try:
+                d = judgments_mod.delete(store, rest.lstrip("#"))
+            except ToolError as e:
+                return str(e)
+            return f"已删除判断 #{d['topic']}（{d['question']}），包括它的历史和你的异议。对话记录里说过的话还在。"
+        return judgments_mod.USAGE
+
+    def _start_judgment(self, pid: str) -> dict:
+        try:
+            p = judgments_mod.start(self.memory.store, pid)
+        except ValueError as e:
+            return {"reason": str(e)}
+        self._spawn(self._run_judgment(p), name=f"judgment:{pid}")
+        return {"judging": p["question"]}
+
+    async def _run_judgment(self, p: dict):
+        """后台单独判断。结果当成用户要的消息发（不占主动消息配额）；失败就把卡片放回去，让用户能再点一次。"""
+        store, pid = self.memory.store, p["preview_id"]
+        try:
+            with self.tracer.span("judgment", pid):
+                p = {**p, **await judgment_evidence.gather(
+                    p, planner=self.judge_llm, reader=self.quarantine_llm, store=store, embedder=self.memory.embedder,
+                    roots=self._judgment_roots(), arxiv=self.judge_arxiv, retriever=self.memory.retriever, sleep=self.clock.sleep)}
+                body = await self._decide(p)
+            try:
+                vec = (await self.memory.embedder.embed([p["question"]]))[0]
+            except Exception:
+                log.exception("判断的问题没算出向量，再问到时认不出来")
+                vec = None
+            d = judgments_mod.save_new(store, self.clock, p, body, vec)
+            judgments_mod.set_status(store, pid, "done", topic=d["topic"])
+        except Exception as e:
+            log.exception("判断失败：%s", pid)
+            judgments_mod.set_status(store, pid, "pending")
+            await self.deliver_user(f"这次没判断成（{type(e).__name__}）：{p['question']}\n发 /判断 confirm {pid} 可以再试一次。", "judgment")
+            return
+        text = judgments_mod.render(store, d, self.clock.now().tzinfo)
+        try:
+            near = await judgments_mod.related_decisions(store, self.memory.embedder, vec) if vec is not None else []
+        except Exception:
+            near = []
+        if near:
+            text += "\n\n你以前记过相关的决定，判断时没有参考它，你对照一下：\n" + "\n".join(f"- #{x['id']} {x['conclusion']}" for x in near)
+        await self._deliver_judgment(d, text)
+
+    async def _decide(self, p: dict) -> dict:
+        """初稿 + 审阅。模型名和判断者不一样才算独立审阅。"""
+        reviewer = self.review_llm
+        independent = reviewer is not None and getattr(reviewer, "model", None) != getattr(self.judge_llm, "model", None)
+        return await judgment_review.decide(self.judge_llm, p, review_llm=reviewer, independent=independent)
+
+    def _judgment_roots(self) -> list:
+        """判断前能查的笔记：可读的学习目录加知识库；一个包含另一个时只留外层，免得同一份笔记算两次。"""
+        roots = [Path(r).resolve() for r in [*self.cfg.notes_roots, *([self.cfg.vault] if self.cfg.vault else [])]]
+        return [r for i, r in enumerate(roots) if r not in roots[:i] and not any(r != o and r.is_relative_to(o) for o in roots)]
+
+    async def _deliver_judgment(self, d: dict, text: str):
+        ok, _ = await self.deliver_user(text, "judgment")
+        if not ok:           # 没有在线的客户端：照样记进主会话，打开对话就能看到
+            self.pending_notes.append(f"[提醒 · judgment · {fmt_time(self.clock.now())}] {text}")
+            self._flush_notes()
+        judgments_mod.set_focus(self.memory.store, self.main_agent().session.path.name, d["topic"])
+
+    async def _start_judgment_update(self, change: dict) -> str:
+        judgments_mod.queue_update(self.memory.store, change)
+        self._spawn_updates(change["topic"])
+        return (f"新内容已经拿去重新判断（{judgments_mod.KINDS[change['kind']]}），结果出来会单独发给用户。"
+                "现在只说一句收到、正在重新判断；不要预告结论，也不要评价这条新内容会不会改变结论。")
+
+    def _spawn_updates(self, topic: int):
+        if topic not in self._judging:
+            self._judging.add(topic)
+            self._spawn(self._run_judgment_updates(topic), name=f"judgment_update:{topic}")
+
+    async def _run_judgment_updates(self, topic: int):
+        """一条一条重判排队的新内容。判断者看不到旧结论，也不知道这是重判。"""
+        store = self.memory.store
+        try:
+            while change := judgments_mod.next_update(store, topic):
+                res = None
+                try:
+                    p, new = judgments_mod.next_packet(judgments_mod.need(store, topic), change)
+                    with self.tracer.span("judgment", f"update:{topic}"):
+                        body = await self._decide(p)
+                    res = judgments_mod.settle(store, self.clock, change, p, new, body)
+                except ToolError:
+                    log.info("判断 #%s 在重判期间被删掉了", topic)
+                    return
+                except Exception as e:
+                    log.exception("判断 #%s 重判失败", topic)
+                    await self.deliver_user(f"判断 #{topic} 这次没有重新判断成（{type(e).__name__}），原来的结论先不变。把新情况再说一次就会重试。",
+                                            "judgment")
+                judgments_mod.drop_update(store, topic)
+                if res:
+                    await self._deliver_judgment(res["judgment"], judgments_mod.render_update(store, res, self.clock.now().tzinfo))
+        finally:
+            self._judging.discard(topic)
+
+    def resume_judgments(self):
+        """网关上次退出时没跑完的判断接着跑：用户已经点过开始了。"""
+        record_mod.backfill(self.memory.store, self.clock)
+        cards, topics = judgments_mod.unfinished(self.memory.store)
+        for p in cards:
+            self._spawn(self._run_judgment(p), name=f"judgment:{p['preview_id']}")
+        for topic in topics:
+            self._spawn_updates(topic)
 
     def _review_begin(self, topic: str) -> dict:
         """/复盘 命令和 review_start 工具共用：检查互斥、登记访谈，返回给 agent 的说明。"""
@@ -2181,10 +2440,21 @@ class Gateway:
                     try:
                         if kind == "goal_preview":
                             return self._commit_goal(pid)
-                        return mod.commit(self.memory.store, self.clock, pid)
+                        return mod.commit(self.memory.store, self.clock, pid, value.get("followed"))
                     except ValueError:
                         return None
                 return {"discarded": mod.discard(self.memory.store, pid)}
+            if kind == "judgment_mark":
+                try:
+                    res = record_mod.mark(self.memory.store, self.clock, value.get("prediction_id"), value.get("action"))
+                    return {"text": record_mod.marked_text(res), "tell": res["tightened"]}
+                except ToolError as e:
+                    return {"text": str(e), "tell": True}
+            if kind == "judgment_preview":
+                pid = str(value.get("preview_id") or "")
+                if value.get("action") == "accept":
+                    return self._start_judgment(pid)
+                return {"discarded": judgments_mod.discard(self.memory.store, pid)}
             if kind == "trip_preview":
                 pid = str(value.get("preview_id") or "")
                 if value.get("action") == "accept":
@@ -2261,13 +2531,21 @@ class Gateway:
                 return None
             checkin = await compose_evening_checkin(self.memory.store, self.llm, self.clock)
             if deliver:
+                items = checkin["judgments"]
                 sent = await self.deliver_fixed_brief(
                     "evening", checkin["text"], checkin["items"], date_str=checkin["date"],
+                    card=record_mod.evening_card(checkin["text"], items) if "feishu" in self.channels else None,
                 )
+                if sent:
+                    record_mod.mark_asked(self.memory.store, items)
                 return checkin if sent else None
             return checkin
 
     async def _startup_catch_up(self):
+        try:
+            self.resume_judgments()
+        except Exception:
+            log.exception("接着跑上次没完成的判断失败")
         try:
             await self.catch_up_briefs()
         except Exception:
@@ -2525,7 +2803,7 @@ class Gateway:
         """用户要求的提醒：不看安静时段、不占主动消息配额（不变量 5）。返回 (是否发出, 失败原因)。"""
         channel = self.channels.get("feishu") or next(iter(self.channels.values()))
         try:
-            await channel.send(text)
+            await (channel.send(text, source) if getattr(channel, "labels_source", False) else channel.send(text))
         except Exception as e:
             log.exception("用户提醒发送失败（%s，渠道 %s）", source, getattr(channel, "name", "?"))
             return False, f"{type(e).__name__}: {e}"[:200]

@@ -120,6 +120,11 @@ def describe_card_result(value: dict, res) -> str:
         if res.get("id"):
             return f"已记下决定 #{res['id']}：{res.get('conclusion', '')}"
         return "这份决定预览已经处理过了。"
+    if kind == "judgment_mark" and isinstance(res, dict):
+        return res["text"]
+    if kind == "judgment_preview" and isinstance(res, dict):
+        from ..judgments import describe_start
+        return describe_start(res)
     if kind == "trip_preview" and isinstance(res, dict):
         return f"已存为行程 {res.get('id', '')}：{res.get('goal', '')}".rstrip("：")
     if kind == "dream_proposal" and isinstance(res, dict):
@@ -297,11 +302,13 @@ class LocalServer:
                 c.write(obj)
                 await c.flush()
 
-    async def send(self, text):
+    labels_source = True      # send 可以带来源：客户端据此写“判断”还是“提醒”
+
+    async def send(self, text, source: str = "direct"):
         """网关把 local 当作主动消息的投递渠道（没配飞书）时走这里。"""
         if not any(c.client == "tui" for c in self._live()):
             raise RuntimeError("没有在线的 CLI 客户端")
-        await self._broadcast({"type": "proactive", "text": text, "source": "direct", "mirror": False})
+        await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": False})
 
     async def reply(self, text):   # 不会被当作 origin 用；保留接口完整
         await self.send(text)
@@ -438,6 +445,9 @@ class LocalServer:
             await conn.flush()
         elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页
             conn.write(await gw.goals_request(msg))
+            await conn.flush()
+        elif kind in ("judgments_overview", "judgment_detail", "judgment_action"):         # D81 ⑭ 判断页
+            conn.write(gw.judgments_request(msg))
             await conn.flush()
         elif kind in ("memory_overview", "memory_action", "memory_refs", "memory_graph"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
             conn.write(await gw.memory_request(msg))

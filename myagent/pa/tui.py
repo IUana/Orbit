@@ -69,7 +69,7 @@ LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运
                   {"cmd": "/card", "desc": "重新打开收起的确认卡片"}]
 TEXTS_LIMIT = 400
 PROACTIVE_TITLE = {"morning": "早报", "evening": "晚间打卡", "deadline": "截止提醒", "trip": "出发提醒",
-                   "missed-reminders": "错过的提醒"}
+                   "missed-reminders": "错过的提醒", "judgment": "独立判断"}
 
 
 class SlashCompleter(Completer):

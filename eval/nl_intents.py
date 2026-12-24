@@ -34,10 +34,11 @@ def _same(expected, actual) -> bool:
 def score_call(case: dict, call: dict | None) -> dict:
     """call = {"name": ..., "args": {...}} 或 None（模型没调工具，直接回答了）。"""
     name = call["name"] if call else None
-    tool_ok = name in case["expect"]
+    # avoid：只要求“别调这些”（比如日常小事不该出判断卡片），调别的、不调工具都算对
+    tool_ok = name not in case["avoid"] if "avoid" in case else name in case["expect"]
     args = call["args"] if call else {}
     # 只有选中了第一个期望工具时才核对参数：选了备选工具时参数名本来就不一样
-    check_args = tool_ok and name == case["expect"][0]
+    check_args = tool_ok and "expect" in case and name == case["expect"][0]
     bad = [k for k, v in (case.get("args") or {}).items() if check_args and not _same(v, args.get(k))]
     return {"id": case["id"], "tool": name, "tool_ok": tool_ok, "args_ok": tool_ok and not bad, "bad_args": bad}
 

@@ -170,6 +170,7 @@ def save_models(settings: Settings, chat: dict, embedding: dict | None = None) -
         "EMB_API_KEY": str(emb.get("api_key") or ""),
         "BG_LLM_BASE_URL": "", "BG_LLM_MODEL_ID": "", "BG_LLM_API_KEY": "",
         "QUARANTINE_LLM_BASE_URL": "", "QUARANTINE_LLM_MODEL_ID": "", "QUARANTINE_LLM_API_KEY": "",
+        "REVIEW_LLM_BASE_URL": "", "REVIEW_LLM_MODEL_ID": "", "REVIEW_LLM_API_KEY": "",
     }
     for key in ("LLM_API_KEY", "EMB_API_KEY"):
         if not changes[key].strip():

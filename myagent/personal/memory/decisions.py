@@ -82,8 +82,10 @@ def list_decisions(store, *, spaces=None, statuses=CURRENT, goal_id: str | None 
 
 
 def propose(store, clock, *, conclusion: str, conclusion_quote: str = "", reasons=None, premises=None,
-            space: str = "study", goal_id: str = "", replaces: int = 0, review_days: float | None = None) -> dict:
-    """组装预览（还没写库）。原话核对不在这里做：模型调用时由网关的 tool_guard 先核对。"""
+            space: str = "study", goal_id: str = "", replaces: int = 0, review_days: float | None = None,
+            judgment: dict | None = None) -> dict:
+    """组装预览（还没写库）。原话核对不在这里做：模型调用时由网关的 tool_guard 先核对。
+    judgment：Orbit 判断过同一件事时带上（judgments.for_decision），卡片上多两个按钮，由用户说这次有没有照它做（D81 ⑧）。"""
     conclusion = _clean(conclusion, _LIMITS["conclusion"])
     if not conclusion:
         raise ToolError("结论不能为空：用一句话写出用户决定了什么。")
@@ -111,21 +113,22 @@ def propose(store, clock, *, conclusion: str, conclusion_quote: str = "", reason
         "preview_id": pid, "status": "pending", "conclusion": conclusion,
         "conclusion_quote": _clean(conclusion_quote or conclusion, _LIMITS["quote"]),
         "reasons": reasons, "premises": premises, "space": space, "goal_id": goal_id or None,
-        "replaces": int(replaces) if old else None, "review_days": float(review_days or 0),
+        "replaces": int(replaces) if old else None, "review_days": float(review_days or 0), "judgment": judgment,
     }
     store.kv_set(f"decision_preview:{pid}", payload)
     markdown = render_preview(payload, old)
+
+    def button(label, kind="default", action="accept", **extra):
+        return {"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": kind,
+                "value": {"kind": "decision_preview", "preview_id": pid, "action": action, **extra}}
+    accept = ([button("记下，照判断做", "primary", followed=True), button("记下，没照判断", followed=False), button("记下，和它无关")]
+              if judgment else [button("记下", "primary")])
     card = {
         "config": {"wide_screen_mode": True},
         "header": {"title": {"tag": "plain_text", "content": "记下这个决定？"}},
         "elements": [
             {"tag": "markdown", "content": markdown},
-            {"tag": "action", "actions": [
-                {"tag": "button", "text": {"tag": "plain_text", "content": "记下"}, "type": "primary",
-                 "value": {"kind": "decision_preview", "preview_id": pid, "action": "accept"}},
-                {"tag": "button", "text": {"tag": "plain_text", "content": "不记"}, "type": "default",
-                 "value": {"kind": "decision_preview", "preview_id": pid, "action": "discard"}},
-            ]},
+            {"tag": "action", "actions": [*accept, button("不记", action="discard")]},
         ],
     }
     return {**payload, "markdown": markdown, "card": card}
@@ -144,10 +147,13 @@ def render_preview(p: dict, old: dict | None = None) -> str:
         lines += ["", f"取代之前的决定 #{old['id']}：{old['conclusion']}（旧的保留在历史里）"]
     if p.get("review_days"):
         lines.append(f"{int(p['review_days'])} 天后复盘这次决定。")
+    if p.get("judgment"):
+        lines += ["", f"我判断过这件事：{p['judgment']['text']}。你这次照它做了吗？选哪个都会记下你的决定，只是方便以后对照。"]
     return "\n".join(lines)
 
 
-def commit(store, clock, preview_id: str) -> dict:
+def commit(store, clock, preview_id: str, followed: bool | None = None) -> dict:
+    """followed：有相关判断时，用户说这次有没有照它做；没说就不记这一项。"""
     key = f"decision_preview:{preview_id}"
     p = store.kv_get(key)
     if not p:
@@ -157,6 +163,8 @@ def commit(store, clock, preview_id: str) -> dict:
     now = clock.time()
     review_at = now + p["review_days"] * 86400 if p.get("review_days") else None
     source = {"via": "decision_propose", "preview_id": preview_id, "conclusion_quote": p["conclusion_quote"]}
+    if p.get("judgment") and followed is not None:
+        source["judgment"] = {**{k: p["judgment"][k] for k in ("topic", "judgment_id", "category")}, "followed": bool(followed)}
     with store.db:
         cur = store.db.execute(
             "INSERT INTO decisions(space, conclusion, reasons_json, premises_json, goal_id, status, review_at,"

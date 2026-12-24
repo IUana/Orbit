@@ -35,7 +35,7 @@ _PA_ENV_RE = re.compile(r"(?<![A-Za-z0-9_])PA_[A-Z0-9_]+")
 _CONFIG_FULL_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 _CONFIG_PAREN_RE = re.compile(r"[(（]\s*[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\s*[)）]")
 _CONFIG_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:LLM|BG_LLM|QUARANTINE_LLM|EMB|FEISHU|MAIL|CAL)_[A-Z0-9_]+"
+    r"(?<![A-Za-z0-9_])(?:LLM|BG_LLM|QUARANTINE_LLM|REVIEW_LLM|EMB|FEISHU|MAIL|CAL)_[A-Z0-9_]+"
 )
 
 # 常见工程文件后缀与正斜杠多段路径（排除简短 A/B 或 I/O 类概念名）

@@ -34,7 +34,9 @@ AUTO_WRITES = {"ledger_add", "ledger_budget", "travel_plan", "travel_revise", "r
                # D66 / D67：路径只出预览（确认由用户做）；测验状态和掌握度事件都能被下一次测验修正
                "learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "quiz_cancel",
                # D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
-               "decision_propose", "goal_propose", "goal_update"}
+               "decision_propose", "goal_propose", "goal_update",
+               # D81：判断只出卡片（开不开始由用户点）；重判和记异议都留版本，用户能整条删
+               "judgment_propose", "judgment_update", "judgment_object"}
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
 MODES = ("main", "coder", "suggest")
 STANDARD, ASK_ALL, READONLY = "standard", "ask", "readonly"

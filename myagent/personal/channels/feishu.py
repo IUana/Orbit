@@ -32,6 +32,9 @@ FEEDBACK_TOASTS = {
     "accept": "好的",
     "dismiss": "这几天不再提",
     "undo": "已撤销",
+    "right": "已标：对",
+    "wrong": "已标：错",
+    "unclear": "已标：看不出来",
 }
 MAX_CARD_CHARS = 3000
 
@@ -119,9 +122,10 @@ class FeishuChannel:
                 self.loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(choice))
             return P2CardActionTriggerResponse({"toast": {"type": "info", "content": LABELS.get(choice, "已处理")}})
         if kind in ("brief_feedback", "vault_preview", "path_preview", "suggestion", "config_undo",
-                    "goal_preview", "decision_preview"):
+                    "goal_preview", "decision_preview", "judgment_preview", "judgment_mark"):
             # 不阻塞飞书 3 秒回调窗口：立即交回事件循环处理并返 toast
-            self.loop.call_soon_threadsafe(self._path_card if kind == "path_preview" else self.gateway.on_card_action, dict(value))
+            handler = {"path_preview": self._path_card, "judgment_preview": self._judgment_card, "judgment_mark": self._mark_card}.get(kind, self.gateway.on_card_action)
+            self.loop.call_soon_threadsafe(handler, dict(value))
             action = value.get("action", "")
             toast = FEEDBACK_TOASTS.get(action, "已处理")
             return P2CardActionTriggerResponse({"toast": {"type": "info", "content": toast}})
@@ -133,6 +137,19 @@ class FeishuChannel:
         if isinstance(res, dict) and (res.get("id") or res.get("reason")):
             from ..vault.paths import describe_commit
             self.gateway._spawn(self.reply(describe_commit(res)), name="path_card")
+
+    def _judgment_card(self, value: dict):
+        """判断要跑几十秒，也可能因为卡片改过而没开始（D81）：点了之后补一句现在是什么情况。"""
+        res = self.gateway.on_card_action(value)
+        if isinstance(res, dict) and (res.get("judging") or res.get("reason")):
+            from ..judgments import describe_start
+            self.gateway._spawn(self.reply(describe_start(res)), name="judgment_card")
+
+    def _mark_card(self, value: dict):
+        """标预测（D81 J5）：一般有 toast 就够了；没标成、或者因此收回了放权，要补一句。"""
+        res = self.gateway.on_card_action(value)
+        if isinstance(res, dict) and res.get("tell"):
+            self.gateway._spawn(self.reply(res["text"]), name="mark_card")
 
     # ---------- 发送 ----------
     def _create(self, msg_type: str, content: dict):

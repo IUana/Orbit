@@ -35,3 +35,20 @@
 {"id": "path-plan-3", "text": "帮我规划一下学 Agent Security 的路线", "expect": ["learn_path"]}
 {"id": "path-plan-4", "text": "规划一条学习 Redis 的路径，一天时间学完，达到实习面试程度", "expect": ["learn_path"]}
 {"id": "path-show", "text": "我的学习路径进度怎么样了？", "expect": ["path_show", "task_list"]}
+{"id": "judge-1", "text": "我想把研究方向换成多智能体辩论，手里有一张 4090，还有三个月开题，你觉得值得做吗？", "expect": ["judgment_propose"]}
+{"id": "judge-2", "text": "我的课程项目要不要从 Flask 换成 FastAPI？现在写了 40 个接口，离交还有三周。", "expect": ["judgment_propose"]}
+{"id": "judge-3", "text": "两个题目二选一：做 LLM 幻觉检测，还是做长上下文压缩？我只会 PyTorch，时间两个月。", "expect": ["judgment_propose"]}
+{"id": "judge-4", "text": "我打算把项目里的 RAG 模块砍掉，只留关键词检索，这样行不行？库里一共 200 篇笔记。", "expect": ["judgment_propose"]}
+{"id": "judge-5", "text": "投稿前要不要再补一组消融实验？还剩五天，一组要跑两天。", "expect": ["judgment_propose"]}
+{"id": "nojudge-1", "text": "今晚吃火锅还是烧烤？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-2", "text": "明天要不要带伞", "avoid": ["judgment_propose"]}
+{"id": "nojudge-3", "text": "LoRA 和 QLoRA 有什么区别？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-4", "text": "为什么 transformer 要用多头注意力？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-5", "text": "消融实验一般怎么设计？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-6", "text": "我已经决定不做方向 A 了，因为数据拿不到，帮我记一下", "avoid": ["judgment_propose"]}
+{"id": "nojudge-7", "text": "这个报错怎么解决：RuntimeError: CUDA out of memory", "avoid": ["judgment_propose"]}
+{"id": "nojudge-8", "text": "周末想去杭州玩两天，值不值得去？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-9", "text": "买个机械键盘好还是薄膜键盘好？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-10", "text": "我想学强化学习，该怎么学？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-11", "text": "pytest 怎么只跑一个测试文件？", "avoid": ["judgment_propose"]}
+{"id": "nojudge-12", "text": "今天状态不太好，不想看论文了", "avoid": ["judgment_propose"]}

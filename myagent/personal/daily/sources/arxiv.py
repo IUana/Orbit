@@ -49,7 +49,7 @@ def _parse_ts(text: str | None) -> float:
 
 
 def parse_arxiv_atom(xml_text: str, *, security_keywords: list[str] | None = None,
-                     categories: set[str] | None = SEC_CATS) -> list[dict]:
+                     categories: set[str] | None = SEC_CATS, filter_hits: bool = True) -> list[dict]:
     """解析 arXiv Atom XML 并严格按关键词过滤（仅保留聚焦方向论文）。categories=None 时不限分类（D73 按目标查询）。"""
     kws = [str(k).strip() for k in (security_keywords if security_keywords is not None else DEFAULT_SECURITY_KEYWORDS) if str(k).strip()]
     root = ET.fromstring(xml_text)
@@ -76,7 +76,7 @@ def parse_arxiv_atom(xml_text: str, *, security_keywords: list[str] | None = Non
         haystack = f"{title}\n{summary}"
         kw_hits = match_keywords(haystack, kws)
         allowed_cat = categories is None or (not cat_set) or bool(cat_set & categories)
-        if not (allowed_cat and kw_hits):
+        if not (allowed_cat and (kw_hits or not filter_hits)):
             continue
 
         url = raw_id if raw_id.startswith("http") else (f"https://arxiv.org/abs/{ext_id}" if ext_id else "")
@@ -148,6 +148,27 @@ async def fetch_arxiv_window(keywords: list[str], since: datetime, until: dateti
         if isinstance(xml_text, bytes):
             xml_text = xml_text.decode("utf-8", errors="replace")
     return parse_arxiv_atom(xml_text, security_keywords=kws, categories=None)
+
+
+async def search_arxiv(groups: list[list[str]], *, max_results: int = 12, opener=None) -> list[dict]:
+    """D81 ④：按相关度查 arXiv（只读，不限年份和分类）。groups = [[短语, 短语], ...]，组内都要出现，组间满足一个就行。
+
+    不再用代码复核关键词：arXiv 会做词形还原（agent / agents），按字面复核会把对的删掉；相不相关交给后面的排序和细读。"""
+    groups = [[w for w in g if w.strip()] for g in groups]
+    clause = " OR ".join("(" + " AND ".join(f'all:"{w}"' for w in g) + ")" for g in groups if g)
+    if not clause:
+        return []
+    q = urllib.parse.urlencode({"search_query": clause, "start": 0, "max_results": int(max_results),
+                                "sortBy": "relevance", "sortOrder": "descending"})
+    url = f"https://export.arxiv.org/api/query?{q}"
+    if opener is None:
+        xml_text = await asyncio.to_thread(_urlopen_text, url)
+    else:
+        res = opener(url)
+        xml_text = await res if inspect.isawaitable(res) else res
+        if isinstance(xml_text, bytes):
+            xml_text = xml_text.decode("utf-8", errors="replace")
+    return parse_arxiv_atom(xml_text, categories=None, filter_hits=False)
 
 
 def _norm(title: str) -> str:

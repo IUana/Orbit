@@ -177,6 +177,34 @@ CREATE TABLE IF NOT EXISTS decisions(
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status, space);
 
+-- D81 判断账本：Orbit 自己的看法，和用户的决定、关于用户的记忆分开。同一件事（topic = 第一版的 id）每次重判加一版，
+-- 旧版 valid_to + superseded_by 保留；只有用户能整条删除（物理删）。body_json 是校验过的判断内容（条件、标准、依据、正反理由、预测），
+-- change_json 是这一版因为什么重判（类别 + 用户原话 + 前后结论），vec 是问题的向量，用来认出“又问到这件事”
+CREATE TABLE IF NOT EXISTS judgments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, version INTEGER NOT NULL,
+  category TEXT NOT NULL CHECK(category IN ('research','project')),
+  question TEXT NOT NULL, action TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK(verdict IN ('as_is','modify','no','unsure')), summary TEXT NOT NULL,
+  confidence TEXT NOT NULL CHECK(confidence IN ('low','mid','high')),
+  body_json TEXT NOT NULL, change_json TEXT, vec BLOB,
+  created_at REAL NOT NULL, valid_to REAL, superseded_by INTEGER, source TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_judgments_topic ON judgments(topic, valid_to);
+CREATE TABLE IF NOT EXISTS judgment_objections(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, judgment_id INTEGER NOT NULL, quote TEXT NOT NULL, at REAL NOT NULL
+);
+-- 判断时写下的预测（J5）：到期问用户，对错只由用户标；没到期就被重判的作废。asked = 在晚间问过几次
+CREATE TABLE IF NOT EXISTS judgment_predictions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, judgment_id INTEGER NOT NULL, text TEXT NOT NULL, due TEXT NOT NULL,
+  asked INTEGER NOT NULL DEFAULT 0, result TEXT CHECK(result IN ('right','wrong','unclear','void')), marked_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_judgment_predictions_topic ON judgment_predictions(topic, due);
+-- 哪一轮回复下面附过结论：这一行是代码加的，不在会话日志里，历史页靠它补回来
+CREATE TABLE IF NOT EXISTS judgment_refs(
+  session TEXT NOT NULL, turn INTEGER NOT NULL, topic INTEGER NOT NULL, judgment_id INTEGER NOT NULL, note TEXT NOT NULL,
+  at REAL NOT NULL, PRIMARY KEY(session, turn)
+);
+
 -- D73 ② 科研跟踪：每个目标看过的论文（粗筛没选上的也记，下周不再重复看）、告警、每轮运行记录。
 -- 标题 / 摘要只给代码（关键词、向量、依据核对）和隔离分读器用；relation / evidence / note / options / premises
 -- 是隔离分读器的输出，已由代码限长、隐去链接和标识符、核对过依据确实出自摘要原文

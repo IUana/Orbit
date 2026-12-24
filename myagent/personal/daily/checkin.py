@@ -122,6 +122,17 @@ async def compose_evening_checkin(store, llm, clock) -> dict:
     if goal_ask:
         sections.append(goal_ask)
 
+    # D81 ⑪：之前判断时写的预测到期了，问对不对；成绩够好时提一次可以放权
+    from .. import judgment_record
+    try:
+        judged = judgment_record.evening_items(store, clock)
+        judged_ask = judgment_record.evening_section(judged)
+    except Exception as e:
+        log.warning("judgment evening section failed: %r", e)
+        judged, judged_ask = {"predictions": [], "relax": []}, None
+    if judged_ask:
+        sections.append(judged_ask)
+
     # D41：TTL 到期的任务只问不删
     task_section = evening_section(store, clock, clock.now().tzinfo)
     if task_section:
@@ -165,4 +176,5 @@ async def compose_evening_checkin(store, llm, clock) -> dict:
             "due_spots": due_spots,
             "spot_candidates": spot_candidates,
         },
+        "judgments": judged,
     }

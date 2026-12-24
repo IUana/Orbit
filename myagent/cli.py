@@ -127,6 +127,7 @@ async def run_personal(foreground: bool = True):
     if missing:     # D70：缺模型配置也要起来，向导和设置页靠本机渠道连网关改配置
         print(setup_hint(missing))
         main_llm = bg_llm = quarantine_llm = embedder = Unconfigured(missing)
+        review_llm = None
     else:
         main_llm, bg_llm, embedder = OpenAICompatLLM(), OpenAICompatLLM(prefix="BG_LLM"), OpenAICompatEmbedder(cache=store)
         quarantine_llm = OpenAICompatLLM(
@@ -135,6 +136,13 @@ async def run_personal(foreground: bool = True):
             base_url=os.environ.get("QUARANTINE_LLM_BASE_URL") or os.environ.get("BG_LLM_BASE_URL"),
             prefix="QUARANTINE_LLM",
         )
+        # D81 ⑥：没配审阅模型就让网关用对话模型单独审，并标明“同模型审阅”
+        review_llm = OpenAICompatLLM(
+            model=os.environ["REVIEW_LLM_MODEL_ID"],
+            api_key=os.environ.get("REVIEW_LLM_API_KEY") or os.environ.get("LLM_API_KEY"),
+            base_url=os.environ.get("REVIEW_LLM_BASE_URL") or os.environ.get("LLM_BASE_URL"),
+            prefix="REVIEW_LLM",
+        ) if os.environ.get("REVIEW_LLM_MODEL_ID") else None
     memory = MemoryManager(store, embedder, bg_llm, clock,
                            mode=cfg.facts_mode, recall_k=cfg.recall_k, min_relevance=cfg.min_relevance,
                            reflect_threshold=cfg.reflect_threshold, vault_root=cfg.vault)
@@ -144,10 +152,11 @@ async def run_personal(foreground: bool = True):
         channels["feishu"] = FeishuChannel(cfg.feishu_app_id, cfg.feishu_app_secret, cfg.owner_open_id)
     channels["local"] = LocalServer(cfg.home, cfg.local_port)
     from .personal.daily.venue_pool import VenuePool
-    from .personal.daily.sources.arxiv import fetch_arxiv_window
+    from .personal.daily.sources.arxiv import fetch_arxiv_window, search_arxiv
     papers_on = "papers" in getattr(cfg, "modules", {"papers"})        # 论文模块关了就不按目标查 arXiv
     gateway = Gateway(cfg, main_llm, memory, clock, channels, quarantine_llm=quarantine_llm,
                       venue_pool_factory=VenuePool, goal_arxiv=fetch_arxiv_window if papers_on else None,
+                      review_llm=review_llm, judge_arxiv=search_arxiv if papers_on else None,
                       setup_missing=missing)
     try:
         await gateway.run_forever()

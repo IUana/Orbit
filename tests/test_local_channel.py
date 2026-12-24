@@ -148,6 +148,12 @@ def test_proactive_mirrored_to_tui_and_not_counted_without_clients(tmp_path):
         (tmp_path / "solo").mkdir()
         gw2, _, home2, task2 = await boot(tmp_path / "solo")
         gw2.clock.set(datetime(2026, 12, 7, 10, 0))
+        # 只有本机渠道时也要带来源，桌面端才写得出“独立判断”而不是“提醒”
+        solo = await connect(home2, client="tui")
+        assert (await gw2.deliver_user("判断好了", "judgment"))[0]
+        assert (await next_of(solo, "proactive"))["source"] == "judgment"
+        await solo.close()
+        await asyncio.sleep(0.05)
         assert await gw2.deliver_proactive("没人收", "deadline", urgent_deadline=True) is False
         assert gw2.memory.store.kv_get("proactive:2026-12-07", 0) == 0
         await shutdown(gw2, task2)

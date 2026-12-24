@@ -14,11 +14,12 @@ NAME_RE = re.compile(r"^main-\d{8}-\d{6}\.jsonl$")     # 只允许读主会话�
 _NOTE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
 
 
-def items(events: list[dict], refs: dict[int, dict] | None = None) -> list[dict]:
+def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[int, str] | None = None) -> list[dict]:
     """会话事件 → [{role: user | assistant | proactive, text, ts, turn?, via?, tools?, source?, refs?}]。
 
     turn = 这一轮用户消息在日志里的下标（D74 ⑦：召回日志按它对上）；refs = {turn: {count, study, life, global}}，
     只挂在每轮最后一条回复上（中途的 interim 回复不挂）。
+    notes = {turn: 回复下面由代码附的那段话}（D81 判断的原结论）：它不在会话日志里，这里补回去。
     """
     out: list[dict] = []
     tools: list[str] = []
@@ -63,6 +64,8 @@ def items(events: list[dict], refs: dict[int, dict] | None = None) -> list[dict]
     for t, item in last_ai.items():
         if (refs or {}).get(t):
             item["refs"] = refs[t]
+        if (notes or {}).get(t):
+            item["text"] += "\n\n" + notes[t]
     return out
 
 

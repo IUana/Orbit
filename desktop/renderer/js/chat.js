@@ -27,14 +27,14 @@ const VERBS = [
   [/^ledger_/, '记账'], [/^reminder_|^cron_/, '设提醒'], [/^task_/, '更新任务'], [/^travel_|^trip_/, '规划行程'],
   [/^quiz_/, '出题'], [/^review_|^playbook_/, '整理复盘'], [/^papers_|^arxiv_|^brief_/, '查论文'],
   [/^write_note|^note_/, '写笔记'], [/^read_|^list_|^search_notes|^grep/, '读笔记'], [/^config_/, '改设置'],
-  [/^self_docs/, '查自己的说明书'], [/^delegate_coding/, '交给编程助手'], [/^skill_/, '加载技能'],
+  [/^judgment_/, '整理判断'], [/^self_docs/, '查自己的说明书'], [/^delegate_coding/, '交给编程助手'], [/^skill_/, '加载技能'],
 ];
 export function verb(name) {
   const hit = VERBS.find(([re]) => re.test(name || ''));
   return hit ? hit[1] : '调用工具';
 }
 
-const PROACTIVE = { morning: '早报', evening: '晚间消息', direct: '提醒', deadline: '截止提醒' };
+const PROACTIVE = { morning: '早报', evening: '晚间消息', direct: '提醒', deadline: '截止提醒', judgment: '独立判断' };
 export const proactiveLabel = (source) => PROACTIVE[source] || (source ? '提醒' : '主动消息');
 
 // ---------- 基本块 ----------
@@ -118,6 +118,11 @@ function proactiveBubble(text, source, mirror) {
   const b = h('div', { class: 'bubble ai proactive' },
     h('div', { class: 'label' }, icon('bell', 13), label, mirror ? h('span', { class: 'muted', text: ' · 飞书已发' }) : null));
   b.append(md(text));
+  const topic = source === 'judgment' && /判断 #(\d+)/.exec(text)?.[1];
+  const marking = source !== 'judgment' && text.includes('/判断 mark ');       // 到期的预测：桌面端不用敲命令，去页面上点
+  if (topic || marking) {
+    b.append(h('button', { class: 'btn ghost small', text: topic ? '在判断页看' : '去判断页标', onclick: () => document.dispatchEvent(new CustomEvent('open-judgment', { detail: topic ? Number(topic) : null })) }));
+  }
   return h('div', { class: 'row ai' }, b);
 }
 
@@ -152,7 +157,7 @@ function historyNodes(items) {
     if (needsDivider(prev, it.ts)) out.push(divider(it.ts));
     prev = it.ts;
     if (it.role === 'user') out.push(userBubble(it.text, it.via));
-    else if (it.role === 'proactive') out.push(proactiveBubble(it.text, it.reminder ? 'direct' : it.source, false));
+    else if (it.role === 'proactive') out.push(proactiveBubble(it.text, it.reminder && it.source !== 'judgment' ? 'direct' : it.source, false));
     else {
       const fold = toolsFold(it.tools || []);
       if (fold) out.push(fold);
@@ -281,8 +286,10 @@ function finalize(text) {
     return;
   }
   if (text) {
+    const stick = atBottom();          // 最终文字可能比流式的长（末尾附了判断的原结论）：原来在底部就跟着滚下去
     const b = ensureBubble(t);
     b.box.replaceChildren(md(text));
+    toBottom(stick);
     b.box.classList.toggle('error', text.startsWith('[出错了]'));
   } else if (t.bubble && !t.text) {
     t.bubble.row.remove();
