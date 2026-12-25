@@ -9,3 +9,4 @@ export { column, titleBlock } from './tasks.js';
 export { section } from './goals.js';
 export { btn, day, head, link, muted, pct, tip, toMemory } from './profile-kit.js';
 export { hhmm, s as svg } from './profile-scene.js';
+export { sourceButton } from './source.js';

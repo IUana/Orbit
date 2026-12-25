@@ -118,7 +118,7 @@ async def quarantine_item(llm, *, source: str, title: str, raw_body: str) -> dic
 
 @dataclass
 class RawItem:
-    """外部条目进库前统一长这样，不管来自论文、资讯还是邮件。body 只给分读器看。"""
+    """外部条目进库前统一长这样，不管来自论文、动态还是邮件。body 只给分读器看。"""
     source: str
     ext_id: str
     url: str

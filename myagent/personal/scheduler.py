@@ -35,6 +35,7 @@ class Job:
     scratch: str | None = None        # 检查清单文件，比如 HEARTBEAT.md；内容会拼进 prompt
     handler: str = "agent"            # agent：起一个隔离会话跑模型；maintenance：记忆维护，不调对话模型
     builtin: bool = False
+    quiet: bool = False               # 悄悄跑、用户不用等它：状态栏的“下一项”不算它
     enabled: bool = True
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     next_run: float | None = None

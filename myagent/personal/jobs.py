@@ -31,7 +31,7 @@ class Jobs:
         start, end = self.cfg.quiet_hours
         heartbeat = Job(name="heartbeat", prompt=HEARTBEAT_PROMPT, kind="every", minutes=self.cfg.heartbeat_minutes,
                         active_hours=[end, start], idle_only=True, scratch=str(self.cfg.home / "HEARTBEAT.md"),
-                        builtin=True, id="heartbeat")
+                        builtin=True, quiet=True, id="heartbeat")
         nightly = Job(name="nightly-maintenance", prompt="", kind="daily", at="03:30", handler="maintenance",
                       builtin=True, id="nightly")
         morning = Job(name="morning-brief", prompt="", kind="daily", at=self.cfg.morning_brief_at,
@@ -40,7 +40,7 @@ class Jobs:
                       handler="evening_checkin", builtin=True, id="evening-checkin")
         # 24 小时内的截止日 / 出发（第 3 条配额，不变量 5）。不调模型，安静时段不跑
         urgent = Job(name="urgent-check", prompt="", kind="every", minutes=60, active_hours=[end, start],
-                     handler="urgent", builtin=True, id="urgent-check")
+                     handler="urgent", builtin=True, quiet=True, id="urgent-check")
         metrics = Job(name="metrics-weekly", prompt="", kind="weekly", at="03:50", days=[0],
                       handler="metrics_weekly", builtin=True, id="metrics-weekly")
         morning.enabled = self.cfg.morning_brief != "off"        # D71 ⑨：用户可以一句话关掉

@@ -8,15 +8,13 @@
 无 embedder 或向量调用异常时自动平滑降级为 lexical，绝不阻塞早报生成。
 """
 import logging
-import urllib.parse
 
 import numpy as np
 
-from ...personal.memory.text import tokens
-from ...personal.profile import parse_proactive_prefs
 from ...personal.review_filter import filter_reviewable
 from .config import DEFAULT_SECURITY_KEYWORDS
 from ...personal.daily.arxiv import match_keywords
+from ...personal.daily.interests import load_prefs, match_topic, token_set
 
 log = logging.getLogger("myagent.daily.rank")
 
@@ -33,23 +31,6 @@ def _item_text(item: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _token_set(text: str) -> set[str]:
-    return {t for t in tokens(text) if len(t) >= 2}
-
-
-def _match_topic(topic: str, text: str, text_lower: str, item_toks: set[str]) -> bool:
-    t = str(topic or "").strip()
-    if not t:
-        return False
-    t_low = t.lower()
-    if t_low.isascii() and " " not in t_low:
-        return bool(match_keywords(text, [t_low]))
-    if t_low in text_lower:
-        return True
-    t_toks = _token_set(t)
-    return bool(t_toks and t_toks.issubset(item_toks))
-
-
 def _load_profile_from_store(store) -> tuple[str, list[dict], list[dict], dict[str, float]]:
     block = store.block("current_focus")
     current_focus = block["value"] if block else ""
@@ -59,11 +40,6 @@ def _load_profile_from_store(store) -> tuple[str, list[dict], list[dict], dict[s
     feedback_rows = store.list_feedback(limit=200)
     source_weights = store.all_source_weights()
     return current_focus, spots, feedback_rows, source_weights
-
-
-def _load_prefs_from_store(store) -> dict[str, list[str]]:
-    block = store.block("proactive_prefs")
-    return parse_proactive_prefs(block["value"] if block else "")
 
 
 def score_paper(
@@ -86,12 +62,12 @@ def score_paper(
     kws = [k.lower() for k in (security_keywords if security_keywords is not None else DEFAULT_SECURITY_KEYWORDS) if k]
     haystack = _item_text(item)
     hay_lower = haystack.lower()
-    item_toks = _token_set(haystack)
+    item_toks = token_set(haystack)
 
     # 1. 纯关键词基线分（词边界匹配，标题命中加倍）
     title_text = str(item.get("title") or "")
     title_lower = title_text.lower()
-    title_toks = _token_set(title_text)
+    title_toks = token_set(title_text)
     title_hits = match_keywords(title_text, kws)
     all_hits = match_keywords(haystack, kws)
     body_only_hits = [k for k in all_hits if k not in title_hits]
@@ -101,7 +77,7 @@ def score_paper(
 
     # 2. 词面记忆画像分（current_focus + spots + 历史按钮反馈）
     lexical_raw = 0.0
-    focus_toks = _token_set(current_focus)
+    focus_toks = token_set(current_focus)
     if focus_toks:
         overlap = focus_toks & item_toks
         lexical_raw += 2.5 * len(overlap)
@@ -110,7 +86,7 @@ def score_paper(
         title = str(sp.get("title") or "").strip()
         if not title:
             continue
-        sp_toks = _token_set(title)
+        sp_toks = token_set(title)
         if title.lower() in hay_lower or (sp_toks and sp_toks.issubset(item_toks)):
             if "level" in sp:
                 weak_factor = 1.5 - min(1.0, float(sp["level"]) / 3.0)
@@ -129,7 +105,7 @@ def score_paper(
             continue
         fb_q = fb.get("quarantined_json") or {}
         fb_text = f"{fb.get('title', '')} {fb_q.get('summary', '') if isinstance(fb_q, dict) else ''}"
-        fb_toks = _token_set(fb_text)
+        fb_toks = token_set(fb_text)
         shared = len(fb_toks & item_toks)
         if not shared:
             continue
@@ -145,12 +121,12 @@ def score_paper(
     pref_raw = 0.0
     prefs = proactive_prefs or {}
     for topic in prefs.get("focus_topics") or ():
-        if _match_topic(topic, title_text, title_lower, title_toks):
+        if match_topic(topic, title_text, title_lower, title_toks):
             pref_raw += focus_title_weight
-        elif _match_topic(topic, haystack, hay_lower, item_toks):
+        elif match_topic(topic, haystack, hay_lower, item_toks):
             pref_raw += focus_body_weight
     for topic in prefs.get("mute_topics") or ():
-        if _match_topic(topic, haystack, hay_lower, item_toks):
+        if match_topic(topic, haystack, hay_lower, item_toks):
             pref_raw -= mute_penalty
 
     weight = float((source_weights or {}).get("arxiv", 1.0))
@@ -296,7 +272,7 @@ def rank_papers(
         feedback_rows = s_fb if feedback_rows is None else feedback_rows
         source_weights = s_weights if source_weights is None else source_weights
         if proactive_prefs is None:
-            proactive_prefs = _load_prefs_from_store(store)
+            proactive_prefs = load_prefs(store)
 
     vscores = _standardize(vector_scores) if vector_scores is not None and mode == "hybrid" else (
         vector_scores if vector_scores is not None else [0.0] * len(items))
@@ -350,7 +326,7 @@ async def rank_papers_async(
         feedback_rows = s_fb if feedback_rows is None else feedback_rows
         source_weights = s_weights if source_weights is None else source_weights
         if proactive_prefs is None:
-            proactive_prefs = _load_prefs_from_store(store)
+            proactive_prefs = load_prefs(store)
 
     if mode == "hybrid" and embedder is not None:
         vscores = await compute_interest_vector_scores(
@@ -382,45 +358,3 @@ async def rank_papers_async(
         mute_penalty=mute_penalty,
         feedback_agg=feedback_agg,
     )
-
-
-def rank_news(
-    items: list[dict],
-    *,
-    store=None,
-    current_focus: str | None = None,
-    source_weights: dict[str, float] | None = None,
-    proactive_prefs: dict[str, list[str]] | None = None,
-) -> list[dict]:
-    """对 builder 动态与 RSS 资讯按 source_weights、current_focus 和 proactive_prefs 确定性排序。"""
-    if store is not None:
-        s_focus, _, _, s_weights = _load_profile_from_store(store)
-        current_focus = s_focus if current_focus is None else current_focus
-        source_weights = s_weights if source_weights is None else source_weights
-        if proactive_prefs is None:
-            proactive_prefs = _load_prefs_from_store(store)
-
-    focus_toks = _token_set(current_focus or "")
-    weights = source_weights or {}
-    prefs = proactive_prefs or {}
-    scored: list[dict] = []
-    for it in items:
-        src = str(it.get("source") or "rss")
-        netloc = urllib.parse.urlparse(it.get("url") or "").netloc.lower()
-        key = f"{src}:{netloc}" if netloc and f"{src}:{netloc}" in weights else src
-        w = float(weights.get(key, weights.get(src, 1.0)))
-        haystack = _item_text(it)
-        hay_lower = haystack.lower()
-        item_toks = _token_set(haystack)
-        overlap = len(focus_toks & item_toks) if focus_toks else 0
-        pref_delta = 0.0
-        for topic in prefs.get("focus_topics") or ():
-            if _match_topic(topic, haystack, hay_lower, item_toks):
-                pref_delta += 1.0
-        for topic in prefs.get("mute_topics") or ():
-            if _match_topic(topic, haystack, hay_lower, item_toks):
-                pref_delta -= 3.0
-        total = w + 0.5 * overlap + pref_delta
-        scored.append({**it, "source_weight": w, "pref_score": round(pref_delta, 4), "total_score": round(total, 4)})
-    scored.sort(key=lambda x: (x["total_score"], float(x.get("published") or 0.0)), reverse=True)
-    return scored

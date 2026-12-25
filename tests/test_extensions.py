@@ -367,7 +367,6 @@ def _brief(tmp_path, *off) -> dict:
     asyncio.run(gw.command("/记账 预算 总 100"))
     asyncio.run(gw.command("/记账 95 吃饭"))
     feed(gw, cal_info={"events": [], "free_hours": 6.0, "max_block_hours": 3.0}, raw_items=[
-        {"source": "x", "ext_id": "x1", "url": "", "title": "Agent eval", "published": now - 60, "body": "x"},
         {"source": "mail", "ext_id": "<m>", "url": "", "title": "明天交报告", "published": now - 60, "body": "x"}])
     msg = asyncio.run(gw.jobs.morning(deliver=False))
     return {p.splitlines()[0]: p for p in msg["text"].split("\n\n")[1:]}
@@ -376,13 +375,13 @@ def _brief(tmp_path, *off) -> dict:
 def test_turning_one_extension_off_only_drops_its_own_part(tmp_path):
     full = _brief(tmp_path)
     titles = list(full)
-    assert [t[:6] for t in titles] == ["**📅 今日", "**🏛️ 顶", "**📡 Bu", "**🎯 今日", "**💰 记账"]      # 顺序归底座
+    assert [t[:6] for t in titles] == ["**📅 今日", "**🏛️ 顶", "**🎯 今日", "**💰 记账"]      # 顺序归底座
     papers = _brief(tmp_path, "papers")
-    assert list(papers) == [titles[0], *titles[3:]] and all(papers[t] == full[t] for t in papers)
+    assert list(papers) == [titles[0], *titles[2:]] and all(papers[t] == full[t] for t in papers)
     mail = _brief(tmp_path, "mail")            # 邮件没有自己的一段：少的是待办里的一行和计划里的截止日
-    assert "[邮件待办]" in full[titles[0]] and "明早前交报告" in full[titles[3]]
+    assert "[邮件待办]" in full[titles[0]] and "明早前交报告" in full[titles[2]]
     assert "明天交报告" not in "".join(mail.values()) and "明早前交报告" not in "".join(mail.values())
-    assert [mail[t] for t in titles[1:3]] == [full[t] for t in titles[1:3]] and mail[titles[4]] == full[titles[4]]
+    assert mail[titles[1]] == full[titles[1]] and mail[titles[3]] == full[titles[3]]
 
 
 def test_jobs_requests_and_order_belong_to_the_extension(tmp_path):

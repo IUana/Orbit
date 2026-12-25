@@ -11,7 +11,7 @@ from ..ext import Section
 from ..memory.dream import format_dream_proposal, get_pending_dream
 from .planner import plan_candidates, plan_capacity
 
-# 早报里谁先谁后。空档留给扩展：10 目标告警 · 30 论文 · 40 目标周报 · 50 资讯 · 70 记账 · 100 其他扩展
+# 早报里谁先谁后。空档留给扩展：10 目标告警 · 30 论文 · 40 目标周报 · 70 记账 · 100 其他扩展
 AGENDA, PLAN, DREAM = 20, 60, 1000
 log = logging.getLogger("myagent.daily")
 

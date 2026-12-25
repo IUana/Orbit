@@ -34,7 +34,7 @@ def parse_rss_xml(xml_text: str, *, feed_title: str = "") -> list[dict]:
             if not (title or desc):
                 continue
             items.append(
-                RawItem("rss", guid, link, title or guid, pub, desc, {"feed": ch_title, "platform": "安全RSS"}).to_dict()
+                RawItem("rss", guid, link, title or guid, pub, desc, {"feed": ch_title, "platform": "RSS"}).to_dict()
             )
         return items
 
@@ -65,7 +65,7 @@ def parse_rss_xml(xml_text: str, *, feed_title: str = "") -> list[dict]:
         )
         if not (title or body):
             continue
-        items.append(RawItem("rss", ext_id, link, title or ext_id, pub, body, {"feed": ch_title, "platform": "安全RSS"}).to_dict())
+        items.append(RawItem("rss", ext_id, link, title or ext_id, pub, body, {"feed": ch_title, "platform": "RSS"}).to_dict())
     return items
 
 

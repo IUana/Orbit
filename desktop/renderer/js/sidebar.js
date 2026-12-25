@@ -43,12 +43,15 @@ export function openPage(page) { showPage(page); }
 // 切到对话页、把一句话填进输入框，由用户自己发。输入框里有用户自己写的内容就接在后面；
 // 还是上次替他填的那句（没改过）就直接换掉
 let lastDraft = null;
-export function draftInChat(text) {
+// about：这句话说的是哪一条，只显示在输入框上面，不会发出去（外部标题混进用户原话会被当成用户说的记下来）
+export function draftInChat(text, about = '') {
   document.querySelector('.nav-item[data-page="chat"]')?.click();
   const input = $('#input');
   const keep = input.value.trim() && input.value !== lastDraft;
   input.value = keep ? `${input.value.trimEnd()}\n${text}` : text;
   lastDraft = input.value;
+  $('#about').textContent = about && `正在聊：${about}`;
+  $('#about').hidden = !about;
   input.focus();
   input.dispatchEvent(new Event('input'));
 }

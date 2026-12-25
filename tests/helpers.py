@@ -197,7 +197,7 @@ def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start
 
 # ---------------- 早晚报：骨架在底座，内容由扩展交，所以都走一个真的 Gateway ----------------
 def feed(gw, *, raw_items=(), cal_info=None):
-    """给早报喂假数据：raw_items 按 source 分给论文 / 资讯 / 邮件扩展，cal_info 是今天的日程和空闲时间。"""
+    """给早报喂假数据：raw_items 按 source 分给论文 / 邮件扩展，cal_info 是今天的日程和空闲时间。"""
     for name in ("papers", "mail"):
         gw.ext.opts.setdefault(name, {})["raw_items"] = list(raw_items or ())
     if cal_info is not None:

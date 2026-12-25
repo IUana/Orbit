@@ -17,20 +17,17 @@ from helpers import (compose_evening_checkin, feed, gateway_on, ingest_daily_sou
                      select_daily_plan)
 from myagent.llm import FakeLLM
 from myagent.extensions.feishu.channel import FeishuChannel
-from myagent.personal.clock import FakeClock
 from myagent.personal.config import Config
 from myagent.extensions.papers.deep_read import quarantine_deep_read
-from myagent.extensions.papers.sections import news_section, paper_section
+from myagent.extensions.papers.sections import paper_section
 from myagent.personal.daily.brief import compose_morning
 from myagent.personal.daily.quarantine import SCHEMA_LIMITS, quarantine_item
-from myagent.extensions.papers.rank import rank_news, rank_papers
+from myagent.extensions.papers.rank import rank_papers
 from myagent.extensions.papers.config import DEFAULT_SECURITY_KEYWORDS, load_sources_config
 from myagent.extensions.papers.search import fetch_arxiv
 from myagent.personal.daily.arxiv import parse_arxiv_atom
-from myagent.extensions.papers.builders import parse_builders_feed
 from myagent.extensions.life.calendar import compute_free_blocks, parse_ics
 from myagent.extensions.mail.imap import fetch_unread_mails_sync
-from myagent.extensions.papers.rss import parse_rss_xml
 from myagent.personal.review_filter import is_reviewable_concept
 from myagent.extensions.learning.spots import describe
 
@@ -216,21 +213,17 @@ def test_imap_readonly_uses_examine_and_body_peek():
     assert not hasattr(imaplib.IMAP4_SSL, "examine")     # 别再写回 conn.examine()
 
 
-def test_sources_parsers_arxiv_builders_rss_and_ics_free_blocks():
+def test_sources_parsers_arxiv_and_ics_free_blocks():
     # 1. sources.toml 解析
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         home = Path(tmp)
         (home / "sources.toml").write_text(
-            '[arxiv]\nkeywords = ["jailbreak", "agent security"]\nmax_results = 15\n'
-            '[builders]\nenabled = false\n'
-            '[rss]\nfeeds = ["https://sec.example/rss.xml"]\n',
+            '[arxiv]\nkeywords = ["jailbreak", "agent security"]\nmax_results = 15\n',
             encoding="utf-8",
         )
         cfg = load_sources_config(home)
         assert cfg["keywords"] == ["jailbreak", "agent security"]
         assert cfg["arxiv_max_results"] == 15
-        assert cfg["builders_enabled"] is False
-        assert cfg["rss_feeds"] == ["https://sec.example/rss.xml"]
 
     # 2. arXiv Atom 过滤（聚焦 PII Extraction / Model Memorization / Eval / RSI + 词边界防护）
     assert {"pii extraction", "model memorization", "eval", "rsi"} <= set(DEFAULT_SECURITY_KEYWORDS)
@@ -267,23 +260,7 @@ def test_sources_parsers_arxiv_builders_rss_and_ics_free_blocks():
     assert "pii+extraction" in seen_urls[0] and "rsi" in seen_urls[0]
     assert [p["ext_id"] for p in fetched] == ["2612.00002"]
 
-    # 3. follow-builders 与 RSS 解析
-    x_items = parse_builders_feed("x", {
-        "x": [{"name": "Simon", "handle": "@simonw", "tweets": [
-            {"id": "tw1", "text": "Dual LLM pattern stops prompt injection", "createdAt": "2026-12-08T05:00:00Z", "url": "https://x.com/1"}
-        ]}]
-    })
-    assert len(x_items) == 1 and x_items[0]["source"] == "x" and x_items[0]["ext_id"] == "tw1"
-    assert x_items[0]["extra"]["platform"] == "X" and "Simon" in x_items[0]["body"]
-
-    rss_xml = """<rss version="2.0"><channel><title>Trail of Bits</title>
-      <item><title>Sandboxing MCP</title><link>https://blog.trailofbits.com/1</link>
-      <guid>tob-1</guid><description>&lt;p&gt;Security &lt;b&gt;audit&lt;/b&gt;&lt;/p&gt;</description>
-      <pubDate>Tue, 08 Dec 2026 04:00:00 GMT</pubDate></item></channel></rss>"""
-    rss_items = parse_rss_xml(rss_xml)
-    assert len(rss_items) == 1 and rss_items[0]["body"] == "Security audit"
-
-    # 4. ICS 日历解析与空闲块计算
+    # 3. ICS 日历解析与空闲块计算
     ics = (
         "BEGIN:VCALENDAR\r\n"
         "BEGIN:VEVENT\r\nUID:e1\r\nSUMMARY:安全组会\r\n"
@@ -347,14 +324,6 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
                 "title": "Defending Agent Security via Prompt Injection Isolation", "published": 90.0,
                 "body": "Prompt injection defense for tool agents.", "extra": {"categories": ["cs.CL"]},
             },
-            {
-                "source": "rss", "ext_id": "r1", "url": "https://good.sec.example/1",
-                "title": "Agent Security Checklist", "published": 100.0, "body": "checklist",
-            },
-            {
-                "source": "rss", "ext_id": "r2", "url": "https://noisy.spam.example/1",
-                "title": "Random Crypto News", "published": 110.0, "body": "spam",
-            },
         ]
         ingested = await ingest_daily_sources(store, q_llm, clock, raw_items=raw)
         papers = rank_papers([it for it in ingested if it["source"] == "arxiv"], store=store)
@@ -363,22 +332,12 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
         assert papers[0]["profile_score"] > papers[1]["profile_score"]
         assert "keyword_score" in papers[0]
 
-        # 按钮反馈：加入待读、不感兴趣、有用、无用
+        # 按钮反馈：加入待读、不感兴趣
         p2_id, p1_id = papers[0]["id"], papers[1]["id"]
         gw.on_card_action({"kind": "brief_feedback", "item_id": p2_id, "action": "to_read"})
         assert [q["item_id"] for q in store.list_reading_queue("queued")] == [p2_id]
         gw.on_card_action({"kind": "brief_feedback", "item_id": p1_id, "action": "not_interested"})
         assert store.all_source_weights()["arxiv"] == 1.0  # +0.2 然后 -0.2
-
-        news_items = [it for it in ingested if it["source"] == "rss"]
-        good_id = next(n["id"] for n in news_items if "good.sec" in n["url"])
-        bad_id = next(n["id"] for n in news_items if "noisy.spam" in n["url"])
-        gw.on_card_action({"kind": "brief_feedback", "item_id": good_id, "action": "useful"})
-        gw.on_card_action({"kind": "brief_feedback", "item_id": bad_id, "action": "useless"})
-        ranked_news = rank_news(news_items, store=store)
-        assert ranked_news[0]["id"] == good_id
-        assert store.all_source_weights()["rss:good.sec.example"] > 1.0
-        assert store.all_source_weights()["rss:noisy.spam.example"] < 1.0
 
         # 点击深读：异步生成 Vault/Papers 笔记，不产生任何掌握度证据
         gw.on_card_action({"kind": "brief_feedback", "item_id": p2_id, "action": "deep_read"})
@@ -409,7 +368,7 @@ def test_planner_adapts_task_count_to_calendar_free_time_and_morning_brief_layou
         loose = select_daily_plan(store, clock, free_info={"free_hours": 8.0, "max_block_hours": 4.0})
         assert len(loose) == 3
 
-        # 验证早报版面：只展示 Top-5 重点论文（不再展示其余仅标题论文），且动态只展示 Top-5（带中文「谁在哪说了什么」+ 中文概述）
+        # 验证早报版面：只展示 Top-5 重点论文（不再展示其余仅标题论文）
         papers = []
         for i in range(1, 8):
             iid = store.upsert_item(
@@ -418,43 +377,25 @@ def test_planner_adapts_task_count_to_calendar_free_time_and_morning_brief_layou
                 {"untrusted": True, "category": "paper", "action_needed": False, "due_date": None, "summary": f"Sum {i}"},
             )
             papers.append({**store.get_item(iid), "total_score": 10.0 - i, "keyword_score": 2.0})
-        news = []
-        for i in range(1, 8):
-            n_id = store.upsert_item(
-                "x", f"tw{i}", f"https://x.com/{i}", f"Builder {i}: Released eval tool {i}", clock.time() - i,
-                {"untrusted": True, "category": "news", "action_needed": False, "due_date": None, "summary": f"Summary {i}"},
-            )
-            news.append({**store.get_item(n_id), "total_score": 10.0 - i, "extra": {"author": f"Builder{i}", "platform": "X"}})
-
         llm = FakeLLM(completions=[
             {"highlights": [f"第{i}篇亮点" for i in range(1, 6)]},
-            {"digests": [
-                {"headline": f"Builder{i} 在 X 发布了评测工具 {i}", "overview": f"这是第 {i} 条动态的中文概述，主要介绍评测基准实践。"}
-                for i in range(1, 6)
-            ]},
             "今天日程较宽松，建议优先搞定开题报告并精读 CaMeL。",
         ])
         gw = gateway_on(store, clock, cfg=Config(home=Path(tmp) / "home", modules=set()))
         gw.ext.loaded["life"].on("plan", lambda: loose, order=10)
         brief = await compose_morning(
             gw.ext, store, llm, clock, cal_info={"free_hours": 8.0, "max_block_hours": 4.0, "events": []},
-            own=[(30, lambda: paper_section(store, llm, papers)), (50, lambda: news_section(llm, news))],
+            own=[(30, lambda: paper_section(store, llm, papers))],
         )
         assert "第1篇亮点" in brief["text"] and "第5篇亮点" in brief["text"]
         assert "其余新论文" not in brief["text"]
         assert "Security Paper 6" not in brief["text"] and "Security Paper 7" not in brief["text"]
-        assert "Builder1 在 X 发布了评测工具 1" in brief["text"]
-        assert "这是第 5 条动态的中文概述" in brief["text"]
-        assert "Builder6" not in brief["text"] and "Builder7" not in brief["text"]
         assert "提交课程开题报告" in brief["text"]
 
         actions = [el["actions"] for el in brief["card"]["elements"] if el.get("tag") == "action"]
         paper_btns = [a for a in actions if len(a) == 3]
-        news_btns = [a for a in actions if len(a) == 2]
         assert len(paper_btns) == 5
-        assert len(news_btns) == 5
         assert [b["value"]["action"] for b in paper_btns[0]] == ["not_interested", "to_read", "deep_read"]
-        assert [b["value"]["action"] for b in news_btns[0]] == ["useful", "useless"]
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         asyncio.run(scenario(tmp))

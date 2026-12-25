@@ -77,6 +77,9 @@ textarea { resize: vertical; }
 .icon-btn.small { width: 24px; height: 24px; border-radius: 6px; }
 .icon-btn.round { border-radius: 999px; }
 .icon-btn.active { background: var(--side-active); color: var(--text); }
+.source-btn { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 0; color: var(--accent); font-size: 13px; max-width: 100%; }
+.source-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-btn:hover span { text-decoration: underline; text-underline-offset: 3px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .row-end { display: flex; gap: 10px; justify-content: flex-end; align-items: center; margin-top: 18px; flex-wrap: wrap; }
 
@@ -223,6 +226,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
   display: inline-flex; align-items: center; justify-content: center; flex: none;
 }
 .send.stop { background: var(--text); color: var(--bg); }
+.composer-about { padding: 0 12px 7px; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-foot { display: flex; align-items: center; gap: 12px; padding: 6px 8px 0; }
 .composer-foot .muted { flex: 1; text-align: right; }
 .perm-chip {

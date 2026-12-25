@@ -1,6 +1,6 @@
-"""早报里的两段：论文（顶会池每天 3 篇 / arXiv 最多 5 篇）和 Builder 与安全动态（最多 5 条）。
+"""早报里的论文一段：顶会池每天 3 篇 / arXiv 最多 5 篇。
 
-排序、条数和版面由代码定；主模型只看分读后的标题和摘要，写一句亮点或一小段中文概述，写不出来就用摘要兜底。
+排序、条数和版面由代码定；主模型只看分读后的标题和摘要，写一句亮点，写不出来就用摘要兜底。
 """
 import logging
 
@@ -10,14 +10,6 @@ from ...personal.ext import Section
 from ...personal.profile import parse_proactive_prefs
 
 log = logging.getLogger("myagent.papers")
-_PLATFORM_LABELS = {"x": "X", "podcast": "播客", "blog": "博客", "rss": "安全RSS"}
-
-
-def _platform_label(item: dict) -> str:
-    extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
-    return str(extra.get("platform") or _PLATFORM_LABELS.get(item.get("source"), item.get("source", "资讯")))
-
-
 async def _write_paper_highlights(
     llm,
     top_papers: list[dict],
@@ -54,49 +46,6 @@ async def _write_paper_highlights(
                     for i in range(len(top_papers))]
     except Exception as e:
         log.warning("paper highlight generation failed, using fallback: %r", e)
-    return fallbacks
-
-
-async def _write_news_digests(llm, top_news: list[dict]) -> list[dict]:
-    """只基于隔离后的标题、作者/平台与摘要，为前 5 条动态生成中文“谁在哪说了什么 + 一小段中文概述”。"""
-    if not top_news:
-        return []
-    fallbacks: list[dict] = []
-    lines: list[str] = []
-    for idx, n in enumerate(top_news):
-        q = n.get("quarantined_json") or {}
-        extra = n.get("extra") if isinstance(n.get("extra"), dict) else {}
-        plat = _platform_label(n)
-        who = str(extra.get("author") or extra.get("feed") or "").strip()
-        summary = str(q.get("summary") or n["title"]).strip()
-        fb_head = f"{who} 在 {plat} 分享：{n['title'][:60]}" if who else f"[{plat}] {n['title'][:70]}"
-        fallbacks.append({"headline": fb_head, "overview": summary[:160]})
-        lines.append(
-            f"{idx}. 平台: {plat} | 作者/来源: {who or '未知'}\n"
-            f"   原标题: {n['title'][:140]}\n"
-            f"   隔离摘要: {summary[:220]}"
-        )
-    prompt = (
-        "你是早报 Builder 与安全动态中文整理助手。请只根据下面经过隔离的条目信息，把每条整理成通俗易懂的中文：\n"
-        "- headline：一句话标明「谁在哪个平台说了什么或做了什么」（不超过 45 字，人名与关键技术名词可保留英文）\n"
-        "- overview：一小段中文概述（2–3 句，约 60–120 字，讲清楚核心观点、发布内容或结论）\n"
-        '严格输出 JSON：{"digests": [{"headline": "...", "overview": "..."}]}\n\n'
-        + "\n".join(lines)
-    )
-    try:
-        raw = await llm.complete([{"role": "user", "content": prompt}], json_mode=True)
-        data = parse_json(raw)
-        dg = data.get("digests")
-        if isinstance(dg, list) and dg:
-            out: list[dict] = []
-            for i in range(len(top_news)):
-                item = dg[i] if i < len(dg) and isinstance(dg[i], dict) else {}
-                head = str(item.get("headline") or "").strip() or fallbacks[i]["headline"]
-                over = str(item.get("overview") or "").strip() or fallbacks[i]["overview"]
-                out.append({"headline": head, "overview": over})
-            return out
-    except Exception as e:
-        log.warning("news digest generation failed, using fallback: %r", e)
     return fallbacks
 
 
@@ -146,22 +95,4 @@ async def paper_section(store, llm, papers: list[dict], *, venue_mode: bool = Fa
                "venue": (p.get("extra") or {}).get("venue"), "slot": (p.get("extra") or {}).get("slot"),
                **{k: p.get(k, 0.0) for k in ("keyword_score", "lexical_score", "pref_score", "vector_score", "total_score")}}
               for p in top]
-    return Section("\n".join(lines), elements, {"items": record})
-
-
-async def news_section(llm, news: list[dict]) -> Section:
-    """动态概述 + 每条两个按钮（有用 / 无用），按来源调权重。"""
-    top = news[:5]
-    digests = await _write_news_digests(llm, top)
-    lines = ["**📡 Builder 与安全动态（Top-5）**"]
-    elements = [{"tag": "hr"}, md("**资讯来源反馈（Top-5）**")] if top else []
-    for i, (n, dg) in enumerate(zip(top, digests), 1):
-        plat, link = _platform_label(n), n.get("url") or ""
-        head_md = f"[{dg['headline']}]({link})" if link else dg["headline"]
-        lines.append(f"{i}. **{head_md}**（{plat}）\n   概述：{dg['overview']}")
-        elements += [md(f"- [{plat}] {dg['headline'][:80]}"),
-                     row(_button(n, "有用", "useful", "primary"), _button(n, "无用", "useless"))]
-    if not top:
-        lines.append("- 今日暂无新增动态。")
-    record = [{"id": n["id"], "source": n["source"], "title": n["title"], "total_score": n.get("total_score", 0.0)} for n in top]
     return Section("\n".join(lines), elements, {"items": record})

@@ -332,8 +332,7 @@ class Gateway:
 
     def status_snapshot(self) -> dict:
         """给客户端状态栏用：召回开关、手机入口在不在线、下一个固定任务。"""
-        jobs = [j for j in self.scheduler.jobs.values()
-                if j.enabled and j.next_run and j.id not in ("heartbeat", "urgent-check")]
+        jobs = [j for j in self.scheduler.jobs.values() if j.enabled and j.next_run and not j.quiet]
         nxt = min(jobs, key=lambda j: j.next_run) if jobs else None
         when = None
         if nxt:

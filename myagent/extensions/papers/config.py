@@ -1,4 +1,4 @@
-"""论文和资讯的来源配置：PA_HOME/sources.toml。"""
+"""论文的来源配置：PA_HOME/sources.toml。资讯的来源归动态扩展，在 feed.toml（D84）。"""
 import tomllib
 from pathlib import Path
 
@@ -42,17 +42,13 @@ def load_sources_config(home: Path) -> dict:
         "venues_new_slots": 2,
         "venues_explore_every": 3,
         "venues_rank_mode": "hybrid",
-        "builders_enabled": True,
-        "rss_feeds": [],
     }
     path = Path(home) / "sources.toml"
     if not path.is_file():
         return cfg
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     arxiv = data.get("arxiv", {}) if isinstance(data.get("arxiv"), dict) else {}
-    builders = data.get("builders", {}) if isinstance(data.get("builders"), dict) else {}
     venues = data.get("venues", {}) if isinstance(data.get("venues"), dict) else {}
-    rss = data.get("rss", {}) if isinstance(data.get("rss"), dict) else {}
 
     keywords = arxiv.get("keywords") or data.get("keywords")
     if isinstance(keywords, list) and keywords:
@@ -68,11 +64,4 @@ def load_sources_config(home: Path) -> dict:
             cfg[f"venues_{key}"] = max(0, int(venues[key]))
     if str(venues.get("rank_mode", "")) in ("keyword", "lexical", "hybrid"):
         cfg["venues_rank_mode"] = str(venues["rank_mode"])
-    if "enabled" in builders:
-        cfg["builders_enabled"] = bool(builders["enabled"])
-    elif "builders_enabled" in data:
-        cfg["builders_enabled"] = bool(data["builders_enabled"])
-    feeds = rss.get("feeds") or data.get("rss_feeds")
-    if isinstance(feeds, list):
-        cfg["rss_feeds"] = [str(u).strip() for u in feeds if str(u).strip()]
     return cfg

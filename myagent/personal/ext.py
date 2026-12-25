@@ -204,7 +204,7 @@ class ExtensionAPI:
         self.handlers[event].append((order if self.manifest.is_bundled else max(order, LAST), fn))
 
     def job(self, id_: str, fn, **when):
-        """定时任务：到点跑 fn()，可以 async。when 和 scheduler.Job 的字段一样（kind、at、days、minutes……）。"""
+        """定时任务：到点跑 fn()，可以 async。when 和 scheduler.Job 的字段一样（kind、at、days、minutes、quiet……）。"""
         self.jobs.append((Job(name=id_, prompt="", handler=id_, builtin=True, id=id_, **when), fn))
 
     def request(self, kinds, handler, *, slow: bool = False):

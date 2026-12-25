@@ -2,7 +2,7 @@
 import asyncio
 import numpy as np
 
-from myagent.extensions.papers.rank import rank_news, rank_papers_async
+from myagent.extensions.papers.rank import rank_papers_async
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.profile import parse_proactive_prefs
 from helpers import make_gateway, make_memory
@@ -144,7 +144,7 @@ def test_rank_papers_async_three_modes_and_vector_centroid(tmp_path):
     assert by_id[103]["vector_score"] < -1.0
 
 
-def test_rank_papers_async_graceful_fallback_and_news_prefs(tmp_path):
+def test_rank_papers_async_graceful_fallback(tmp_path):
     memory, clock = make_memory(tmp_path)
     store = memory.store
     store.set_block("proactive_prefs", "关注主题：Agent Eval\n屏蔽主题：NFT", actor="user")
@@ -164,11 +164,3 @@ def test_rank_papers_async_graceful_fallback_and_news_prefs(tmp_path):
         papers, store=store, embedder=HashEmbedder(), security_keywords=[], mode="hybrid"
     ))
     assert ranked_hash[0]["id"] == 1
-
-    news = [
-        {"id": 10, "source": "rss", "url": "https://a.com/1", "title": "NFT news today", "published": clock.time()},
-        {"id": 11, "source": "rss", "url": "https://b.com/2", "title": "New Agent Eval framework", "published": clock.time()},
-    ]
-    ranked_news = rank_news(news, store=store)
-    assert ranked_news[0]["id"] == 11
-    assert ranked_news[1]["pref_score"] < 0

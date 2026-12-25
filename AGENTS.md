@@ -16,7 +16,7 @@
 
 1. **内核** `myagent/`：`agent.py llm.py tools.py progress.py prompt.py session.py compaction.py`，加上 `cli.py __main__.py`（启动入口）和 `shadow.py`（影子流量，默认关）。
 2. **底座** `myagent/personal/`：网关、渠道、记忆（含决定）、调度和主动消息配额、审批、外部内容隔离、早晚报骨架、任务表和目标框架、设置。不含任何具体业务。
-3. **扩展** `myagent/extensions/<名字>/`：`learning`、`life` 是官方扩展；`papers mail travel research judgment review skills coding feishu` 是可选扩展。用户自己写的放 `PA_HOME/extensions/`。
+3. **扩展** `myagent/extensions/<名字>/`：`learning`、`life` 是官方扩展；`papers feed mail travel research judgment review skills coding feishu` 是可选扩展。用户自己写的放 `PA_HOME/extensions/`。
 
 依赖方向：内核不 import 底座；底座不 import 扩展，也不写死它的名字；扩展之间只能在清单 `requires` 里声明、只能 import 对方的 `api` 模块；全部模块之间没有循环引用。两个以上扩展都要用的东西放进底座。这些由 `tests/test_extensions.py` 用 AST 检查；拿掉任一自带扩展的目录都要能跑，也由它测。
 
@@ -24,7 +24,7 @@
 
 - 一个扩展 = `extension.toml`（标题、说明、`requires`、`[commands]`、`[files]` 改了会重新加载这个扩展、`[live_files]` 每次用都重新读；自带的还能写 `official` / `always`、`[settings.环境变量名]`、`[switches]`、`[cli]`、`[names]`，字段说明在 `manifest.py`；没启用时只读它）+ `__init__.py` 的 `register(orbit)`。登记的方法有 `action / tool / command / card / on / job / request / goal_template / setup_question / channel`（`setup_question` 是首启向导里多问一句，`channel` 登记一个渠道、只限自带扩展：渠道收到的话就当是用户说的），方法和事件的说明就在 `ext.py`（`ExtensionAPI`、`EVENTS`），写法见 `examples/extensions/README.md`。事件只有 `EVENTS` 里那些，确实需要时再加。
 - 网关只经 `gw.ext`（`collect / gather / first / flat / command / card / request / job / page`）向扩展要东西。一个扩展出错只少它那一份；例外是 `guard`：检查出错当作不放行。
-- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 30 论文 · 40 目标周报 · 50 资讯 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
+- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 30 论文 · 40 目标周报 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
 - 开关是 `PA_MODULES`（`modules.py`，名字从清单里合并；`learning` 也能关，只有 `life` 带 `always`）。值里只写开着的名字；清单里有 `unlisted` 的是后来才拆出来的功能，关掉时写成 `-名字`，这样老用户的旧设置不会少功能。没设置过 = 只开官方的；用过旧版又没设置过的人，由 `onboarding.keep_old_modules` 在升级后第一次启动时把“全开”写下来。关掉只是工具、命令、页面和早晚报里那一段消失，数据不删。
 - 扩展自己的设置项写在清单的 `[settings.*]` 里，用的时候调 `orbit.setting(键)` 现取，要由代码写回就用 `orbit.save_setting`（只能写自己的键），**底座不要出现它们的键名**（有测试）。开关和改设置都经 `ext.follow` 当场生效：有任务在跑就记着，这轮结束时 `settle` 再换；扩展因此可能随时被卸掉重装，状态放 `orbit.store`，不要只放在内存里。
 - 工具的自动档（`auto=`）、学习 / 生活归属（`space=`）、那一轮不抽记忆（`not_memory=`）都在登记时给。`autonomy.AUTO_WRITES` 只放底座自己的操作（`tests/test_actions.py` 核对）。
@@ -47,7 +47,7 @@
   - `text.py`：`check_verbatim`（用户原话核对）、`evidence_ok`（外部原文摘录核对）、`flat`。
 - **目标框架** `goals.py`（D73）：目标 = `tasks(kind='goal')`，模板由扩展用 `goal_template` 登记（`TEMPLATES`）。`goal_propose` 只出草稿卡，确认才建；上限在草稿和确认时各查一次。实际执行一律经 `goals.effective_level(目标, 工具档位, 全局权限模式)` 取最严。
 - **任务表** `tasks.py`、**提醒** `reminders.py`（D56）：表和增删在底座，命令和工具在 `extensions/life/`。用户任务的增删都走 `ReminderBook`；任务 TTL 到期在晚间询问，不自动删除。`tasks.kind` 在数据库里限定为 trip / path / goal，加新种类要迁移表。
-- **早晚报骨架** `daily/`：`brief.py checkin.py planner.py` 只管时间、条数、顺序和版面；`quarantine.py` 是隔离分读器，`fetch.py arxiv.py` 是各扩展共用的只读抓取。
+- **早晚报骨架** `daily/`：`brief.py checkin.py planner.py` 只管时间、条数、顺序和版面；`quarantine.py` 是隔离分读器，`fetch.py arxiv.py` 是各扩展共用的只读抓取，`interests.py` 是关注 / 屏蔽话题的读取和匹配（论文和动态共用）。
 - **审批与档位** `approval.py autonomy.py`：三档自主权；`PA_HOME/autonomy.toml` 只能把单个工具调严。审批策略一律经 `gateway.policy(mode)` 取。全局权限模式只能由用户切，不要给模型加切换它的工具。
 - **设置** `settings.py`：所有用户可调配置的字段表 `FIELDS`（默认值的唯一来源）。底座的写在这里，扩展的写在它的清单里、由 `EXT_FIELDS` 并进来；取值在 `Config.ext`。读取顺序：进程环境 > 仓库 `.env` > `PA_HOME/.env`。`config_actions.py`：自然语言改配置只走 `config_set`，白名单是 `settings.CHAT_SETTABLE`（底座的同时补 `ALIASES`，扩展的在清单里写 `chat = ["叫法"]`），底座里不用重启的字段在 `settings.LIVE`；`PA_MODULES` 一律要审批。`onboarding.py` 首启向导。缺模型配置时网关以设置模式启动。
 - **顺带建议** `suggest.py`：时机由扩展交、节流和冷却由代码定，按钮只能跑提出建议的那个扩展自己的命令（`ext.may_suggest`），不要让模型决定发不发。
@@ -73,6 +73,14 @@
 ### 可选扩展
 
 - **papers**：论文来自顶会论文池 `venue_pool.py` + `venues.py`（各会议官网解析器，每周刷新一次），arXiv 每日抓取默认关闭。官网改版时修对应解析器并更新 `tests/test_venues.py`；不要为了拿数据去绕反爬验证。`rank.py` 排序；`labeling.py` 标注页（D74）：标注**不进推荐画像**，排序代码不要读 `paper_labels / paper_goal_labels`。
+- **feed**（D84，动态页）：每天三批（`SLOTS`），`sources.py` / `hn.py` 取数 → `pick.py` 打分、判重、搭配（纯代码）→ `write.py` 分读并写成短文 → `posts.py` 存取、反馈和口味。来源配置在 `PA_HOME/feed.toml`。
+  - `focus.py`：主旨和拆出来的话题存 kv `feed_brief`，目标的词存 `feed_goals`。**送出本机的只有 `clean_term` 放行的英文词**（四个以内的单词，过 `check_write`），不要把主旨原文、目标标题、研究卡片或决定的前提拼进请求；没写主旨时画像里的关注主题只在本机比对，不拿去搜。
+  - `hn.py` 近 30 天热议：每天最多一条，占一批 4 条里的一条；话题轮着来。`reader.py` 读网页：只读 https 的正经域名，每次跳转重新检查；代理软件的虚拟地址段（`FAKE_IPS`）要放行，不然开着这类软件的电脑一篇都读不到。原文和评论都只进分读器。
+  - `discuss.py`（工具 `feed_read`）：读原文再讨论。模型只给编号，地址只从 `feed_posts` 取，不要加能传网址的参数；工具标着 `untrusted`，别去掉。填进输入框的话里**只放编号不放标题**（`draftInChat` 的第二个参数只显示、不发送），否则外部标题会混进用户原话被记忆抽取读到。
+  - 试用指标在 `posts.stats`，只算真的滚到过的，从 `feed_events` 算；新增用户操作要记一条事件。
+  - 不推送、不进早晚报和首页、不占配额；**不要给它加提醒**。批次一律 `orbit.spawn` 到后台，不能挡住别的定时任务。
+  - 挑选和“为什么给你看”由代码定，模型只写标题、正文和话题词。新来源转成 `Item`，`quality` 换算到 0–3 分；判重阈值 `SAME` 换向量模型要重量。
+  - 原文地址只从来源数据取，不要用模型写的。AI HOT 的数据只能个人非商业使用：不转发、不长期存（`KEEP_DAYS`）。
 - **mail**：只读收取过去 24 小时的未读邮件；`deadlines.py` 存 `reminders` 候选池。
 - **travel**（D38 / D54 / D58）：只做规划。`trips.py` 日期、预览与确认、出发提醒（日历标题不进模型 prompt）；`travel.py` + `travel_sources.py` 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON，代码校验后渲染，确认由用户做；酒店只有参考价区间，不接绕反爬的抓取。`mcp_client.py`：只做只读查询，子进程在空目录里启动、只继承最小环境变量；拿不到数据抛 `SourceError` 写成“未查询”，不要让模型编。
 - **research**（D73，科研跟踪）`tracking.py`：研究卡片 `Research/<课题>.md` 归用户，agent 只写骨架；`文献对照.md` 由 `goal_papers` 表整份重写。每周一轮：代码粗筛（其中 `COUNTER_SLOTS` 个名额留给反例）→ `judge_paper`（隔离分读器，只给前提、**不给它所属的决定**，依据必须是摘要原文）→ 按 `alert_on` 定告警。告警占第 3 条配额，没抢到的进第二天早报。真的 arXiv 只在 `orbit.online` 且论文扩展开着时查。新数据源转成 `{key, source, title, url, abstract, published}`。
@@ -90,7 +98,7 @@
 
 ### 桌面端 `desktop/`
 
-- `main.js` 主进程连本机渠道，必要时起网关；页面经 `app://local/` 加载；`preload.js` 只暴露 `gw.*`；`renderer/js/` 是无构建的 ES modules。CSP 只允许本地脚本和样式，外部文字一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API，链接不可点）。`npm test`（在 `desktop/`）跑离线测试，连扩展目录里的 `*.test.mjs` 一起。
+- `main.js` 主进程连本机渠道，必要时起网关；页面经 `app://local/` 加载；`preload.js` 只暴露 `gw.*`；`renderer/js/` 是无构建的 ES modules。CSP 只允许本地脚本和样式，外部文字一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API，链接不可点）。能打开网页的只有 `source.js` 的 `sourceButton`（D84）：地址来自来源数据、按钮写真实域名、只放行 https，`files.js` 的 `safeUrl` 在主进程再查一遍，两边规则要一致；**别处不要加能点的链接**。`npm test`（在 `desktop/`）跑离线测试，连扩展目录里的 `*.test.mjs` 一起。
 - 壳不认识任何具体功能（`renderer/js/extensions.js`）：扩展的页面放在 `myagent/extensions/<名字>/desktop/index.js`，导出 `register(ui)`，用 `ui.page / ui.part / ui.css` 登记，要用的函数只从 `/js/ui.js` 导入；共用页面的插槽有 `tasks / goals / profile / chips / message / settings / wizard`，字段说明在各页面文件顶上。开着哪些由网关的 `welcome` 和 `catalog` 消息说了算。只有自带扩展能带脚本。规矩由 `tests/test_desktop_pages.py` 核对。
 - 图标和头像从用户的设计稿裁出（`assets/orbit-*.png`），不要画 SVG 替代；首次见面开场白由网关 `onboarding.greet_once` 写进主会话，不要在前端另画。
 - 颜色 token 都在 `style.css` 开头，强调色只有一套，`--study / --life` 只标记内容属于哪边，`--alert` 是“需要注意”的暖色；`--bg` 要和 `main.js` 的 `OVERLAY` 一致。几何和时间写法是纯函数，有测试（`orbit-layout.js`、`trace-scale.js`、`profile-scene.js`）。记忆轨道图的连线只来自 `memories.evidence` 和已采纳的 `/dream` 提案，**不要用相似度补线**。
@@ -107,6 +115,7 @@
 | 脚本 | 测什么 |
 |---|---|
 | `injection.py` | 提示注入（R5），`--rescore` 不调模型重算，结果在 `R5_injection_report.md` |
+| `feed_discuss.py` | 动态页“讨论”的注入（D84），一轮 24 次调用；先用 `--limit 2` 试通再跑全部 |
 | `run.py` `systems.py` `judge.py` `calibrate.py` | LongMemEval（R6），数据放 `data/`，结果在 `runs/lme/`，`R6_report.md` |
 | `recommend.py` | 论文推荐离线回放；`--labels` 用标注集，正负各 ≥ 40 才下结论，真实库先拷到临时目录 |
 | `space_sides.py` | 自动分类、主次判断、有没有漏 |
@@ -121,7 +130,7 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D83 完成之后 685 个测试（另有 `desktop/` 下 `npm test` 25 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D84 第 3 步之后 713 个测试（另有 `desktop/` 下 `npm test` 30 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

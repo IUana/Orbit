@@ -1,0 +1,40 @@
+/* 动态页（D84）：一条一段，不套卡片。左边图标一列，右边文字限宽，读起来像一页短文 */
+#page-feed .page-inner { width: min(860px, 100%); }
+#page-feed .page-head { margin-bottom: 26px; }
+.feed-post { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 0 16px; padding: 0 0 30px; }
+.feed-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
+.feed-top { position: relative; display: flex; align-items: flex-start; gap: 10px; }
+.feed-top h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.feed-time { flex: none; font-size: 12.5px; line-height: 26px; color: var(--faint); }
+.feed-body { margin: 3px 0 0; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
+.feed-from { margin: 5px 0 0; font-size: 12.5px; color: var(--faint); overflow-wrap: anywhere; }
+.feed-more { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; font-size: 12.5px; color: var(--faint); }
+.feed-why { margin: 8px 0 0; padding: 7px 12px; border-radius: 10px; background: var(--side); color: var(--muted); font-size: 13.5px; }
+.feed-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 7px; min-height: 32px; }
+.feed-acts.choose { gap: 6px 8px; }
+.feed-acts.choose .btn { max-width: 100%; }
+.feed-act { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 0; color: var(--muted); font-size: 13px; }
+.feed-act:hover { color: var(--text); }
+.feed-act.heart.on { color: var(--alert); }
+.feed-act.heart.on path { fill: currentColor; }
+.feed-menu { left: auto; right: 0; top: 30px; bottom: auto; width: 172px; }
+.feed-folded { display: flex; align-items: center; gap: 8px; margin: 0 0 30px 56px; color: var(--muted); font-size: 13.5px; }
+.feed-line { display: flex; align-items: center; gap: 14px; margin: 0 0 28px; color: var(--faint); font-size: 12.5px; }
+.feed-line::before, .feed-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.feed-note { margin: 0 0 24px 56px; color: var(--muted); font-size: 14px; }
+.feed-note .link { margin-left: 6px; }
+.feed-set { margin: 20px 0 0; }
+.feed-set h4 { margin: 0 0 8px; font-size: 14px; }
+.feed-set textarea { width: 100%; line-height: 1.6; }
+.feed-save { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; margin: 6px 0 8px; }
+.feed-save .flash { margin: 0; }
+.feed-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.feed-chips + .feed-chips { margin-top: 8px; }
+.feed-chips input { width: 170px; padding: 4px 10px; font-size: 13px; }
+.feed-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.feed-chip small { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-goal { display: flex; align-items: center; gap: 12px; padding: 5px 0; cursor: pointer; }
+.feed-goal b { font-weight: 500; font-size: 14px; }
+.feed-goal small { display: block; color: var(--faint); font-size: 12.5px; }
+.feed-goal .switch-wrap { flex: none; }
+@media (max-width: 640px) { .feed-post { grid-template-columns: 1fr; } .feed-icon { display: none; } .feed-note, .feed-folded { margin-left: 0; } }

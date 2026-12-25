@@ -14,4 +14,11 @@ function resolveFile(pathname) {
   return file.startsWith(root + path.sep) ? file : null;
 }
 
-module.exports = { RENDERER, EXTENSIONS, resolveFile };
+// 能交给系统浏览器打开的地址（D84）：只有 https 的正经域名。和页面上 js/source.js 的规则一样，这里再查一遍，不指望页面自觉
+function safeUrl(text) {
+  let u;
+  try { u = new URL(String(text)); } catch { return null; }
+  return u.protocol === 'https:' && !u.username && !u.password && /\.[a-z][a-z0-9-]*$/i.test(u.hostname) ? u.href : null;
+}
+
+module.exports = { RENDERER, EXTENSIONS, resolveFile, safeUrl };

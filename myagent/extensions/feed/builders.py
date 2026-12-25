@@ -54,7 +54,7 @@ def parse_builders_feed(kind: str, data: dict | list) -> list[dict]:
                     pub = timestamp(tw.get("createdAt") or tw.get("publishedAt"))
                     body = f"作者: {who} | 平台: X\n{text}"
                     items.append(RawItem("x", ext_id, url, title, pub, body,
-                                         {"author": author or handle, "handle": handle, "platform": "X"}).to_dict())
+                                         {"author": author or handle, "handle": handle, "platform": "X", "likes": tw.get("likes")}).to_dict())
             elif "text" in entry:
                 text = " ".join(str(entry.get("text") or "").split())
                 ext_id = str(entry.get("id") or entry.get("url") or text[:48])
@@ -65,7 +65,7 @@ def parse_builders_feed(kind: str, data: dict | list) -> list[dict]:
                 items.append(
                     RawItem("x", ext_id, url, f"{author}: {text[:72]}",
                             timestamp(entry.get("createdAt")), body,
-                            {"author": author, "handle": handle, "platform": "X"}).to_dict()
+                            {"author": author, "handle": handle, "platform": "X", "likes": entry.get("likes")}).to_dict()
                 )
         return items
 
@@ -77,7 +77,7 @@ def parse_builders_feed(kind: str, data: dict | list) -> list[dict]:
             title = " ".join(str(ep.get("title") or "").split())
             url = str(ep.get("url") or "")
             ext_id = str(ep.get("guid") or ep.get("id") or url or title[:48])
-            show = " ".join(str(ep.get("podcast") or ep.get("show") or ep.get("channel") or ep.get("author") or "").split())
+            show = " ".join(str(ep.get("podcast") or ep.get("show") or ep.get("channel") or ep.get("author") or ep.get("name") or "").split())
             raw_body = str(ep.get("transcript") or ep.get("summary") or ep.get("description") or "")
             prefix = f"播客: {show} | 平台: 播客\n" if show else "平台: 播客\n"
             pub = timestamp(ep.get("publishedAt") or ep.get("createdAt"))
@@ -93,7 +93,7 @@ def parse_builders_feed(kind: str, data: dict | list) -> list[dict]:
             title = " ".join(str(post.get("title") or "").split())
             url = str(post.get("url") or "")
             ext_id = str(post.get("id") or post.get("guid") or url or title[:48])
-            author = " ".join(str(post.get("author") or post.get("blog") or post.get("site") or "").split())
+            author = " ".join(str(post.get("author") or post.get("blog") or post.get("site") or post.get("name") or "").split())
             raw_body = str(post.get("content") or post.get("summary") or post.get("text") or "")
             prefix = f"作者/站点: {author} | 平台: 博客\n" if author else "平台: 博客\n"
             pub = timestamp(post.get("publishedAt") or post.get("createdAt"))

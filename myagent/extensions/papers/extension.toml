@@ -1,12 +1,12 @@
 title = "论文早报"
-description = "早报里的顶会论文和安全动态，按你的反馈调整排序；论文深读、待读队列、标注页"
+description = "早报里的顶会论文，按你的反馈调整排序；论文深读、待读队列、标注页"
 
 [commands]
 "/papers" = "顶会论文池：/papers 看状态 · /papers refresh 后台刷新"
 "/feedback" = "早报条目反馈：/feedback <item_id> <动作>"
 
 [live_files]
-"sources.toml" = "论文与资讯来源、关键词"
+"sources.toml" = "论文来源、关键词"
 
 [names]
 venues = "论文池"

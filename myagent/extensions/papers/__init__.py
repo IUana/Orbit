@@ -1,6 +1,6 @@
-"""论文和资讯扩展（D13 / D63 / D74）：早报里的论文和动态两段、反馈按钮、深读笔记、待读队列、顶会论文池、标注页。
+"""论文扩展（D13 / D63 / D74）：早报里的论文一段、反馈按钮、深读笔记、待读队列、顶会论文池、标注页。
 
-venue_pool.py 是顶会论文池，venues.py / builders.py / rss.py 是各个来源，rank.py 排序，sections.py 写早报那两段，
+venue_pool.py 是顶会论文池，venues.py 是各会议官网，rank.py 排序，sections.py 写早报那一段，
 labeling.py 是标注页和排序评测，config.py 读 sources.toml。外部原文都从 daily/quarantine.ingest 过隔离分读器（不变量 7）。
 """
 import json
@@ -11,26 +11,22 @@ from ...personal.daily.quarantine import ingest
 from ...personal.ext import Action, ToolError, empty, params, sub
 from ...personal.settings import atomic_write
 from . import labeling
-from .builders import fetch_builders
 from .config import load_sources_config
 from .deep_read import quarantine_deep_read
-from .rank import rank_news, rank_papers_async
-from .rss import fetch_rss_feeds
+from .rank import rank_papers_async
 from .search import fetch_arxiv, make_arxiv_tool
-from .sections import news_section, paper_section
+from .sections import paper_section
 from .venue_pool import INIT_KEY, VenuePool
 
 log = logging.getLogger("myagent.papers")
-NEWS = ("x", "podcast", "blog", "rss")
-FEEDBACK_USAGE = "用法：/feedback <item_id> <not_interested|to_read|deep_read|useful|useless>"
+FEEDBACK_USAGE = "用法：/feedback <item_id> <not_interested|to_read|deep_read>"
 
 
 def register(orbit):
     p = Papers(orbit)
     if orbit.online:
         orbit.tool(make_arxiv_tool())
-    orbit.action(Action("brief_feedback", "记录用户对早报条目的反馈（item_id 见早报）：not_interested / to_read / deep_read / "
-                        "useful / useless。", p.brief_feedback, params(["item_id", "action"], item_id="integer", action="string"),
+    orbit.action(Action("brief_feedback", "记录用户对早报里论文的反馈（item_id 见早报）：not_interested / to_read / deep_read。", p.brief_feedback, params(["item_id", "action"], item_id="integer", action="string"),
                         "/feedback", parse_feedback, auto=True))
     orbit.action(Action("papers_status", "查看顶会论文池（D63）：池子大小、已收录的会议届次、今天推了哪几篇。"
                         "用户问“论文池建好了吗”“收了哪些会议”时用它。", p.status, params([]), "/papers", empty, read_only=True))
@@ -40,7 +36,6 @@ def register(orbit):
                toasts={"not_interested": "已标记不感兴趣", "to_read": "已加入待读", "deep_read": "后台深读中…",
                        "useful": "已记录：有用", "useless": "已记录：无用"})
     orbit.on("morning", p.papers, order=30)
-    orbit.on("morning", p.news, order=50)
     orbit.on("evening", p.feedback_today, order=20)
     orbit.on("plan", p.reading, order=60)
     orbit.on("home", p.home)
@@ -76,25 +71,20 @@ class Papers:
     async def _ingest(self, raw: list[dict]) -> list[dict]:
         return await ingest(self.store, self.orbit.quarantine_llm, self.clock, raw)
 
-    async def _fetch(self, sources: tuple, *fetchers) -> list[dict]:
-        """fetchers：[(开没开, 名字, 取数函数)]。一个来源取不到只记日志。"""
+    async def _arxiv(self, src: dict) -> list[dict]:
         if "raw_items" in self.orbit.opts:      # 测试注入
-            return [r for r in self.orbit.opts["raw_items"] or [] if r["source"] in sources]
-        out = []
-        for on, name, fetch in fetchers:
-            if on and self.orbit.online:
-                try:
-                    out += await fetch()
-                except Exception as e:
-                    log.warning("%s fetch failed: %r", name, e)
-        return out
+            return [r for r in self.orbit.opts["raw_items"] or [] if r["source"] == "arxiv"]
+        if src["arxiv_enabled"] and self.orbit.online:
+            try:
+                return await fetch_arxiv(src["keywords"], max_results=src["arxiv_max_results"])
+            except Exception as e:
+                log.warning("arxiv fetch failed: %r", e)
+        return []
 
     async def papers(self):
         """顶会论文池每天选几篇；池子还没建好或没开时才用 arXiv（只有 sources.toml 里显式开启才有）。"""
         src = self._config()
-        raw = await self._fetch(("arxiv",), (src["arxiv_enabled"], "arxiv", lambda: fetch_arxiv(
-            src["keywords"], max_results=src["arxiv_max_results"])))
-        fallback = await self._ingest(raw)
+        fallback = await self._ingest(await self._arxiv(src))
         papers = await self._from_pool(src) if src["venues_enabled"] else []
         if not papers and fallback:
             papers = await rank_papers_async(fallback, store=self.store, embedder=self.orbit.memory.embedder,
@@ -117,14 +107,6 @@ class Papers:
             pool.mark_item(raw["ext_id"], it["id"])
             out.append({**it, **raw["scores"], "extra": raw["extra"]})
         return out
-
-    async def news(self):
-        src = self._config()
-        raw = await self._fetch(NEWS, (src["builders_enabled"], "builders", fetch_builders),
-                                (src["rss_feeds"], "rss", lambda: fetch_rss_feeds(src["rss_feeds"])))
-        # 只取最新 20 条进隔离分读器，避免串行调用太多
-        raw = sorted(raw, key=lambda x: float(x.get("published") or 0.0), reverse=True)[:20]
-        return await news_section(self.orbit.llm, rank_news(await self._ingest(raw), store=self.store))
 
     # ---------------- 反馈、深读、待读 ----------------
     def feedback(self, item_id: int, action: str) -> dict:

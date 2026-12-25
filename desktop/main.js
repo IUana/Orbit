@@ -11,12 +11,12 @@
 //   set MYAGENT_PYTHON=<你的 Python 环境>\python.exe
 //   cd desktop && npm install && npm start
 // 二期再用 PyInstaller 把网关打成 sidecar，这里改成启动打包好的 exe。
-const { app, BrowserWindow, ipcMain, nativeTheme, protocol, net: enet } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme, protocol, shell, net: enet } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { RENDERER, resolveFile } = require('./files.js');
+const { RENDERER, resolveFile, safeUrl } = require('./files.js');
 const { pathToFileURL } = require('url');
 
 const REPO = path.resolve(__dirname, '..');
@@ -135,6 +135,11 @@ function applyOverlay() {
 ipcMain.handle('gw:send', (_e, msg) => send(msg));
 ipcMain.handle('gw:connect', () => connect().then(() => true, (e) => { status('error', e.message); return false; }));
 ipcMain.handle('gw:restart', () => restart().then(() => true, (e) => { status('error', e.message); return false; }));
+// 用系统浏览器打开来源（D84）：只有写着域名的“原文”按钮会用到，别处的链接照旧不可点
+ipcMain.handle('gw:open', (_e, text) => {
+  const url = safeUrl(text);
+  return url ? shell.openExternal(url).then(() => true, () => false) : false;
+});
 // 外观（D71 ①）：system / light / dark。改 themeSource 会让页面的 prefers-color-scheme 跟着变
 ipcMain.handle('gw:theme', (_e, mode) => {
   nativeTheme.themeSource = ['light', 'dark'].includes(mode) ? mode : 'system';

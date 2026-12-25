@@ -1,0 +1,13 @@
+title = "动态"
+description = "桌面端多一页动态：每天三批，把 AI HOT、follow-builders 和你订阅的 RSS 里值得看的写成短文；只放在页面里，不发提醒"
+unlisted = "papers"
+
+[live_files]
+"feed.toml" = "动态的来源：开关 AI HOT、follow-builders 和 Hacker News 热议，加自己的 RSS"
+
+[names]
+feed-morning = "写动态"
+feed-afternoon = "写动态"
+feed-evening = "写动态"
+"feed:*" = "写动态"
+"feed_read*" = "读动态的原文"

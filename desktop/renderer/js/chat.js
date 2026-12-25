@@ -462,7 +462,7 @@ function autosize() {
   input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
   input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
 }
-input.addEventListener('input', () => { autosize(); slashHint(); });
+input.addEventListener('input', () => { autosize(); slashHint(); if (!input.value.trim()) $('#about').hidden = true; });
 
 export function submit(text) {
   text = (text ?? input.value).trim();
@@ -473,6 +473,7 @@ export function submit(text) {
   state.lastInput = text;
   addLive(userBubble(text));
   input.value = '';
+  $('#about').hidden = true;
   autosize();
   closeMenus();
   if (!text.startsWith('/')) { setRunning(true); ensureTurn(); }
