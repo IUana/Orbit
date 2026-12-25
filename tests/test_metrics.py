@@ -5,6 +5,7 @@ import sqlite3
 from datetime import datetime
 
 from helpers import make_gateway
+from myagent.personal import commands
 from myagent.personal.metrics import compute_metrics, week_bounds
 
 MON = datetime(2026, 12, 7, 10, 0)   # 周一
@@ -58,7 +59,7 @@ def test_metric_definitions(tmp_path):
     assert m["side_labels"] == {"auto": 0, "fixed": 0} and m["side_fix_rate"] is None      # 没有自动分类的记忆就不算
     a, b = (memory.store.add("fact", t, source={"side": "auto"}) for t in ("甲", "乙"))
     memory.store.add("fact", "用户手动记的")
-    asyncio.run(gw.memory_command(f"space {a} 生活"))
+    asyncio.run(commands.memory(gw, f"space {a} 生活"))
     m = compute_metrics(memory.store.db, since=now - 7 * 86400, until=now + 1)
     assert m["side_labels"] == {"auto": 2, "fixed": 1} and m["side_fix_rate"] == 0.5
 
@@ -79,10 +80,10 @@ def test_weekly_snapshot_is_written_once_for_last_week(tmp_path):
     clock.set(datetime(2026, 12, 7, 3, 50))
     start, end, label = week_bounds(clock.now())
     assert label == "2026-W49" and start.day == 30 and end.day == 7
-    path = gw.write_metrics_snapshot()
+    path = gw.jobs.metrics_snapshot()
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["week"] == "2026-W49" and data["funnel"]["pushed"] == 7     # 12-04 和 12-06 两份早报都在 W49
-    assert gw.write_metrics_snapshot() is None                               # 已有就不覆盖
+    assert gw.jobs.metrics_snapshot() is None                               # 已有就不覆盖
     assert "metrics-weekly" in gw.scheduler.jobs
     html_cmd = asyncio.run(gw.command("/inspect"))
     assert "已导出" in html_cmd

@@ -4,19 +4,16 @@
     当前时间 + top-k 召回 → 拼成 <context> 块，写进这一条 user 消息（跟着会话日志走，system prompt 不变）
 写路径（全部在后台，不拖慢回复）：
     run 结束      → Facts 抽取（只读用户原话，按游标增量处理）
-    会话重置      → Episodes + 概念图谱
+    会话重置      → Episodes
     重要度累计到阈值 / 每晚（新内容够多才跑）/ 手动 /reflect → Reflections
 后台任务串行执行（一把锁），任何失败只记日志，不影响对话。
+召回、抽取、归档时顺带问一遍扩展（D83）：学习扩展在召回里带上知识点、从用户原话里找掌握度证据、归档时找候选概念。
 """
 import asyncio
 import logging
-from pathlib import Path
 
 from ...tools import Tool, ToolError, params
 from ..clock import fmt_time
-from ..vault.mastery import extract_spot_evidence_from_turns, record_mastery_event
-from ..vault.playbooks import detect_review_candidate, record_playbook_use
-from ..vault.spots import SpotGraphAdapter, recall_spots_block
 from .core import DEFAULT_BLOCKS, make_core_tools, render_core, render_side_profile
 from .dream import generate_dream_proposal, get_pending_dream
 from .episodes import build_episodes
@@ -24,9 +21,6 @@ from .facts import extract_facts, source_of
 from .reflect import new_memories, reflect
 from .retrieve import Retriever, render_by_side, render_hits
 from .scope import GLOBAL, normalize, space_of_tools
-
-# 记账的那一轮不做 facts 抽取（不变量 11：账目不是记忆）
-NO_EXTRACT_TOOLS = {"ledger_add"}
 
 
 def _called_tools(events) -> set[str]:
@@ -42,27 +36,25 @@ log = logging.getLogger("myagent.memory")
 
 class MemoryManager:
     def __init__(self, store, embedder, llm, clock, *, mode="update", recall_k=8, min_relevance=0.3,
-                 reflect_threshold=150.0, nightly_reflect_min=60.0, recall_reflection_cap=2, layers=("fact", "episode", "reflection"), weights=None, graph=True,
-                 vault_root: Path | None = None, tracer=None):
+                 reflect_threshold=150.0, nightly_reflect_min=60.0, recall_reflection_cap=2, layers=("fact", "episode", "reflection"), weights=None,
+                 tracer=None):
         self.store, self.embedder, self.llm, self.clock = store, embedder, llm, clock
-        self.vault_root = Path(vault_root) if vault_root else None
         self.tracer = tracer
         self.retriever = Retriever(store, embedder, clock, weights)
-        self.graph = SpotGraphAdapter(store, llm, clock)
         self.mode, self.recall_k, self.min_relevance = mode, recall_k, min_relevance
         self.reflect_threshold, self.layers = reflect_threshold, tuple(layers)
         # 夜间兜底的最低门槛：之前是 >0 就跑，结果每天都反思、每次 9 条（2026-12-07 排查）
         self.nightly_reflect_min = nightly_reflect_min
         # 每次召回最多放几条反思：反思重要度高，不设上限会把精确的事实挤出召回位
         self.recall_reflection_cap = recall_reflection_cap
-        self.graph_enabled = graph          # 评测时关掉：LongMemEval 用不到概念图谱，每段会话能省一次调用
         self.lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
         # 召回分不分学习 / 生活两边（D79）。Gateway 打开；评测和离线脚本默认不分，和以前的结果可比
         self.by_side = False
+        self.tool_space: dict[str, str] = {}       # 用了哪些工具的那一轮直接定分类；扩展登记时往里加（D83）
         self.last_lead: str | None = None          # 最近一句话以哪边为主：study / life / both / None
-        # 当前主会话文件名，Gateway 挂上去：先修提示“同一会话同一 spot 只提一次”（D66 ⑥）按它记
-        self.session_getter = None
+        self.not_memory: set[str] = set()          # 用了这些工具的那一轮不做抽取（账目不是记忆，不变量 11），扩展登记时往里加
+        self.ext = None                            # 扩展宿主，Gateway 挂上来；评测里没有，召回和抽取就只管记忆本身
         for label, value, limit, desc in DEFAULT_BLOCKS:
             store.ensure_block(label, value, limit, desc)
 
@@ -95,18 +87,9 @@ class MemoryManager:
         except Exception as e:
             log.warning("recall failed: %r", e)
             hits = []
-        spots_block = ""
-        try:   # 知识点属于学习：明显在说生活的事就不带
-            if lead != "life":
-                key = f"prereq_hinted:{self.session_getter()}" if self.session_getter else None
-                hinted = set(self.store.kv_get(key, []) or []) if key else None
-                spots_block = recall_spots_block(self.store, self.clock, user_text, k=2, hinted=hinted)
-                if key:
-                    self.store.kv_set(key, sorted(hinted))
-        except Exception as e:
-            log.warning("spot recall failed: %r", e)
+        more = self.ext.collect("recall", user_text, lead) if self.ext else []
         profile = render_side_profile(self.store, lead) if self.by_side else ""
-        if not hits and not spots_block and not profile:
+        if not hits and not more and not profile:
             return head + "</context>"
         parts = [head] + ([profile] if profile else [])
         if hits:
@@ -114,10 +97,7 @@ class MemoryManager:
                 f'<recalled_memories hint="可能相关的长期记忆，可能已过时；和用户此刻的说法冲突时以此刻为准">\n'
                 f"{render_by_side(hits, lead) if self.by_side else render_hits(hits)}\n</recalled_memories>"
             )
-        if spots_block:
-            parts.append(spots_block)
-        parts.append("</context>")
-        return "\n".join(parts)
+        return "\n".join([*parts, *more, "</context>"])
 
     def tools(self) -> list[Tool]:
         async def memory_search(query: str, kinds: str = "fact,episode,reflection", include_expired: bool = False,
@@ -135,32 +115,6 @@ class MemoryManager:
                                                spaces=spaces, via="tool")
             return (render_by_side(hits, None) if self.by_side else render_hits(hits)) or "没有找到相关记忆。"
 
-        def kg_query(concept: str = "") -> str:
-            return self.graph.describe(concept.strip())
-
-        def spot_read(concept: str) -> str:
-            row = self.store.db.execute(
-                "SELECT * FROM spots WHERE lower(title) = lower(?) OR id = ?", (concept.strip(), concept.strip())
-            ).fetchone()
-            if not row:
-                raise ToolError(f"找不到 spot: {concept}")
-            record_mastery_event(self.store, self.clock, spot_id=row["id"], kind="exposure", source="tool:spot_read")
-            header = self.graph.describe(row["title"])
-            if self.vault_root and row["path"]:
-                fp = self.vault_root / row["path"]
-                if fp.is_file():
-                    return header + "\n\n---\n" + fp.read_text(encoding="utf-8", errors="replace")
-            return header
-
-        def playbook_use(playbook_id: str, helpful: bool = True) -> str:
-            try:
-                res = record_playbook_use(self.store, playbook_id.strip(), helpful=helpful)
-            except ValueError as e:
-                raise ToolError(str(e))
-            hint = (f"（已满足升级 Skill 条件：请告诉用户可以发送 `/skill propose {res['playbook_id']}` 生成待审批的 SKILL.md）"
-                    if res["can_promote"] else "")
-            return f"已记录 playbook {res['title']} 复用（uses={res['uses']}, helpful={res['helpful']}）{hint}"
-
         return make_core_tools(self.store) + [
             Tool("memory_search", "检索长期记忆。需要更早的细节、时间线，或问“我以前……”时用；"
                  "include_expired=true 会连已被更新/撤销的旧版本一起查（回答“以前是什么”）。"
@@ -168,12 +122,6 @@ class MemoryManager:
                  params(["query"], query="string", kinds="string", include_expired="boolean", k="integer",
                         space="string"),
                  memory_search, read_only=True),
-            Tool("kg_query", "查询学习概念/Spot 图谱：不带参数返回掌握度最低的概念；带 concept 返回它的掌握度和关联。",
-                 params([], concept="string"), kg_query, read_only=True),
-            Tool("spot_read", "读取某个 Spot 笔记的详细内容和掌握度状态（只记录接触，不算复习）。",
-                 params(["concept"], concept="string"), spot_read, read_only=True),
-            Tool("playbook_use", "记录一次经验 Playbook 的复用与是否有用，累计达标后可升级为 Skill。",
-                 params(["playbook_id"], playbook_id="string", helpful="boolean"), playbook_use),
         ]
 
     # ================= 写路径 =================
@@ -203,8 +151,8 @@ class MemoryManager:
     def after_run(self, agent, start: int):
         """run_end 钩子（同步）：只登记任务。这一轮调过记账工具的话，这一轮的用户原话不做抽取。"""
         used = _called_tools(agent.session.events[start:])
-        skip = start if used & NO_EXTRACT_TOOLS else None
-        self.spawn(self.extract(agent.session, skip_from=skip, since=start, space=space_of_tools(used),
+        skip = start if used & self.not_memory else None
+        self.spawn(self.extract(agent.session, skip_from=skip, since=start, space=space_of_tools(used, self.tool_space),
                                 lead=self.last_lead), "facts")
 
     async def extract(self, session, *, skip_from: int | None = None, since: int | None = None,
@@ -224,12 +172,12 @@ class MemoryManager:
                                         mode=self.mode,
                                         space=space if since is not None and cursor >= since else None)
             self.bump_importance(stats["importance"])
-            # 掌握度证据只从和学习沾边的话里找：明显在说生活的一轮不用多调一次模型
-            if (space or lead) != "life" and self.store.db.execute("SELECT COUNT(*) FROM spots").fetchone()[0] > 0:
-                await extract_spot_evidence_from_turns(
-                    self.llm, self.store, self.clock, user_turns=turns, source=f"session:{session.path.name}"
-                )
+            await self._tell("said", turns, f"session:{session.path.name}", space or lead)
         self.store.kv_set(key, end)  # 游标最后才推进：抽取中途失败，下次会重做这一段
+
+    async def _tell(self, event: str, *args):
+        if self.ext:
+            await self.ext.gather(event, *args)
 
     def bump_importance(self, amount: float):
         total = self.store.kv_get("importance_since_reflect", 0.0) + amount
@@ -238,7 +186,7 @@ class MemoryManager:
             self.spawn(self.reflect(), "reflection")
 
     async def archive(self, session):
-        """会话重置时调用：先补完最后一段 facts，再生成 episodes 和概念图谱。"""
+        """会话重置时调用：先补完最后一段 facts，再生成 episodes。"""
         await self.extract(session)
         transcript = session.transcript()
         if not transcript or "episode" not in self.layers:
@@ -246,16 +194,9 @@ class MemoryManager:
         ids = await build_episodes(self.llm, self.store, self.embedder, transcript=transcript,
                                    source={"session": session.path.name})
         imp = sum(self.store.get(i)["importance"] for i in ids)
-        study = [i for i in ids if self.store.get(i)["space"] != "life"]
-        if self.graph_enabled and (study or not ids):   # 整段都在说生活的会话不进概念图谱（D40 / D79）
-            text = "\n".join(f"{'用户' if m['role'] == 'user' else '助手'}: {m['text'][:600]}" for m in transcript)
-            await self.graph.ingest(text, study)
-            candidate = detect_review_candidate(session)
-            if candidate:
-                cands = self.store.kv_get("pending_review_candidates", [])
-                if candidate not in cands:
-                    cands.append(candidate)
-                    self.store.kv_set("pending_review_candidates", cands[-5:])
+        spaces = {self.store.get(i)["space"] for i in ids}
+        text = "\n".join(f"{'用户' if m['role'] == 'user' else '助手'}: {m['text'][:600]}" for m in transcript)
+        await self._tell("archive", session, text, spaces.pop() if len(spaces) == 1 else None)
         self.bump_importance(imp)
 
     async def reflect(self, *, force: bool = False) -> list[int]:

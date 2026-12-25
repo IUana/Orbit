@@ -2,12 +2,12 @@
 import asyncio
 from datetime import datetime
 
-from helpers import make_gateway, make_memory
-from myagent.personal import goals, learning, research
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.daily.planner import select_daily_plan
+from helpers import compose_evening_checkin, make_gateway, make_memory, select_daily_plan
+from myagent.extensions.learning import goal as learning
+from myagent.personal import goals
+from myagent.personal.autonomy import set_permission
 from myagent.personal.tasks import create_task, get_task
-from myagent.personal.vault import quiz
+from myagent.extensions.learning import quiz
 
 START = datetime(2026, 12, 16, 10, 0)          # 周三
 STEPS = ["线性代数", "概率论", "策略梯度", "PPO", "奖励模型", "RLHF"]
@@ -116,9 +116,8 @@ def test_weekly_digest_goes_to_brief_and_evening_asks(tmp_path):
     store = memory.store
     path, g = _setup(store, clock, deadline="2026-12-17")
     learning.run_weekly(store, clock)
-    secs = research.brief_sections(store)
-    assert len(secs["digests"]) == 1 and "弄懂 RLHF · 本周检查" in secs["digests"][0]
-    assert "每天 3 步" in secs["digests"][0]
+    digest, = goals.pending_digests(store)
+    assert "弄懂 RLHF · 本周检查" in digest["digest"] and "每天 3 步" in digest["digest"]
     assert "0/6 步达标" in goals.format_goals(store, clock)
     clock.set(datetime(2026, 12, 17, 21, 30))
     checkin = asyncio.run(compose_evening_checkin(store, None, clock))
@@ -141,8 +140,8 @@ def test_goals_page_overview_detail_and_buttons(tmp_path):
                         keywords=["PII", "membership inference", "memorization"], focus="novelty")
     asyncio.run(gw.command(f"/目标 confirm {res['preview_id']}"))
     rg = next(g for g in goals.live_goals(store, "research"))
-    asyncio.run(gw.run_goal_tracking("weekly"))
-    req = lambda m: asyncio.run(gw.goals_request(m))
+    asyncio.run(gw.ext.job("goal-weekly")())
+    req = lambda m: asyncio.run(gw.request(m))
     ov = req({"type": "goals_overview", "req": 3})
     assert ov["req"] == 3 and {g["template"] for g in ov["goals"]} == {"research", "learning"}
     r = next(g for g in ov["goals"] if g["template"] == "research")
@@ -158,7 +157,7 @@ def test_goals_page_overview_detail_and_buttons(tmp_path):
     assert next(g for g in out["goals"] if g["id"] == rg["id"])["status"] == "paused"
     out = req({"type": "goal_action", "id": lg["id"], "action": "level", "level": "suggest"})
     assert "仅建议" in out["text"]
-    gw.set_permission("只读")
+    set_permission(gw.memory.store, "只读")
     assert req({"type": "goal_detail", "id": rg["id"]})["effective_label"] == "仅建议"
     assert req({"type": "goal_action", "id": rg["id"], "action": "delete"})["type"] == "error"
     assert req({"type": "goal_detail", "id": "nope"})["type"] == "error"

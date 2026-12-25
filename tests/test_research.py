@@ -5,10 +5,11 @@ import re
 import sqlite3
 from datetime import datetime
 
-from helpers import make_gateway, make_memory
+from helpers import feed, make_gateway, make_memory
 from myagent.llm import FakeLLM
-from myagent.personal import goals, research
-from myagent.personal.daily.sources.arxiv import fetch_arxiv_window
+from myagent.extensions.research import tracking as research
+from myagent.personal import goals
+from myagent.personal.daily.arxiv import fetch_arxiv_window
 from myagent.personal.memory import decisions as dec
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.memory.store import MemoryStore
@@ -226,23 +227,23 @@ def test_gateway_alert_quota_brief_and_manual_run(tmp_path):
     gid = goals.live_goals(store)[0]["id"]
 
     async def weekly_then_monday():
-        await gw.run_goal_tracking("weekly")
+        await gw.ext.job("goal-weekly")()
         assert len(research.pending_alerts(store)) == 2
         # 截止日和告警抢第 3 条配额：截止日优先，告警留着
-        await gw.deliver_fixed_brief("morning", "早报正文", [])
+        await gw.delivery.fixed("morning", "早报正文", [])
         store.add_reminder("r1", "交开题报告", clock.time() + 3600, "manual")
-        assert await gw.check_urgent_deadlines() == 1
+        assert await gw.jobs.urgent() == 1
         assert "开题报告" in chans["fake"].sent[-1] and len(research.pending_alerts(store)) == 2
         # 第二天早报：没发出去的告警置顶，周报跟着进早报
         clock.advance(days=1)
-        gw.daily_fetcher = lambda cfg, clk: {"raw_items": [], "cal_info": {"free_hours": 6.0, "max_block_hours": 3.0,
-                                                                          "events": []}}
+        feed(gw, cal_info={"free_hours": 6.0, "max_block_hours": 3.0,
+                                                                          "events": []})
         gw.llm = FakeLLM(completions=lambda msgs: '{"highlights": []}' if "JSON" in msgs[-1]["content"] else "按计划推进。")
-        brief = await gw.run_morning_brief()
+        brief = await gw.jobs.morning()
         text = brief["text"]
         assert text.index("目标告警") < text.index("顶会论文") and "本周跟踪" in text
         assert research.pending_alerts(store) == []
-        assert research.brief_sections(store)["digests"] == []                 # 每份周报只进一次早报
+        assert goals.pending_digests(store) == []                 # 每份周报只进一次早报
     asyncio.run(weekly_then_monday())
 
     # 告警在第 3 条配额空着时直接推
@@ -251,7 +252,8 @@ def test_gateway_alert_quota_brief_and_manual_run(tmp_path):
 
     async def manual():
         assert "开始跑" in await gw.command(f"/目标 run {gid}")
-        await gw._goal_task
+        while gw.background:
+            await asyncio.gather(*list(gw.background))
         assert "本周跟踪" in chans["fake"].sent[-1] and "直接重合" in chans["fake"].sent[-1]
         assert research.pending_alerts(store) == []                            # 手动跑的结果直接给用户，不再排队
     try:

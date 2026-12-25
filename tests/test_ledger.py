@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from helpers import Router, call, make_gateway, say
-from myagent.personal.life.ledger import (DEFAULT_RULES, add_entry, brief_lines, classify, load_rules,
+from myagent.extensions.life.ledger import (DEFAULT_RULES, add_entry, brief_lines, classify, load_rules,
                                           month_summary, parse_entry, set_budget)
 
 NOW = datetime(2026, 12, 7, 19, 30)

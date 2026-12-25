@@ -1,0 +1,16 @@
+title = "邮件摘要"
+description = "只读收取过去 24 小时的未读邮件，早报里列待办，写明了截止日的进今日计划和提醒"
+
+[settings.MAIL_IMAP_HOST]
+label = "邮箱 IMAP 服务器"
+help = "个人或学校邮箱，只读；严禁填公司邮箱"
+
+[settings.MAIL_USER]
+label = "邮箱账号"
+
+[settings.MAIL_PASS]
+label = "邮箱授权码"
+kind = "secret"
+
+[names]
+deadline = "截止提醒"

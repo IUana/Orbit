@@ -9,13 +9,10 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from helpers import make_memory
+from helpers import build_morning_brief, compose_evening_checkin, ingest_daily_sources, make_memory, select_daily_plan
 from myagent.llm import FakeLLM
 from myagent.personal.config import Config
-from myagent.personal.daily.brief import build_morning_brief, ingest_daily_sources
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.daily.planner import select_daily_plan
-from myagent.personal.daily.sources.mail import fetch_unread_mails_sync, imap_since
+from myagent.extensions.mail.imap import fetch_unread_mails_sync, imap_since
 
 CAL = {"events": [], "free_hours": 4.0, "max_block_hours": 2.0}
 

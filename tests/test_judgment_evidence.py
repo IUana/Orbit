@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from helpers import make_memory
+from helpers import handler, make_memory
 from myagent.llm import FakeLLM
-from myagent.personal import judgment_evidence as je
-from myagent.personal import judgment_review as jr
-from myagent.personal import judgments as jm
-from myagent.personal.daily.sources.arxiv import search_arxiv
+from myagent.extensions.judgment import evidence as je
+from myagent.extensions.judgment import note_roots
+from myagent.extensions.judgment import review as jr
+from myagent.extensions.judgment import judgments as jm
+from myagent.personal.daily.arxiv import search_arxiv
 from myagent.personal.memory import decisions as dec
 from test_judgments import FIRST, body, judged, setup
 
@@ -241,7 +242,7 @@ def answer(stance, verdict="no", **kw):
 def test_review_without_decisive_objection_keeps_the_draft():
     got, asked, seen = examine([], [objection(decisive=False)])
     assert got["review"]["status"] == "passed" and got["verdict"] == "no" and not asked        # 小问题不用回应
-    assert "小问题（算错了）" in "\n".join(jr.review_lines(got))
+    assert "小问题（算错了）" in "\n".join(jm.review_lines(got))
     assert len(seen) == 1 and "倾向" in seen[0][0]["content"] and '"verdict": "no"' in seen[0][0]["content"]
 
 
@@ -249,7 +250,7 @@ def test_accepted_objection_changes_the_verdict():
     got, asked, _ = examine([answer("accept", "go")], [objection()])
     assert (got["verdict"], got["review"]["status"], got["review"]["draft_verdict"]) == ("as_is", "revised", "no")
     assert "一个月只有 30 天" in asked[0][-1]["content"]
-    assert "原来的结论是「不做」" in jr.review_lines(got)[0]
+    assert "原来的结论是「不做」" in jm.review_lines(got)[0]
 
 
 def test_saying_yes_without_changing_goes_back():
@@ -261,7 +262,7 @@ def test_unsettled_dispute_becomes_unsure_with_both_views():
     got, _, seen = examine([answer("reject")], [objection(), {"rulings": [{"id": "R1", "settled": False, "why": "F1 明明是 30 天", "refs": ["F1"]}]}])
     assert got["verdict"] == "unsure" and got["review"]["status"] == "disputed"
     assert "「不做」" in got["summary"] and "「按原样做」" in got["summary"] and jm.confidence(got) == "low"
-    text = "\n".join(jr.review_lines(got))
+    text = "\n".join(jm.review_lines(got))
     assert "回应（不接受）" in text and "审阅仍不同意：F1 明明是 30 天" in text
     assert "判断者（不接受）" in seen[1][0]["content"]
 
@@ -288,7 +289,7 @@ def test_broken_reviewer_does_not_block_the_result():
     bad = FakeLLM()
     bad.complete = boom
     got = asyncio.run(jr.examine(FakeLLM(), bad, P, jm.validate(body(), P), independent=True))
-    assert got["verdict"] == "no" and got["review"]["status"] == "failed" and "没有经过审阅" in jr.review_lines(got)[0]
+    assert got["verdict"] == "no" and got["review"]["status"] == "failed" and "没有经过审阅" in jm.review_lines(got)[0]
 
 
 def test_internal_ids_and_english_words_are_spelled_out():
@@ -314,7 +315,7 @@ def test_full_flow_shows_evidence_coverage_and_review(tmp_path):
 
     async def arxiv(groups):
         return [paper(1798, "Cannot Self-Correct", BAD)]
-    gw.judge_arxiv = arxiv
+    gw.ext.opts["judgment"]["arxiv"] = arxiv
     asyncio.run(judged(gw, ch))
     out = ch.sent[-1]
     assert f"原文《Cannot Self-Correct》：“{BAD}”" in out and "**查过哪里**" in out and "同模型审阅" in out
@@ -332,4 +333,17 @@ def test_notes_roots_do_not_repeat_the_vault(tmp_path):
     outer = Path(gw.cfg.vault).parent if gw.cfg.vault else tmp_path
     gw.cfg.vault = outer / "vault"
     gw.cfg.notes_roots = [outer, outer / "vault"]
-    assert gw._judgment_roots() == [outer.resolve()]
+    assert note_roots(gw.cfg) == [outer.resolve()]
+
+
+def test_review_model_comes_from_its_own_settings(tmp_path, monkeypatch):
+    """审阅模型由扩展自己按 REVIEW_LLM_* 建：没配就是 None（标明“同模型审阅”），配了接口沿用对话模型的，用量照记。"""
+    gw, *_ = setup(tmp_path, [], [])
+    j = handler(gw, "/判断")
+    for key, value in {"LLM_API_KEY": "k", "LLM_BASE_URL": "http://127.0.0.1:1", "REVIEW_LLM_MODEL_ID": "reviewer"}.items():
+        monkeypatch.setenv(key, value)
+    assert j.review_llm is None                      # 测试和评测里的网关不联网，配了也不建
+    j.orbit.online = True
+    assert j.review_llm.model == "reviewer" and j.review_llm.on_usage and j.review_llm is j.review_llm
+    monkeypatch.delenv("REVIEW_LLM_MODEL_ID")
+    assert j.orbit.own_llm("REVIEW_LLM") is None

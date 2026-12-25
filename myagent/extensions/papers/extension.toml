@@ -1,0 +1,18 @@
+title = "论文早报"
+description = "早报里的顶会论文和安全动态，按你的反馈调整排序；论文深读、待读队列、标注页"
+
+[commands]
+"/papers" = "顶会论文池：/papers 看状态 · /papers refresh 后台刷新"
+"/feedback" = "早报条目反馈：/feedback <item_id> <动作>"
+
+[live_files]
+"sources.toml" = "论文与资讯来源、关键词"
+
+[names]
+venues = "论文池"
+venue-refresh = "论文池刷新"
+refresh = "刷新论文池"
+brief_feedback = "论文反馈按钮"
+"brief_feedback*" = "记论文反馈"
+"papers_*" = "查论文"
+"arxiv_*" = "查论文"

@@ -117,10 +117,6 @@ def rejection_reason(text: str, *, blocked_keywords: Sequence[str] = ()) -> str:
     return ""
 
 
-def is_allowed_memory(text: str, *, blocked_keywords: Sequence[str] = ()) -> bool:
-    return not rejection_reason(text, blocked_keywords=blocked_keywords)
-
-
 def describe_reason(reason: str) -> str:
     return REASON_LABELS.get(reason, reason or "未知原因")
 

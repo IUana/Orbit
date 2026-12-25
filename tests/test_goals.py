@@ -7,6 +7,7 @@ import pytest
 
 from helpers import call, make_gateway, make_memory, say
 from myagent.personal import goals
+from myagent.personal.autonomy import set_permission
 from myagent.personal.memory import decisions as dec
 from myagent.personal.memory.export import export_memories
 from myagent.personal.tasks import create_task, get_task
@@ -28,6 +29,7 @@ def test_research_goal_draft_commit_limit_and_pause(tmp_path):
         _research(store, clock, keywords=[])
     with pytest.raises(ToolError, match="focus"):
         _research(store, clock, focus="随便")
+    assert "prompt_injection" in _research(store, clock, title="带下划线的检索词", keywords=["prompt_injection"])["markdown"]
     res = _research(store, clock, alert_on=["overlap", "bogus"])
     assert res["alert_on"] == ["overlap"] and res["autonomy"] == "auto"
     assert "PII extraction" in res["markdown"] and res["card"]["elements"][1]["actions"][0]["value"] == {
@@ -157,7 +159,7 @@ def test_decision_tool_checks_user_quotes_then_card_and_confirm(tmp_path):
     assert not dec.list_decisions(memory.store)
     res = gw.on_card_action(value)
     assert res["id"] and dec.list_decisions(memory.store)[0]["premises"][0]["terms"] == ["public dataset"]
-    assert gw.on_card_action(value) == {"written": False, "reason": "committed"}
+    assert gw.on_card_action(value)["reason"] == "committed"
     assert "先不做方向 A" in asyncio.run(gw.command("/决定"))
 
 
@@ -177,9 +179,9 @@ def test_decision_and_goal_commands(tmp_path):
     assert "已暂停" in asyncio.run(gw.command(f"/目标 pause {gid}"))
     assert "仅建议" in asyncio.run(gw.command(f"/目标 level {gid} 仅建议"))
     assert "实际按" not in asyncio.run(gw.command(f"/目标 level {gid} auto"))
-    gw.set_permission("只读")                                            # 全局模式更严：提示实际生效的档位
+    set_permission(gw.memory.store, "只读")                                            # 全局模式更严：提示实际生效的档位
     assert "实际按「仅建议」执行" in asyncio.run(gw.command(f"/目标 level {gid} auto"))
     assert "已关闭" in asyncio.run(gw.command(f"/目标 close {gid}"))
     assert not goals.live_goals(memory.store)
-    assert asyncio.run(gw.tasks_request({"type": "tasks_overview"}))["tasks"] == []   # 目标不进任务页的任务区
+    assert asyncio.run(gw.request({"type": "tasks_overview"}))["tasks"] == []   # 目标不进任务页的任务区
     assert {"/目标", "/决定"} <= {c["cmd"] for c in gw.command_catalog()}

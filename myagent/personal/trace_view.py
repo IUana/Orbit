@@ -14,18 +14,13 @@ from pathlib import Path
 
 from ..session import Session
 from .history import NAME_RE
+from .names import table, title
 
-KINDS = {"run": "对话", "cron": "定时任务", "memory": "记忆整理", "brief": "早晚消息", "goal": "目标跟踪", "judgment": "独立判断",
-         "card": "卡片按钮", "venues": "论文池", "ws": "飞书连接", "error": "异常"}
-NAMES = {"morning-brief": "早报", "evening-checkin": "晚间消息", "nightly-maintenance": "夜间整理", "daily-review": "每日回顾",
-         "vault-nightly": "知识库整理", "metrics-weekly": "每周指标", "venue-refresh": "论文池刷新", "goal-weekly": "每周目标跟踪",
-         "heartbeat": "例行巡检", "urgent-check": "截止日检查", "morning": "早报", "evening": "晚间消息", "refresh": "刷新论文池",
-         "brief_feedback": "论文反馈按钮", "facts": "抽取事实", "reflection": "归纳", "dream": "整理画像", "nightly": "夜间整理",
-         "feishu": "飞书", "judgment_mark": "标预测对错"}
 STATUS = {"ok": "完成", "error": "出错", "cancelled": "被中断", "running": "正在运行", "blocked": "没有执行", "warning": "告警"}
-CALLERS = {"main": "对话", "bg": "后台", "quarantine": "分读器", "judge": "判断", "review": "审阅", "travel": "差旅"}
+CALLERS = {"main": "对话", "bg": "后台", "quarantine": "分读器"}
 CHOICES = {"once": "允许了一次", "task": "本任务内都允许", "deny": "拒绝了", "timeout": "超时没人答，按拒绝处理"}
-SHOWS = {"all": None, "chat": ("run",), "jobs": ("cron", "brief", "goal", "judgment", "venues"), "error": None}
+SHOWS = ("all", "chat", "jobs", "error")
+NOT_JOBS = {"run", "memory", "card", "ws", "error"}         # 其余的都算后台任务，扩展自己记的种类也在里面
 ROUTINE = {"heartbeat", "urgent-check"}       # 每半小时一次的例行检查：占记录的大半，默认收起
 PAGE, MAX_LIST = 60, 600
 CLIP, BUDGET = 1500, 150_000                  # 单段文字上限；一次详情的总上限（本机协议一行最多 1 MB）
@@ -50,14 +45,11 @@ def _root(group: list[dict]) -> dict:
 def _title(root: dict) -> str:
     if root["kind"] == "run":
         return str(root["attrs"].get("input") or "").strip() or "（系统发起的一轮）"
-    head, _, rest = root["name"].partition(":")
-    if root["kind"] == "memory" and head == "archive":
-        return "整理旧会话"
-    if root["kind"] == "judgment":
-        return "有新情况，重新判断" if head == "update" else "判断一件事"
-    if root["kind"] == "goal":
-        return f"跟踪科研目标 {root['name']}"
-    return NAMES.get(head, head) + (f"：{rest}" if rest and head not in ("feishu",) else "") if head in NAMES else root["name"]
+    return title(root["kind"], root["name"])
+
+
+def _kind(kind: str) -> str:
+    return table().get(kind, kind)
 
 
 def _groups(spans: list[dict], live: list[dict], now: float) -> dict[str, list[dict]]:
@@ -95,13 +87,13 @@ def overview(store, clock, spans: list[dict], live: list[dict], *, show: str = "
         errors = sum(s["status"] == "error" for s in group)
         if show == "error" and not errors:
             continue
-        if SHOWS[show] and root["kind"] not in SHOWS[show]:
+        if show == "chat" and root["kind"] != "run" or show == "jobs" and root["kind"] in NOT_JOBS:
             continue
-        # 例行检查、按钮、飞书重连：没出错就不值得看
+        # 例行检查、按钮、渠道重连：没出错就不值得看
         if (root["kind"] in ("card", "ws") or root["name"] in ROUTINE) and not errors and not routine:
             hidden += 1
             continue
-        rows.append({"id": tid, "kind": root["kind"], "kind_label": KINDS.get(root["kind"], root["kind"]), "title": _title(root),
+        rows.append({"id": tid, "kind": root["kind"], "kind_label": _kind(root["kind"]), "title": _title(root),
                      "at": root["start"], "duration_ms": round((root["end"] - root["start"]) * 1000), "status": _status(root, group),
                      "status_label": STATUS.get(_status(root, group), root["status"]),
                      "tools": sum(s["kind"] == "tool" for s in group), "errors": errors})
@@ -209,7 +201,7 @@ def _label(s: dict) -> str:
     if kind in ("tool", "approval"):
         return name
     fixed = {"compaction": "压缩上下文", "steered": "用户插话"}.get(kind)
-    return fixed or (KINDS["run"] if kind == "run" else _title(s))
+    return fixed or (_kind(kind) if kind == "run" else _title(s))
 
 
 def detail(store, clock, home: Path, spans: list[dict], live: list[dict], trace_id: str, logs: list[dict]) -> dict:
@@ -258,13 +250,13 @@ def detail(store, clock, home: Path, spans: list[dict], live: list[dict], trace_
     usage: dict[tuple, dict] = {}
     for u in store.usage_rows(trace_id=trace_id):
         key = (u["caller"], u["model"])
-        acc = usage.setdefault(key, {"caller": CALLERS.get(u["caller"], u["caller"]), "model": u["model"], "calls": 0, "input": 0, "output": 0, "estimated": False})
+        acc = usage.setdefault(key, {"caller": CALLERS.get(u["caller"]) or _kind(u["caller"]), "model": u["model"], "calls": 0, "input": 0, "output": 0, "estimated": False})
         acc["calls"] += 1
         acc["input"] += u["prompt_tokens"]
         acc["output"] += u["completion_tokens"]
         acc["estimated"] |= bool(u.get("estimated"))
     session = Path(str(root["attrs"].get("session") or "")).name
-    return {"id": trace_id, "kind": root["kind"], "kind_label": KINDS.get(root["kind"], root["kind"]), "title": _title(root),
+    return {"id": trace_id, "kind": root["kind"], "kind_label": _kind(root["kind"]), "title": _title(root),
             "status": status, "status_label": STATUS.get(status, status), "at": root["start"], "total_ms": round((end - begin) * 1000, 1),
             "duration_ms": round((root["end"] - root["start"]) * 1000, 1), "spans": rows, "share": _share(root, group),
             "input": clip(log["input"]), "context": clip(log["context"], 4000), "reply": clip(log["steps"][-1]["text"] if log["steps"] else "", 4000),

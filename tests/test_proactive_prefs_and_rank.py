@@ -2,7 +2,7 @@
 import asyncio
 import numpy as np
 
-from myagent.personal.daily.rank import rank_news, rank_papers_async
+from myagent.extensions.papers.rank import rank_news, rank_papers_async
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.profile import parse_proactive_prefs
 from helpers import make_gateway, make_memory

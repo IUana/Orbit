@@ -42,7 +42,7 @@ def test_no_greeting_when_main_session_already_has_chat(tmp_path):
 
 
 def _run_once(gw):
-    gw._startup_catch_up = lambda: asyncio.sleep(0)
+    gw.jobs.startup = lambda: asyncio.sleep(0)
     gw.scheduler.run_forever = lambda: asyncio.Event().wait()
 
     async def scenario():

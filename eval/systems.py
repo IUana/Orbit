@@ -103,7 +103,7 @@ class Ours:
         self.clock = FakeClock(datetime(2000, 1, 1))
         self.store = MemoryStore(self.dir / "memory.db", self.clock)
         self.memory = MemoryManager(self.store, embedder, llm, self.clock, mode=mode, layers=layers,
-                                    weights=weights, min_relevance=0.0, recall_k=k, graph=False)
+                                    weights=weights, min_relevance=0.0, recall_k=k)
         self.n = 0
 
     async def ingest(self, turns, when):
@@ -115,7 +115,7 @@ class Ours:
                 session.add_message({"role": "user", "content": t["content"]}, raw=t["content"])
             else:
                 session.add_message({"role": "assistant", "content": t["content"]})
-        await self.memory.archive(session)   # facts → episodes → 概念图谱，和真实会话重置走同一条路径
+        await self.memory.archive(session)   # facts → episodes，和真实会话重置走同一条路径
         await self.memory.drain()             # 阈值触发的 reflection 也在这里跑完
 
     async def answer(self, question, when):

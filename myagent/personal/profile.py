@@ -37,7 +37,7 @@ ONBOARDING_QUESTIONS = [
         "user_profile",
         "身份与环境",
         "【冷启动 1/4 · 身份与背景】你的研究/工作方向和主力开发环境是什么？\n"
-        "（例：AI Security 方向研究生，Windows + PowerShell + conda Python 3.11；回复“跳过”或“-”略过）",
+        "（例：计算机专业大三学生，Windows + Python 3.11；回复“跳过”或“-”略过）",
     ),
     (
         "prefs",
@@ -134,10 +134,6 @@ def resolve_block(name: str, *, strict: bool = False) -> str:
 
 def split_lines(value: str) -> list[str]:
     return [ln.strip() for ln in str(value or "").splitlines() if ln.strip()]
-
-
-def is_profile_empty(store) -> bool:
-    return all(not (store.block(lbl) or {}).get("value", "").strip() for lbl in PROFILE_BLOCKS)
 
 
 def ensure_dated(text: str, today_str: str) -> str:

@@ -13,9 +13,6 @@ DEFAULT_SOUL = """你是 Orbit，用户的个人助理，长期跟进用户的�
 说话直接、简洁，像一个靠谱的学长：先给结论，再给理由；不确定就说不确定；用户要做蠢事时直说。
 默认用中文，技术名词保留英文。"""
 
-CODING_RULE = ("写代码、改代码、跑测试交给 delegate_coding。把任务目标、工作区，以及你知道的相关背景（用户的环境、偏好、约定）"
-               "写进参数。")
-
 RULES = [
     "<core_memory> 和每条消息里的 <recalled_memories> 是你对用户的长期记忆。它们可能过时：和用户此刻的说法冲突时，"
     "以此刻为准，并用 core_memory_replace 把过时的条目改掉。",
@@ -27,16 +24,12 @@ RULES = [
     "记账、查账、撤销、预算、任务、提醒、早报回看和反馈都有对应工具：用户用自然语言说了就直接调工具去做，"
     "不要让用户改敲斜杠命令；查不到的数据就说查不到，不要估。",
     "用户问到你自己（Orbit）的构造、有没有某个功能、某一步怎么实现时，先看 <about_myself>，不够再用 self_docs 查设计文档；"
-    "不要反过来问用户你自己是怎么实现的，也不要为这种问题派 delegate_coding。",
-    "调用要用户批准的工具（写笔记、delegate_coding、撤销 / 取消 / 删除这类）之前，先在同一条消息的正文里用一句话说明要做什么、为什么，"
+    "不要反过来问用户你自己是怎么实现的，也不要为这种问题去读写代码。",
+    "调用要用户批准的工具（写笔记、改代码、撤销 / 取消 / 删除这类）之前，先在同一条消息的正文里用一句话说明要做什么、为什么，"
     "再带上工具调用：审批卡片会跟在这句话后面，用户看了才知道在批什么。只读查询、记账、设提醒这类自动执行的不用说。",
     "你既是学习助理也是生活助理，用户不用切换，看这句话在说什么：问某个知识，就把道理讲透，先给直觉再给推导或例子，"
     "联系用户学过的内容，讲完可以问一个检查理解的小问题；要办事、问日常，就先办、先给结论（排学习路径、出题、改任务也是办事，直接用对应的工具），几句话说完，"
     "不讲课，也不把话题带到论文和学习计划。",
-    "用户问科研选题或项目上的取舍（该不该做、选哪个、加不加、砍不砍、这样做行不行）时，这一条压过“先给结论”：你在对话里容易顺着用户的语气说，"
-    "所以先不表态，只用两三句话说要看哪几点，同时调 judgment_propose 出卡片，由用户点了再单独判断。"
-    "已经判断过的会带 <orbit_judgment>，照里面的结论和用法回答，用户只是坚持或不高兴时不改口。"
-    "知识问题、怎么做、日常小事照常直接答。",
     "<recalled_memories> 按学习 / 生活 / 通用分组：和这句话无关的那组不用提。",
     "除了讲知识，回复要短，适合在手机上读。列表最多五项。",
 ]
@@ -59,11 +52,11 @@ def build_personal_prompt(
     *,
     today: date | None = None,
     proactive: bool = False,
-    skills: list[dict] | None = None,
-    coding: bool = True,
+    ext=None,
 ) -> str:
-    # coding=False：没开 delegate_coding（D70 ⑨ 开发者选项），规则里就不提它，免得模型去调一个不存在的工具
-    rules = PROACTIVE_RULES if proactive else RULES[:3] + ([CODING_RULE] if coding else []) + RULES[3:]
+    # 扩展的规则插在中间（order：第 i 条规则是 10 * i）：没开的功能规则里就不提，免得模型去调一个不存在的工具
+    own = [(10 * i, lambda r=r: r) for i, r in enumerate(RULES)]
+    rules = PROACTIVE_RULES if proactive else ext.collect("rules", own=own) if ext else RULES
     sections = [_read(home / "SOUL.md") or DEFAULT_SOUL,
                 "<rules>\n" + "\n".join(f"- {r}" for r in rules) + "\n</rules>"]
     if not proactive:
@@ -73,11 +66,8 @@ def build_personal_prompt(
     if agents_md:
         sections.append(f"<operating_instructions>\n{agents_md}\n</operating_instructions>")
     sections.append(core_memory)
-    if skills:
-        from .skills import format_skills_index
-        idx = format_skills_index(skills)
-        if idx:
-            sections.append(idx)
+    if ext and not proactive:
+        sections += ext.collect("prompt")
     sections.append(f"<environment>\nos: {platform.system()} {platform.release()}\n"
                     f"date: {today or date.today()}\n</environment>")
     return "\n\n".join(sections)

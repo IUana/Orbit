@@ -14,7 +14,7 @@ from myagent.personal.telemetry import (
     TRACE_ID,
     Tracer,
     setup_structured_logging,
-    silence_lark_console_logger,
+    mute_console,
 )
 from myagent.tools import Tool, ToolError, params
 
@@ -45,7 +45,7 @@ def test_structured_logging_writes_jsonl_silences_httpx_and_lark_stdout():
 
         try:
             log_path = setup_structured_logging(home)
-            silence_lark_console_logger()
+            mute_console("Lark")
             assert all(type(h) is not logging.StreamHandler for h in lark_logger.handlers)
 
             tracer = Tracer(home / "logs" / "traces.jsonl", FakeClock(datetime(2026, 12, 5, 23, 0)))
@@ -114,7 +114,7 @@ def test_gateway_spawn_captures_background_exceptions_into_trace():
         async def fail_bg():
             raise RuntimeError("bg boom")
 
-        task = gw._spawn(fail_bg(), name="unit-fail")
+        task = gw.spawn(fail_bg(), name="unit-fail")
         await asyncio.gather(task, return_exceptions=True)
         await asyncio.sleep(0)
 
@@ -159,7 +159,7 @@ def test_heartbeat_session_rotates_when_oversized():
         hb_path.parent.mkdir(parents=True, exist_ok=True)
         hb_path.write_text("x" * (130 * 1024) + "\n", encoding="utf-8")
 
-        await gw._run_job(hb)
+        await gw.jobs.run(hb)
         old_path = gw.cfg.home / "cron" / "heartbeat.jsonl.old"
         assert old_path.is_file() and old_path.stat().st_size >= 130 * 1024
         assert hb_path.is_file() and hb_path.stat().st_size < 10 * 1024

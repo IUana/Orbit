@@ -71,7 +71,7 @@ def test_buttons_equal_memory_commands():
             msg = {"type": "memory_action", "action": action, "id": mid, "req": 7, **view}
             if arg is not None:
                 msg["arg"] = arg
-            return asyncio.run(gw.memory_request(msg))
+            return asyncio.run(gw.request(msg))
         res = act("disable", fid, tab="facts")
         assert res["req"] == 7 and "已停用" in res["text"] and fid not in [x["id"] for x in res["items"]]
         res = act("enable", fid, tab="facts", show="disabled")
@@ -92,12 +92,12 @@ def test_buttons_equal_memory_commands():
         res = act("decision_retract", did, tab="decisions")
         assert "已撤回" in res["text"] and res["items"] == []
         assert act("decision_retract", did, tab="decisions")["type"] == "error"          # 撤回过的不能再撤
-        view = asyncio.run(gw.memory_request({"type": "memory_overview", "tab": "decisions", "show": "disabled"}))
+        view = asyncio.run(gw.request({"type": "memory_overview", "tab": "decisions", "show": "disabled"}))
         assert view["items"][0]["status"] == "retracted"
         assert act("edit", fid, tab="facts")["type"] == "error"
         assert act("disable", None, tab="facts")["type"] == "error"
         assert act("rm", fid)["type"] == "error"
-        assert asyncio.run(gw.memory_request({"type": "memory_overview", "tab": "nope"}))["type"] == "error"
+        assert asyncio.run(gw.request({"type": "memory_overview", "tab": "nope"}))["type"] == "error"
 
 
 def test_graph_shows_four_layers_and_only_recorded_evidence(tmp_path):
@@ -111,7 +111,7 @@ def test_graph_shows_four_layers_and_only_recorded_evidence(tmp_path):
         apply_dream_proposal(store, clock)
         store.disable(old)
         before = store.db.total_changes
-        g = asyncio.run(gw.memory_request({"type": "memory_graph", "req": 3}))
+        g = asyncio.run(gw.request({"type": "memory_graph", "req": 3}))
         assert store.db.total_changes == before and g["req"] == 3                        # 只读
         assert [x["id"] for x in g["layers"]] == ["core", "reflection", "fact", "episode"]
         nodes = {n["id"]: n for n in g["nodes"]}

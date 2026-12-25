@@ -67,7 +67,7 @@ class OfflineTravel:
     """差旅数据源的离线替身：只有北京↔上海的车次，别的都查不到。防呆测试测的是解析和兜底，不测外部服务。"""
 
     def __init__(self):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         self.SourceError = SourceError
         self.hotel_price_source = "未接入"
 
@@ -121,8 +121,8 @@ def build(workdir: Path, llm, approvals: list[str]):
     cfg = Config(home=workdir / "home", vault=workdir / "vault")
     cfg.home.mkdir(parents=True, exist_ok=True)
     channel = FakeChannel("fake", approvals)
-    gw = Gateway(cfg, llm, memory, clock, {"fake": channel}, arxiv=False, quarantine_llm=llm, travel_llm=llm,
-                 travel_sources=OfflineTravel())
+    gw = Gateway(cfg, llm, memory, clock, {"fake": channel}, quarantine_llm=llm,
+                 ext_opts={"travel": {"llm": llm, "sources": OfflineTravel()}})
     channel.gateway = gw
     return gw, channel
 
@@ -148,7 +148,7 @@ def _tool_trace(gw) -> list[dict]:
 
 
 def _state(gw) -> dict:
-    from myagent.personal.vault.playbooks import has_active_interview
+    from myagent.extensions.review.playbooks import has_active_interview
     db = gw.memory.store.db
     kv = {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT key, value FROM kv")}
     jobs = [j for j in gw.scheduler.jobs.values() if not j.builtin]

@@ -22,17 +22,16 @@ def test_history_items_show_what_the_user_saw(tmp_path):
     script = [{"tool_calls": [call("c1", "ledger_add", amount=35, note="午饭")]}, "记好了：35 元午饭", "不客气"]
     gw, llm, memory, clock, chans = make_gateway(tmp_path, script)
     asyncio.run(say(gw, "午饭 35"))
-    gw.pending_notes.append("[主动消息 · morning · 12-14 07:30] ## 早报\n- 一篇论文")
-    gw._flush_notes()
+    gw.note("主动消息 · morning", "## 早报\n- 一篇论文")
     asyncio.run(say(gw, "谢谢"))
-    items = gw.history_request({"type": "history", "req": 7})
+    items = asyncio.run(gw.request({"type": "history", "req": 7}))
     assert items["req"] == 7 and items["more"] is False and items["session"] is None
     roles = [(i["role"], i["text"][:5]) for i in items["items"]]
     assert roles == [("user", "午饭 35"), ("assistant", "记好了：3"), ("proactive", "## 早报"), ("user", "谢谢"),
                      ("assistant", "不客气")]
     assert items["items"][1]["tools"] == ["ledger_add"] and items["items"][2]["source"] == "morning"
     assert all("<recall" not in i["text"] for i in items["items"])        # 用户原话，不带召回块
-    page = gw.history_request({"type": "history", "before": 3, "limit": 2})
+    page = asyncio.run(gw.request({"type": "history", "before": 3, "limit": 2}))
     assert [i["text"] for i in page["items"]] == ["记好了：35 元午饭", "## 早报\n- 一篇论文"] and page["more"]
 
 
@@ -47,11 +46,11 @@ def test_history_rejects_paths_and_lists_archived_sessions(tmp_path):
         await gw.memory.drain()
     asyncio.run(rotate())
     for bad in ("../memory.db", "CURRENT", "main-x.jsonl"):
-        assert gw.history_request({"type": "history", "session": bad})["type"] == "error"
-    sessions = gw.history_request({"type": "history_sessions"})["sessions"]
+        assert asyncio.run(gw.request({"type": "history", "session": bad}))["type"] == "error"
+    sessions = asyncio.run(gw.request({"type": "history_sessions"}))["sessions"]
     assert [s["name"] for s in sessions] == [old] and sessions[0]["title"] == "第一条消息"
     assert sessions[0]["end_ts"] >= sessions[0]["ts"] and sessions[0]["count"] == 1
-    got = gw.history_request({"type": "history", "session": old})
+    got = asyncio.run(gw.request({"type": "history", "session": old}))
     assert got["session"] == old and got["items"][0]["text"] == "第一条消息"
     assert hist.page([{"i": n} for n in range(120)])["start"] == 70
 
@@ -61,7 +60,7 @@ def test_feishu_turn_is_relayed_and_tagged(tmp_path):
     gw, llm, *_ = make_gateway(tmp_path, ["在的"], channels={"feishu": feishu, "local": local})
     asyncio.run(say(gw, "在吗", channel="feishu"))
     assert local.relayed == [("user", "在吗", "feishu"), ("assistant", "在的", "feishu")]
-    items = gw.history_request({"type": "history"})["items"]
+    items = asyncio.run(gw.request({"type": "history"}))["items"]
     assert [(i["role"], i.get("via")) for i in items] == [("user", "feishu"), ("assistant", "feishu")]
     assert all("via" not in m for m in llm.seen[0])                     # 渠道标记不进模型上下文
 
@@ -71,21 +70,21 @@ def test_tasks_page_overview_and_buttons(tmp_path):
     t = create_task(memory.store, clock, kind="trip", goal="去上海开会", space="life", status="active")
     asyncio.run(gw.actions.call("reminder_add", text="交作业", kind="once", at="2026-10-26T09:00"))
     create_task(memory.store, clock, kind="path", goal="学 RLHF", space="study", status="active", steps=[])
-    ov = asyncio.run(gw.tasks_request({"type": "tasks_overview", "req": 1}))
+    ov = asyncio.run(gw.request({"type": "tasks_overview", "req": 1}))
     assert ov["req"] == 1 and [x["goal"] for x in ov["tasks"]] == ["去上海开会"]
     assert [r["text"] for r in ov["reminders"]] == ["交作业"] and not ov["reminders"][0]["repeat"]
     assert ov["paths"][0]["goal"] == "学 RLHF" and ov["paths"][0]["total"] == 0
     assert all(r["id"] not in ("morning-brief", "heartbeat") for r in ov["reminders"])   # 内置任务不出现在任务页
-    done = asyncio.run(gw.tasks_request({"type": "tasks_update", "id": t["id"], "action": "done"}))
+    done = asyncio.run(gw.request({"type": "tasks_update", "id": t["id"], "action": "done"}))
     assert done["type"] == "tasks_result" and get_task(memory.store, t["id"])["status"] == "done" and not done["tasks"]
     rid = ov["reminders"][0]["id"]
-    out = asyncio.run(gw.tasks_request({"type": "tasks_cancel_reminder", "id": rid}))
+    out = asyncio.run(gw.request({"type": "tasks_cancel_reminder", "id": rid}))
     assert out["type"] == "tasks_result" and not out["reminders"] and rid not in gw.scheduler.jobs
-    bad = asyncio.run(gw.tasks_request({"type": "tasks_update", "id": t["id"], "action": "delete"}))
+    bad = asyncio.run(gw.request({"type": "tasks_update", "id": t["id"], "action": "delete"}))
     assert bad["type"] == "error"
-    perm = asyncio.run(gw.tasks_request({"type": "permission_set", "mode": "只读"}))
+    perm = asyncio.run(gw.request({"type": "permission_set", "mode": "只读"}))
     assert perm["mode"] == "readonly" and gw.status_snapshot()["permission_label"] == "只读"
-    assert asyncio.run(gw.tasks_request({"type": "permission_set", "mode": "全部自动"}))["type"] == "error"
+    assert asyncio.run(gw.request({"type": "permission_set", "mode": "全部自动"}))["type"] == "error"
 
 
 def test_command_catalog_hides_disabled_modules(tmp_path):
@@ -97,9 +96,8 @@ def test_command_catalog_hides_disabled_modules(tmp_path):
 def test_brief_only_sessions_are_listed_with_their_sources(tmp_path):
     """只有早报 / 晚间消息、用户没说过话的会话也要能在侧栏翻到（以前被跳过，那几天的早报就看不到了）。"""
     gw, llm, memory, clock, chans = make_gateway(tmp_path, ["好的"])
-    gw.pending_notes += ["[主动消息 · morning · 12-03 07:30] ## 早报", "[主动消息 · evening · 12-03 21:30] 今天怎么样？",
-                         "[主动消息 · morning · 12-04 07:30] ## 早报"]
-    gw._flush_notes()
+    for kind, text in (("morning", "## 早报"), ("evening", "今天怎么样？"), ("morning", "## 早报")):
+        gw.note(f"主动消息 · {kind}", text)
     brief_only = gw.main_agent().session.path.name
     clock.advance(seconds=5)
 
@@ -109,7 +107,7 @@ def test_brief_only_sessions_are_listed_with_their_sources(tmp_path):
     asyncio.run(rotate())
     clock.advance(seconds=5)
     asyncio.run(say(gw, "你好"))
-    s = gw.history_request({"type": "history_sessions"})["sessions"]
+    s = asyncio.run(gw.request({"type": "history_sessions"}))["sessions"]
     assert [x["name"] for x in s] == [brief_only]
     assert s[0]["title"] == "" and s[0]["sources"] == ["morning", "evening"] and s[0]["count"] == 0
 
@@ -118,7 +116,7 @@ def test_home_digest_puts_both_sides_together_and_is_read_only(tmp_path):
     """D79：顶栏摘要学习和生活放在一起。学习说复习和目标，生活说提醒、行程和花销；没有内容就是空的。"""
     from myagent.personal.tasks import create_task
     gw, _, memory, clock, _ = make_gateway(tmp_path, [])
-    ask = lambda: asyncio.run(gw.tasks_request({"type": "home", "req": 1}))
+    ask = lambda: asyncio.run(gw.request({"type": "home", "req": 1}))
     assert ask() == {"type": "home", "items": [], "req": 1}
     store = memory.store
     with store.db:

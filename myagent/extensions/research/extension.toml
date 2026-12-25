@@ -1,0 +1,11 @@
+title = "科研跟踪"
+description = "每周按你的科研目标查一轮新论文，对照研究卡片和你做决定的前提，重合或前提变了就告诉你"
+unlisted = "on"
+
+[names]
+goal = "目标跟踪"
+"goal:*" = "跟踪科研目标 {name}"
+goal-weekly = "每周目标跟踪"
+goal-run = "科研跟踪"
+goal-alert = "目标告警"
+"research_*" = "改研究卡片"

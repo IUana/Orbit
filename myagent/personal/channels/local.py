@@ -5,21 +5,19 @@
                    · stop · status · shutdown · ping
                    · settings_get · settings_set{changes} · config_file_get{name} · config_file_set{name, text}
                      · wizard_state · wizard_test_chat{provider, api_key, model?, base_url?} · wizard_test_embedding{同上}
-                     · wizard_save_models{chat, embedding?} · wizard_modules{modules} · wizard_profile{answers, confirm, keywords?}
-                     · wizard_test_feishu{app_id, app_secret} · wizard_save_feishu{同上} · wizard_feishu_pair · wizard_feishu_status
+                     · wizard_save_models{chat, embedding?} · wizard_modules{modules} · wizard_profile{answers, confirm, extra?}
                      · wizard_finish · kb_overview · kb_spot{id} · kb_graph
                      · profile_overview · profile_spot{id} · profile_calendar（D70：都可带 req，回复原样带回）
                      · home（D79）· memory_graph（D78）· trace_overview{show, routine, limit} · trace_detail{id}（D82），都只读
-    网关 → 客户端：welcome{name, commands, status, features} · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
+    网关 → 客户端：welcome{name, status, features, commands, extensions, names} · catalog{commands, extensions, names}（开关扩展之后） · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
                    · queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
-                   · card_result{card, text} · proactive{text, source, mirror} · input_returned{texts}（中断后退回输入框）
-                   · notice{text} · status{...} · error{text} · bye
-                   · settings{env_file, groups, missing, files} · settings_result{changed, restart, overridden}
-                   · config_file{name, exists, text, label, restart} · config_file_result{name, restart}
-                   · wizard{step, done, missing, providers, modules, feishu_configured, profile_done, questions}
+                   · card_result{card, text} · proactive{text, source, mirror, via?}（mirror：已经发到 via 那个渠道，这里是副本）· input_returned{texts}（中断后退回输入框）
+                   · status{...} · error{text} · bye
+                   · settings{env_file, groups, extensions, missing, files} · settings_result{changed, applied, later, restart, overridden}（later：正在跑的这轮结束后生效）
+                   · config_file{name, exists, text, label} · config_file_result{name}
+                   · wizard{step, done, missing, providers, extensions, profile_done, questions, extra_questions}
                    · wizard_test{what, ok, models?, dim?, error?} · wizard_saved{changed, restart, overridden} · wizard_profile{...}
-                   · wizard_pair{running, code?, expires_at?, ttl?, hint?, bound?, pairing?}
                    · kb_overview{root, exists, counts, spots} · kb_spot{id, title, level, retention, text, events} · kb_graph{nodes, edges}
                    · profile_overview{core, study, life, visibility} · profile_spot{events, prereqs} · profile_calendar{configured, days, error?}（D76，只读）
                    · home{items} · memory_graph{layers, spaces, nodes, links}（D78，只读）
@@ -43,6 +41,8 @@ import secrets
 import time
 from pathlib import Path
 
+from .. import names
+from ..card_actions import describe
 from . import Inbound
 
 log = logging.getLogger("myagent.local")
@@ -52,11 +52,21 @@ FEATURES = ["if_busy"]      # 客户端据此判断能不能让用户选“打�
 MAX_LINE = 1 << 20
 HELLO_TIMEOUT = 5.0
 FORWARD_EVENTS = {"delta", "tool_start", "tool_progress", "tool_end", "compaction"}
-SETTINGS_REQUESTS = {"settings_get", "settings_set", "config_file_get", "config_file_set"}   # D70 设置页 / 向导
 
 
 def state_path(home: Path) -> Path:
     return Path(home) / "gateway.json"
+
+
+async def _persist(fn):
+    """改名或删除状态文件。orbit start / stop 每 0.3 秒读它一次，正好撞上时 Windows 会拒绝：等一下再试。
+    以前撞上就算了，文件留在那里，orbit stop 会白等 20 秒（2026-12-25 冒烟时发现）。"""
+    for _ in range(20):
+        try:
+            return fn()
+        except PermissionError:
+            await asyncio.sleep(0.05)
+    return fn()
 
 
 def _dump(obj) -> bytes:
@@ -89,52 +99,6 @@ def card_parts(card: dict) -> tuple[str, str, list[dict]]:
 
     walk(card.get("elements") or [])
     return title, "\n\n".join(b for b in body if b), buttons
-
-
-def describe_card_result(value: dict, res) -> str:
-    """按钮执行结果 → 给用户看的一句话。"""
-    kind, action = value.get("kind"), value.get("action")
-    if res is None:
-        return "找不到这份草稿（可能已经处理过或过期了）。"
-    if isinstance(res, dict) and "discarded" in res:
-        return "已丢弃。" if res["discarded"] else "这份草稿已经处理过了。"
-    if kind == "vault_preview" and value.get("preview_type") == "skill":
-        return f"Skill 已{'启用' if action == 'accept' else '暂不启用'}。"
-    if kind == "vault_preview" and isinstance(res, dict):
-        if res.get("written"):
-            return f"已写入 Vault：{res.get('rel_path') or res.get('path')}"
-        reason = {"no_vault": "没有配置 PA_VAULT", "discarded": "草稿已被丢弃",
-                  "not_reviewable": "不是可复习的概念"}.get(res.get("reason"), res.get("reason") or "未知原因")
-        return f"没有写入（{reason}）。"
-    if kind == "config_undo" and isinstance(res, dict):
-        if res.get("undone"):
-            return f"已撤销：{res['label']}改回 {res['value']}。"
-        return f"{res.get('label', '这项设置')}之后又改过了，没有撤销。"
-    if kind == "suggestion" and isinstance(res, dict):
-        return f"好，开始：{res['command']}" if res.get("suggestion") == "accepted" else "好，这几天不再提。"
-    if kind == "path_preview" and isinstance(res, dict):
-        from ..vault.paths import describe_commit
-        return describe_commit(res)
-    if kind == "goal_preview" and isinstance(res, dict):
-        if res.get("id"):
-            return f"目标已开始：{res['id']} {res.get('goal', '')}"
-        return f"没有建成目标（{res.get('reason') or '已经处理过了'}）。"
-    if kind == "decision_preview" and isinstance(res, dict):
-        if res.get("id"):
-            return f"已记下决定 #{res['id']}：{res.get('conclusion', '')}"
-        return "这份决定预览已经处理过了。"
-    if kind == "judgment_mark" and isinstance(res, dict):
-        return res["text"]
-    if kind == "judgment_preview" and isinstance(res, dict):
-        from ..judgments import describe_start
-        return describe_start(res)
-    if kind == "trip_preview" and isinstance(res, dict):
-        return f"已存为行程 {res.get('id', '')}：{res.get('goal', '')}".rstrip("：")
-    if kind == "dream_proposal" and isinstance(res, dict):
-        return f"已采纳 {res.get('count', 0)} 条画像提议，下一轮对话生效。"
-    if kind == "brief_feedback":
-        return "已记录反馈。"
-    return "已处理。"
 
 
 class LocalConn:
@@ -287,7 +251,7 @@ class LocalServer:
         path = state_path(self.home)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state), encoding="utf-8")
-        tmp.replace(path)
+        await _persist(lambda: tmp.replace(path))
         log.info("本机渠道已监听 127.0.0.1:%d", self.port)
 
     async def stop(self):
@@ -300,7 +264,7 @@ class LocalServer:
         path = state_path(self.home)
         try:   # 只删自己写的那份：别把新起的网关的状态文件删掉
             if path.is_file() and json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
-                path.unlink()
+                await _persist(path.unlink)
         except (OSError, ValueError):
             pass
 
@@ -314,10 +278,11 @@ class LocalServer:
                 c.write(obj)
                 await c.flush()
 
+    one_click_cards = True    # 一张卡只能点一次：按钮之间各管各的那种卡片（晚间的疑问、预测对账）不往这里发
     labels_source = True      # send 可以带来源：客户端据此写“判断”还是“提醒”
 
     async def send(self, text, source: str = "direct"):
-        """网关把 local 当作主动消息的投递渠道（没配飞书）时走这里。"""
+        """网关把 local 当作主动消息的投递渠道（没有手机入口）时走这里。"""
         if not any(c.client == "tui" for c in self._live()):
             raise RuntimeError("没有在线的 CLI 客户端")
         await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": False})
@@ -325,20 +290,18 @@ class LocalServer:
     async def reply(self, text):   # 不会被当作 origin 用；保留接口完整
         await self.send(text)
 
-    async def mirror(self, text: str, source: str):
-        """主动消息已经发到飞书：CLI 在线时同步显示一份（D55 ⑤），不占配额、不报错。"""
-        await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": True})
+    async def mirror(self, text: str, source: str, *, via: str):
+        """主动消息已经发到手机：CLI 在线时同步显示一份（D55 ⑤），不占配额、不报错。"""
+        await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": True, "via": via})
 
     async def relay(self, role: str, text: str, via: str):
-        """D71 ⑤：别的渠道（飞书）上的一轮对话转给本机交互客户端：桌面端显示成带“飞书”标签的气泡，
+        """D71 ⑤：手机上的一轮对话转给本机交互客户端：桌面端的气泡带渠道标签，
         TUI 只显示一行提示（D55 ⑤ 的行为不变）。不转流式片段，只转用户原话和最终回复。"""
         await self._broadcast({"type": "relay", "role": role, "text": text, "via": via})
 
-    async def notice(self, text: str, *, exclude: str | None = None):
-        await self._broadcast({"type": "notice", "text": text}, exclude=exclude)
-
-    async def push_status(self):
-        await self._broadcast({"type": "status", **self.gateway.status_snapshot()})
+    async def catalog(self, info: dict):
+        """开关扩展之后：命令补全、桌面端的侧栏和页面跟着变，不用重连。"""
+        await self._broadcast({"type": "catalog", **info})
 
     # ---------- 连接处理 ----------
     def _prune(self):
@@ -366,7 +329,7 @@ class LocalServer:
             writer.close()
             return
         if gw.coder_running():
-            writer.write(_dump({"type": "error", "text": "coding sub-agent 正在运行，暂不接受新连接（审批请在飞书或原来的窗口里处理）"}))
+            writer.write(_dump({"type": "error", "text": "coding sub-agent 正在运行，暂不接受新连接（审批请在手机或原来的窗口里处理）"}))
             await _safe_drain(writer)
             writer.close()
             return
@@ -377,8 +340,8 @@ class LocalServer:
         conn = LocalConn(self, name, writer, "tui" if hello.get("client") in ("tui", "desktop") else "cmd")
         self.conns[name] = conn
         gw.channels[name] = conn
-        conn.write({"type": "welcome", "name": name, "proto": PROTO, "commands": gw.command_catalog(), "features": FEATURES,
-                    "status": gw.status_snapshot()})
+        conn.write({"type": "welcome", "name": name, "proto": PROTO, "features": FEATURES,
+                    "status": gw.status_snapshot(), **gw.catalog()})
         await conn.flush()
         try:
             while not conn.closed:
@@ -398,12 +361,8 @@ class LocalServer:
             conn.close()
             self._prune()
 
-    async def _reply_profile(self, conn: LocalConn, msg: dict):
-        conn.write(await self.gateway.profile_request(msg))
-        await conn.flush()
-
-    async def _reply_trace(self, conn: LocalConn, msg: dict):
-        conn.write(await self.gateway.trace_request(msg))
+    async def _reply(self, conn: LocalConn, msg: dict):
+        conn.write(await self.gateway.request(msg))
         await conn.flush()
 
     async def _dispatch(self, conn: LocalConn, msg: dict):
@@ -414,7 +373,7 @@ class LocalServer:
             if not text:
                 return
             if not text.startswith("/") and gw.busy() and gw.origin != conn.name:
-                where = "飞书上" if gw.origin == "feishu" else "另一个窗口里"
+                where = "另一个窗口里" if gw.origin.startswith("local") else f"{names.table().get(gw.origin, gw.origin)}上"
                 conn.write({"type": "error", "text": f"{where}有任务在运行，等它结束再发（斜杠命令不受影响）"})
                 await conn.flush()
                 return
@@ -430,7 +389,7 @@ class LocalServer:
                 text = "这张卡片已经处理过了（或者网关重启过）。可以改用卡片里提示的 confirm / discard 命令。"
             else:
                 try:
-                    text = describe_card_result(value, gw.on_card_action(value))
+                    text = describe(gw.on_card_action(value))
                 except Exception as e:      # 比如草稿已被清理：告诉用户，连接不断
                     log.exception("处理卡片按钮失败：%s", value)
                     text = f"处理失败：{e}"
@@ -449,40 +408,11 @@ class LocalServer:
         elif kind == "ping":
             conn.write({"type": "pong"})
             await conn.flush()
-        elif kind in SETTINGS_REQUESTS:
-            conn.write(gw.settings_request(msg))
-            await conn.flush()
-        elif isinstance(kind, str) and kind.startswith("kb_"):
-            conn.write(gw.kb_request(msg))
-            await conn.flush()
-        elif kind in ("history", "history_sessions"):
-            conn.write(gw.history_request(msg))
-            await conn.flush()
-        elif isinstance(kind, str) and (kind.startswith("tasks_") or kind in ("permission_set", "home")):
-            conn.write(await gw.tasks_request(msg))
-            await conn.flush()
-        elif kind in ("goals_overview", "goal_detail", "goal_action"):     # D73 ⑰ 目标页
-            conn.write(await gw.goals_request(msg))
-            await conn.flush()
-        elif kind in ("judgments_overview", "judgment_detail", "judgment_action"):         # D81 ⑭ 判断页
-            conn.write(gw.judgments_request(msg))
-            await conn.flush()
-        elif kind in ("trace_overview", "trace_detail"):                                   # D82 执行轨迹页（只读）
-            conn.spawn(self._reply_trace(conn, msg))         # 要读几 MB 的轨迹文件：另起任务，不挡后面的消息
-        elif kind in ("memory_overview", "memory_action", "memory_refs", "memory_graph"):                  # D74 ④⑦ 记忆页、对话里的记忆引用
-            conn.write(await gw.memory_request(msg))
-            await conn.flush()
-        elif kind in ("profile_overview", "profile_spot"):                                 # D76 我的画像（只读）
-            conn.write(await gw.profile_request(msg))
-            await conn.flush()
-        elif kind == "profile_calendar":      # 要下载日历：另起任务，不挡这条连接后面的消息（比如用户正要发话）
-            conn.spawn(self._reply_profile(conn, msg))
-        elif kind in ("labels_overview", "labels_set", "labels_undo", "labels_batch"):     # D74 A3 论文标注页
-            conn.write(await gw.labels_request(msg))
-            await conn.flush()
-        elif isinstance(kind, str) and kind.startswith("wizard_"):
-            conn.write(await gw.wizard_request(msg))
-            await conn.flush()
+        elif gw.page(kind):                   # 各个页面，底座的和扩展的都走这里（D83）
+            if gw.slow(kind):      # 要联网或读大文件：另起任务，不挡这条连接后面的消息（比如用户正要发话）
+                conn.spawn(self._reply(conn, msg))
+            else:
+                await self._reply(conn, msg)
         elif msg.get("req") is not None:      # 等着回复的请求不能默默丢掉：页面会一直等到超时（12-23，页面比网关新）
             conn.write({"type": "error", "req": msg["req"], "text": f"正在运行的网关不认识这个请求（{kind}），多半是更新后还没重启，重启网关再试"})
             await conn.flush()

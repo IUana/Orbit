@@ -1,28 +1,26 @@
 """首启向导的后端（D70 ②④⑦）：厂商预设、测通、保存模型配置、模块勾选、画像问题、完成标记。
 
 全部做成网关的本机渠道接口（`wizard_*` 消息），Tauri 壳、TUI 或别的前端只负责画界面。
-向导的顺序：模型（必填，保存后要重启网关）→ 模块 → 画像（可跳过）→ 飞书（可选，P1b 配对码）→ 完成。
+向导的顺序：模型（必填，保存后要重启网关）→ 功能 → 画像（可跳过，开着的扩展可以多问一句）→ 完成（开着的扩展可以在这页放自己的设置步骤）。
 
 几条取舍：
 - 厂商预设只写接口地址和向量模型名；对话模型从厂商的 /models 列表里让用户选，不写死模型名（各家改名很快）。
 - 没有 embedding 接口的厂商（DeepSeek、Kimi、星辰）要再选一个向量厂商、多填一个 key（D70 用户定的“按厂商分流”）。
 - 测通只在用户点“测试”时发请求，用的是用户刚填的 key，结果不落盘；保存走 settings.update（整体校验、写 PA_HOME/.env）。
-- 画像只拼用户原话（profile.draft_from_answers，不调模型，不变量 3）；论文关键词直接写进 sources.toml，
-  只在文件还不存在时写（已有的配置交给设置页编辑，向导不覆盖）。
+- 画像只拼用户原话（profile.draft_from_answers，不调模型，不变量 3）。
 """
 import asyncio
-import json
 import re
 from dataclasses import dataclass
 
-from .modules import MODULES
-from .modules import parse as parse_modules
+from .modules import MODULES, dump
 from .profile import ONBOARDING_QUESTIONS, draft_from_answers
-from .settings import Settings, SettingsError
+from .settings import FIELDS, Settings, SettingsError
 
 TEST_TIMEOUT = 20.0
 _DONE_KEY = "onboarding_done"
 _GREETED_KEY = "onboarding_greeted"
+_MODULES_KEY = "modules_default_checked"
 # 首次见面的开场白（D72，对标 Duet 的对话式开场；向导本身仍是弹窗，D71 ②）
 GREETING = ("你好，我是 Orbit。把需要长期跟进的研究或生活事务交给我，我会在授权范围内安静运转、沉淀脉络，"
             "只在真正需要你做取舍的时候提醒你。今天，想先从哪一件事开始？")
@@ -127,34 +125,9 @@ async def test_embedding(provider: str, api_key: str, model: str = "", base_url:
     return {"ok": True, "dim": len(res.data[0].embedding), "model": model}
 
 
-FEISHU_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
-
-
-def _post_json(url: str, payload: dict) -> dict:
-    import urllib.request
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                 headers={"Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(req, timeout=TEST_TIMEOUT) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-async def test_feishu(app_id: str, app_secret: str, *, post=None) -> dict:
-    """用 App ID / Secret 换一次 tenant_access_token：换得到说明凭据对。token 本身不保存、不返回。"""
-    if not app_id.strip() or not app_secret.strip():
-        raise SettingsError("要填 App ID 和 App Secret")
-    try:
-        data = await asyncio.to_thread(post or _post_json, FEISHU_TOKEN_URL,
-                                       {"app_id": app_id.strip(), "app_secret": app_secret.strip()})
-    except Exception as e:
-        return {"ok": False, "error": brief_error(e)}
-    if data.get("code") == 0 and data.get("tenant_access_token"):
-        return {"ok": True}
-    return {"ok": False, "error": f"飞书返回 {data.get('code')}：{str(data.get('msg') or '')[:120]}"}
-
-
 def save_models(settings: Settings, chat: dict, embedding: dict | None = None) -> dict:
     """chat = {provider, api_key, model, base_url?}；embedding 不给就沿用对话厂商（它得有向量模型）。
-    后台 / 隔离分读模型清空，回退到对话模型（llm.py 的回退规则），向导里不让用户操心这两组。"""
+    另配的模型（后台、隔离分读、扩展自己的）都清空，回退到对话模型（llm.py 的回退规则），向导里不让用户操心这些。"""
     url = _endpoint(chat.get("provider", ""), chat.get("base_url"))
     if not str(chat.get("model") or "").strip():
         raise SettingsError("要选一个对话模型")
@@ -165,12 +138,10 @@ def save_models(settings: Settings, chat: dict, embedding: dict | None = None) -
         raise SettingsError(f"{BY_ID[chat['provider']].name if chat.get('provider') in BY_ID else '这家'}没有向量模型："
                             "再选一个向量厂商（比如硅基流动或通义）并填它的 Key")
     changes = {
+        **{f.key: "" for f in FIELDS if re.search(r"_LLM_(BASE_URL|MODEL_ID|API_KEY)$", f.key)},
         "LLM_BASE_URL": url, "LLM_MODEL_ID": str(chat["model"]).strip(), "LLM_API_KEY": str(chat.get("api_key") or ""),
         "EMB_BASE_URL": _endpoint(emb.get("provider") or "custom", emb.get("base_url")), "EMB_MODEL_ID": emb_model,
         "EMB_API_KEY": str(emb.get("api_key") or ""),
-        "BG_LLM_BASE_URL": "", "BG_LLM_MODEL_ID": "", "BG_LLM_API_KEY": "",
-        "QUARANTINE_LLM_BASE_URL": "", "QUARANTINE_LLM_MODEL_ID": "", "QUARANTINE_LLM_API_KEY": "",
-        "REVIEW_LLM_BASE_URL": "", "REVIEW_LLM_MODEL_ID": "", "REVIEW_LLM_API_KEY": "",
     }
     for key in ("LLM_API_KEY", "EMB_API_KEY"):
         if not changes[key].strip():
@@ -179,7 +150,7 @@ def save_models(settings: Settings, chat: dict, embedding: dict | None = None) -
 
 
 def set_modules(settings: Settings, modules: list[str]) -> dict:
-    return settings.update({"PA_MODULES": ",".join(modules) or ","})
+    return settings.update({"PA_MODULES": ",".join(modules) or ","})       # 一个都没勾也要传：空值是“恢复默认”
 
 
 def _form_prompt(prompt: str) -> tuple[str, str]:
@@ -216,47 +187,45 @@ def profile_submit(store, clock, answers: dict, *, confirm: bool) -> dict:
     return {"committed": True, "draft": draft}
 
 
-def write_paper_keywords(settings: Settings, keywords: list[str]) -> dict:
-    """论文早报的关键词：只在 sources.toml 还不存在时写，已有的交给设置页编辑。"""
-    kws = [k.strip() for k in keywords if str(k).strip()]
-    if not kws:
-        return {"written": False}
-    if (settings.home / "sources.toml").is_file():
-        return {"written": False, "reason": "已有 sources.toml，请在设置页里编辑关键词"}
-    text = "[arxiv]\nkeywords = [" + ", ".join(json.dumps(k, ensure_ascii=False) for k in kws) + "]\n"
-    settings.write_file("sources.toml", text)
-    return {"written": True, "keywords": kws}
-
-
 def state(settings: Settings, store) -> dict:
     """向导该停在哪一步。前端每次打开都先问这个；done 之后不再自动弹向导。"""
     missing = settings.missing()
-    env = settings.view()["groups"]
+    view = settings.view()
 
     def value(group, key):
-        return next((f for f in env[group]["fields"] if f["key"] == key), {})
-    modules_field = value("modules", "PA_MODULES")
-    feishu = value("feishu", "FEISHU_APP_ID").get("set") and value("feishu", "FEISHU_APP_SECRET").get("set")
+        return next((f for f in view["groups"][group]["fields"] if f["key"] == key), {})
     profile_done = any((store.block(b) or {}).get("value") for b in ("user_profile", "current_focus"))
     done = bool(store.kv_get(_DONE_KEY))
     if missing:
         step = "models"
     elif done:
         step = "done"
-    elif modules_field.get("source") == "default":      # 还没勾过模块（全开是默认值，不等于用户选了全开）
+    elif value("modules", "PA_MODULES").get("source") == "default":      # 还没勾过要哪些功能
         step = "modules"
     elif not profile_done:
         step = "profile"                                 # 可以跳过：前端直接调 wizard_finish
     else:
         step = "finish"
     return {"step": step, "done": done, "missing": missing, "providers": provider_list(),
-            "modules": {"available": MODULES, "enabled": sorted(parse_modules(modules_field.get("value")))},
-            "feishu_configured": bool(feishu), "profile_done": profile_done, "questions": profile_questions()}
+            "extensions": [{k: v for k, v in x.items() if k != "fields"} for x in view["extensions"]],
+            "profile_done": profile_done, "questions": profile_questions()}
 
 
-def finish(store, clock) -> dict:
+def finish(store, clock):
     store.kv_set(_DONE_KEY, {"at": clock.time()})
-    return {"done": True}
+
+
+def keep_old_modules(settings: Settings, store, clock) -> bool:
+    """D83 ⑥：没设置过功能模块时，以前是全开，现在只开官方的。用过旧版的人保持全开：把名单写下来。返回写了没有。
+    只在升级后第一次启动时判断一次。以后库里总会有用过的痕迹，就分不出是老用户还是默认开着用起来的新用户了。"""
+    if store.kv_get(_MODULES_KEY):
+        return False
+    used = store.kv_get(_DONE_KEY) or store.db.execute("SELECT 1 FROM llm_usage LIMIT 1").fetchone()
+    old = bool(used) and not settings.environ.get("PA_MODULES")
+    if old:
+        settings.update({"PA_MODULES": dump(MODULES)})
+    store.kv_set(_MODULES_KEY, {"at": clock.time(), "kept_all": old})
+    return old
 
 
 def greet_once(store, clock, session) -> bool:

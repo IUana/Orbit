@@ -390,7 +390,7 @@ def test_tool_cards_wait_for_the_reply_and_commands_too(tmp_path):
         async def fake_spot(arg, *, channel=None):
             await gw._emit_card(gw.channels[channel], _card("Spot"), "文字版")
             return "已生成 Spot 预览"
-        gw._spot_command = fake_spot
+        gw.ext.loaded["learning"].commands["/沉淀"] = lambda arg, channel: fake_spot(arg, channel=channel)
         await c.send({"type": "input", "text": "/沉淀 RAG"})
         assert await _order(c, "card") == ["reply", "card"]
         await c.close()
@@ -446,7 +446,7 @@ def test_words_before_approval_arrive_first_and_reach_feishu_card(tmp_path):
         await shutdown(gw, task)
     asyncio.run(main())
 
-    from myagent.personal.channels.feishu import FeishuChannel
+    from myagent.extensions.feishu.channel import FeishuChannel
     ch = FeishuChannel.__new__(FeishuChannel)
     sent = []
 

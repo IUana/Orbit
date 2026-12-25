@@ -52,14 +52,6 @@ CREATE TABLE IF NOT EXISTS memory_denials(
   space TEXT, reason TEXT, created_at REAL NOT NULL, hits INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS concepts(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL,
-  mastery REAL NOT NULL DEFAULT 0.5, last_seen REAL NOT NULL, evidence TEXT NOT NULL DEFAULT '[]'
-);
-CREATE TABLE IF NOT EXISTS concept_edges(
-  src INTEGER NOT NULL, dst INTEGER NOT NULL, rel TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '[]',
-  PRIMARY KEY(src, dst, rel)
-);
 
 -- 第二阶段：Vault 索引（W4）
 CREATE TABLE IF NOT EXISTS notes(
@@ -787,20 +779,6 @@ class MemoryStore:
         r = self.db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         return self._item_row(r) if r else None
 
-    def list_items(self, sources=None, since: float | None = None, limit: int = 100) -> list[dict]:
-        clauses, args = [], []
-        if sources:
-            srcs = tuple(sources)
-            clauses.append(f"source IN ({','.join('?' * len(srcs))})")
-            args.extend(srcs)
-        if since is not None:
-            clauses.append("fetched_at >= ?")
-            args.append(float(since))
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        sql = f"SELECT * FROM items{where} ORDER BY published DESC, id DESC LIMIT ?"
-        args.append(int(limit))
-        return [self._item_row(r) for r in self.db.execute(sql, args)]
-
     def _bump_weight(self, source_key: str, delta: float) -> float:
         row = self.db.execute("SELECT weight FROM source_weights WHERE source_key = ?", (source_key,)).fetchone()
         cur = float(row["weight"]) if row else 1.0
@@ -847,10 +825,6 @@ class MemoryStore:
             d = self._item_row(r)
             rows.append(d)
         return rows
-
-    def get_source_weight(self, source_key: str) -> float:
-        r = self.db.execute("SELECT weight FROM source_weights WHERE source_key = ?", (source_key,)).fetchone()
-        return float(r["weight"]) if r else 1.0
 
     def all_source_weights(self) -> dict[str, float]:
         return {r["source_key"]: float(r["weight"])

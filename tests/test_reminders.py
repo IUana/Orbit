@@ -7,7 +7,7 @@ from datetime import datetime
 
 from myagent.personal.autonomy import AUTO
 from myagent.personal.channels import FakeChannel
-from myagent.personal.reminders import is_promotional
+from myagent.extensions.mail.deadlines import is_promotional
 from myagent.personal.scheduler import Job
 from myagent.personal.telemetry import ZoneFormatter
 
@@ -35,8 +35,8 @@ def test_user_reminder_bypasses_quota_and_is_queryable_after_firing():
     async def scenario(gw, memory, clock, channels):
         _only_user_jobs(gw)
         clock.set(datetime(2026, 12, 9, 8, 0))
-        assert await gw.deliver_fixed_brief("morning", "早报正文", [])
-        assert await gw.deliver_proactive("⏰ 24小时内截止提醒：交报告", "deadline", urgent_deadline=True)
+        assert await gw.delivery.fixed("morning", "早报正文", [])
+        assert await gw.delivery.proactive("⏰ 24小时内截止提醒：交报告", "deadline", urgent_deadline=True)
         out = _tool(gw, "reminder_add", text="继续优化 PA 四件事", kind="once", at="2026-12-09T11:30")
         assert "已设提醒" in out
         assert "继续优化 PA 四件事" in await gw.command("/remind")          # 待发的也查得到
@@ -64,7 +64,7 @@ def test_user_reminder_ignores_quiet_hours_but_heartbeat_does_not():
         await gw.scheduler.tick()
         await _drain(gw)
         assert channels["fake"].sent == ["⏰ 提醒：睡前吃药"]
-        assert not await gw.deliver_proactive("心跳", "heartbeat")      # 系统消息照旧受安静时段约束
+        assert not await gw.delivery.proactive("心跳", "heartbeat")      # 系统消息照旧受安静时段约束
         rows = gw.memory.store.reminder_rows()
         assert {r["status"] for r in rows} == {"sent", "scheduled"}      # 周期提醒：登记了下一次
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -116,10 +116,10 @@ def test_send_failure_retries_then_records_and_reports_missed():
                    if m.get("role") == "assistant" and isinstance(m.get("content"), str))
         channels["fake"].down = False
         clock.set(datetime(2026, 12, 10, 8, 0))
-        assert await gw.deliver_fixed_brief("morning", "早报正文", [])
-        assert await gw.report_missed_reminders() == 1
+        assert await gw.delivery.fixed("morning", "早报正文", [])
+        assert await gw.delivery.report_missed() == 1
         assert "这些提醒之前没发出去" in channels["fake"].sent[-1] and "交实验报告" in channels["fake"].sent[-1]
-        assert await gw.report_missed_reminders() == 0                 # 只补报一次
+        assert await gw.delivery.report_missed() == 0                 # 只补报一次
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, _, memory, clock, channels = make_gateway(tmp, [], channels={"fake": Flaky("fake")})
         asyncio.run(scenario(gw, memory, clock, channels))
@@ -132,14 +132,14 @@ def test_promotional_deadlines_are_ignored_and_quota_block_logs_once(caplog):
         memory.store.add_reminder("mail:1", "宝可梦通知：订阅套餐将于1天内到期，请及时续费", now + 3600, "mail:1")
         memory.store.add_reminder("mail:2", "导师要求周四前交开题报告", now + 7200, "mail:2")
         memory.store.add_reminder("mail:3", "课程平台：作业 3 明早截止", now + 7200, "mail:3")
-        assert await gw.deliver_fixed_brief("morning", "早报正文", [])
-        assert await gw.check_urgent_deadlines() == 1                   # 只发了开题报告
+        assert await gw.delivery.fixed("morning", "早报正文", [])
+        assert await gw.jobs.urgent() == 1                   # 只发了开题报告
         assert "开题报告" in channels["fake"].sent[-1]
         assert memory.store.list_reminders(status="ignored")[0]["id"] == "mail:1"
         caplog.clear()
         for hour in (9, 10, 11):                                         # 配额用完后：只记一次 WARNING
             clock.set(datetime(2026, 12, 9, hour, 0))
-            assert await gw.check_urgent_deadlines() == 0
+            assert await gw.jobs.urgent() == 0
         assert sum("紧急提醒今天不再尝试" in r.message for r in caplog.records) == 1
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, _, memory, clock, channels = make_gateway(tmp, [])

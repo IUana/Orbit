@@ -268,7 +268,7 @@ def test_delegate_coding_runs_subagent_in_workspace():
         ws.mkdir()
         script[0]["tool_calls"][0]["function"]["arguments"] = \
             script[0]["tool_calls"][0]["function"]["arguments"].replace("__WS__", ws.as_posix())
-        gw, llm, memory, _, channels = make_gateway(tmp, script, approvals=["once", "task"], workspaces=[ws])
+        gw, llm, memory, _, channels = make_gateway(tmp, script, approvals=["once", "task"], ext={"PA_WORKSPACES": str(ws)})
         asyncio.run(scenario(gw, llm, memory, channels, ws))
 
 
@@ -276,7 +276,7 @@ def test_delegate_rejects_workspace_outside_allowlist():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         script = [{"content": None, "tool_calls": [call("1", "delegate_coding", task="x", workspace="C:/Windows")]},
                   {"content": "不行"}]
-        gw, llm, memory, _, channels = make_gateway(tmp, script, approvals=["once"], workspaces=[Path(tmp)])
+        gw, llm, memory, _, channels = make_gateway(tmp, script, approvals=["once"], ext={"PA_WORKSPACES": tmp})
         asyncio.run(say(gw, "改系统文件"))
         assert "不在允许的工作区" in [m for m in llm.seen[-1] if m["role"] == "tool"][-1]["content"]
 
@@ -286,20 +286,20 @@ def test_heartbeat_silence_quiet_hours_and_cap():
         hb = gw.scheduler.jobs["heartbeat"]
         (gw.cfg.home / "HEARTBEAT.md").write_text("- 掌握度低又 5 天没碰的概念提醒复习", encoding="utf-8")
         llm.script[:] = ["NO_REPLY"]
-        await gw._run_job(hb)
+        await gw.jobs.run(hb)
         assert channels["fake"].sent == []
         assert "<scratch>\n- 掌握度低" in llm.seen[-1][-1]["content"]
         llm.script[:] = ["“切点”五天没碰了，要不要花 20 分钟复习？"]
-        await gw._run_job(hb)
+        await gw.jobs.run(hb)
         assert channels["fake"].sent == ["“切点”五天没碰了，要不要花 20 分钟复习？"]
         notes = [m for m in gw.main.session.messages() if m["role"] == "assistant"]
         assert notes[-1]["content"].startswith("[主动消息 · heartbeat")   # 用户回复时主 agent 知道刚才说了什么
         assert "切点" in hb.last_result
         clock.set(datetime(2026, 10, 25, 23, 30))
-        assert not await gw.deliver_proactive("夜里不打扰", "x")
+        assert not await gw.delivery.proactive("夜里不打扰", "x")
         clock.set(datetime(2026, 10, 25, 12, 0))
-        assert await gw.deliver_proactive("第二条", "x") and await gw.deliver_proactive("第三条", "x")
-        assert not await gw.deliver_proactive("第四条", "x")               # 每天最多 3 条
+        assert await gw.delivery.proactive("第二条", "x") and await gw.delivery.proactive("第三条", "x")
+        assert not await gw.delivery.proactive("第四条", "x")               # 每天最多 3 条
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, llm, memory, clock, channels = make_gateway(tmp, [])
         asyncio.run(scenario(gw, llm, memory, clock, channels))
@@ -312,11 +312,11 @@ def test_cron_reminder_is_not_dropped_after_fixed_brief():
     """
     async def scenario(gw, llm, memory, clock, channels):
         clock.set(datetime(2026, 10, 25, 10, 0))
-        assert await gw.deliver_fixed_brief("morning", "早报正文", [])     # 今天已发固定消息 1 条
+        assert await gw.delivery.fixed("morning", "早报正文", [])     # 今天已发固定消息 1 条
         clock.set(datetime(2026, 10, 25, 20, 30))
-        assert not await gw.deliver_proactive("普通心跳提示", "heartbeat")   # 自发消息依旧被压住
+        assert not await gw.delivery.proactive("普通心跳提示", "heartbeat")   # 自发消息依旧被压住
         llm.script[:] = ["到点了：先备份 memory.db，再列出要删的行。"]
-        await gw._run_job(Job(name="清库提醒", prompt="提醒清库", kind="once", at="2026-10-25T20:30"))
+        await gw.jobs.run(Job(name="清库提醒", prompt="提醒清库", kind="once", at="2026-10-25T20:30"))
         assert channels["fake"].sent[-1] == "到点了：先备份 memory.db，再列出要删的行。"
         assert memory.store.kv_get("proactive:2026-10-25") == 1             # 只有固定消息；用户提醒不占配额
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -332,15 +332,15 @@ def test_proactive_drop_and_send_failure_are_logged(caplog):
 
     async def scenario(gw, memory, clock):
         clock.set(datetime(2026, 10, 25, 10, 0))
-        assert await gw.deliver_fixed_brief("morning", "早报正文", [])
+        assert await gw.delivery.fixed("morning", "早报正文", [])
         clock.set(datetime(2026, 10, 25, 12, 0))
         caplog.clear()
-        assert not await gw.deliver_proactive("普通心跳提示", "heartbeat")
+        assert not await gw.delivery.proactive("普通心跳提示", "heartbeat")
         assert any("主动消息未发送" in r.message and "第 3 条配额" in r.message for r in caplog.records)
 
         gw.channels["fake"] = BrokenChannel("fake")
         caplog.clear()
-        assert not await gw.deliver_proactive("截止提醒", "deadline", urgent_deadline=True)
+        assert not await gw.delivery.proactive("截止提醒", "deadline", urgent_deadline=True)
         assert any(r.levelname == "ERROR" and "主动消息发送失败" in r.message for r in caplog.records)
         assert memory.store.kv_get("proactive:2026-10-25") == 1   # 没发出去就不算已发
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -357,7 +357,7 @@ def test_fixed_brief_send_failure_rolls_back_placeholder(caplog):
     async def scenario(gw, memory, clock):
         clock.set(datetime(2026, 10, 25, 10, 0))
         gw.channels["fake"] = BrokenChannel("fake")
-        assert not await gw.deliver_fixed_brief("morning", "早报正文", [])
+        assert not await gw.delivery.fixed("morning", "早报正文", [])
         assert memory.store.get_brief("2026-10-25", "morning") is None       # 占位被撤掉，之后还能补发
         assert memory.store.kv_get("proactive:2026-10-25", 0) == 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -371,7 +371,7 @@ def test_proactive_run_cannot_write():
               {"content": "NO_REPLY"}]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, llm, memory, clock, channels = make_gateway(tmp, script)
-        asyncio.run(gw._run_job(Job(name="t", prompt="检查", kind="every", minutes=60)))
+        asyncio.run(gw.jobs.run(Job(name="t", prompt="检查", kind="every", minutes=60)))
         assert "只读" in [m for m in llm.seen[-1] if m["role"] == "tool"][0]["content"]
         assert memory.store.block("user_profile")["value"] == ""
         assert channels["fake"].asked == []

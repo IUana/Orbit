@@ -11,28 +11,27 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from helpers import call, make_gateway, make_memory, say
+from helpers import call, compose_evening_checkin, make_gateway, make_memory, say, select_daily_plan
 from myagent.llm import FakeLLM
 from myagent.personal.channels import Inbound
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.daily.planner import select_daily_plan
-from myagent.personal.skills import (
+from myagent.extensions.skills.skills import (
     approve_skill,
     propose_skill_from_playbook,
 )
-from myagent.personal.vault.graphcolor import TIER_COLORS, update_obsidian_graph_colors
-from myagent.personal.vault.index import safe_write_vault_file, scan_vault
-from myagent.personal.vault.mastery import (
+from myagent.extensions.learning.graphcolor import TIER_COLORS, update_obsidian_graph_colors
+from helpers import safe_write_vault_file
+from myagent.extensions.learning.index import scan_vault
+from myagent.extensions.learning.mastery import (
     MIN_HALF_LIFE,
     TARGET_R,
     extract_spot_evidence_from_turns,
     record_mastery_event,
     retention,
 )
-from myagent.personal.vault.moc import rebuild_mocs
-from myagent.personal.vault.playbooks import record_playbook_use
-from myagent.personal.vault.questions import add_question, list_shelved_questions, resolve_question, snooze_question
-from myagent.personal.vault.spots import commit_spot_preview, propose_spot
+from myagent.extensions.learning.moc import rebuild_mocs
+from myagent.extensions.review.playbooks import record_playbook_use
+from myagent.extensions.learning.questions import add_question, list_shelved_questions, update
+from myagent.extensions.learning.spots import commit_spot_preview, propose_spot
 from myagent.tools import ToolError
 
 
@@ -136,16 +135,16 @@ def test_spot_dedup_preview_commit_and_recall_with_mastery():
         dup = await propose_spot(bg, memory.store, clock, concept="双 LLM 隔离", vault_root=vault)
         assert dup["op"] == "SAME" and dup["spot_id"] == sp["id"]
 
-        # 4. before_run 召回带 <recalled_spots>，/graph 切换到 Spot 视图，spot_read 仅记 exposure
+        # 4. before_run 召回带 <recalled_spots>，kg_query 给掌握度和疑问，spot_read 仅记 exposure
         add_question(memory.store, clock, spot_id=sp["id"], text="输出侧注入怎么办？")
         bg.completions.extend([{"facts": []}, {"evidences": []}])  # extract_facts + spot_evidence
         await say(gw, "Dual LLM 怎么防注入？")
         user_msg = main_llm.seen[-1][-1]["content"]
         assert "<recalled_spots>" in user_msg and "Dual LLM" in user_msg and "输出侧注入怎么办？" in user_msg
-        graph_desc = await gw.command("/graph Dual LLM")
+        tools = gw.tools
+        graph_desc = await tools["kg_query"].call(concept="Dual LLM")
         assert "半衰期=1.0天" in graph_desc and "输出侧注入怎么办？" in graph_desc
 
-        tools = {t.name: t for t in memory.tools()}
         read_res = await tools["spot_read"].call(concept="Dual LLM")
         assert "隔离模式" in read_res or "用无工具 LLM 隔离不可信输入" in read_res
         sp_after = memory.store.db.execute("SELECT level, half_life_days FROM spots WHERE id = ?", (sp["id"],)).fetchone()
@@ -307,11 +306,11 @@ def test_questions_lifecycle_and_7day_shelved_reminder():
         assert "搁置超过 7 天的疑问" in checkin["text"] and "控制流和数据流怎么分开追踪？" in checkin["text"]
 
         # 改期 7 天后暂时静默；解决后不再出现
-        snooze_question(store, clock, qid, days=7)
+        update(store, clock, qid, "snooze", 7)
         assert list_shelved_questions(store, clock) == []
         clock.advance(days=7)
         assert len(list_shelved_questions(store, clock)) == 1
-        resolve_question(store, clock, qid)
+        update(store, clock, qid, "done")
         assert list_shelved_questions(store, clock) == []
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -468,7 +467,7 @@ def test_skill_promotion_approval_progressive_disclosure_and_whitelist_guard():
         assert record_playbook_use(store, "pb-1", helpful=True)["can_promote"] is False
         try:
             propose_skill_from_playbook(
-                store, clock, gw.cfg.home, playbook_id="pb-1", name="check-notes",
+                store, gw.cfg.home, playbook_id="pb-1", name="check-notes",
                 description="列出并检查学习目录笔记", tools=["list_notes", "read_note"],
                 stop="完成目录检查后停止", valid_tool_names=set(gw.tools),
             )
@@ -479,7 +478,7 @@ def test_skill_promotion_approval_progressive_disclosure_and_whitelist_guard():
 
         # 2. 提议生成 SKILL.md（初始 proposed）：未审批前不可进 system prompt，也不可 skill_load
         proposed = propose_skill_from_playbook(
-            store, clock, gw.cfg.home, playbook_id="pb-1", name="check-notes",
+            store, gw.cfg.home, playbook_id="pb-1", name="check-notes",
             description="列出并检查学习目录笔记", tools=["list_notes", "read_note"],
             stop="完成目录检查后停止", valid_tool_names=set(gw.tools),
         )
@@ -521,7 +520,8 @@ def test_skill_promotion_approval_progressive_disclosure_and_whitelist_guard():
 
 
 def test_check_verbatim_tolerates_punctuation_but_not_paraphrase(tmp_path):
-    from myagent.personal.vault.playbooks import begin_review_interview, check_verbatim, has_active_interview
+    from myagent.personal.memory.text import check_verbatim
+    from myagent.extensions.review.playbooks import begin_review_interview, has_active_interview
 
     said = ["宿主机 nvidia-smi 正常，但容器里没有 /dev/nvidia0。", "后来重装了 toolkit"]
     ok = {"criteria": ["宿主机nvidia-smi正常 但容器里没有/dev/nvidia0"], "steps": ["重装了 Toolkit！"]}

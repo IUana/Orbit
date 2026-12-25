@@ -4,10 +4,9 @@ from datetime import datetime
 from pathlib import Path
 
 from myagent.llm import FakeLLM
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.skills import parse_skill_md
-from myagent.personal.vault.playbooks import list_promotable_playbooks, record_playbook_use
-from helpers import Router, make_gateway
+from myagent.extensions.skills.skills import parse_skill_md
+from myagent.extensions.review.playbooks import list_promotable_playbooks, record_playbook_use
+from helpers import Router, compose_evening_checkin, make_gateway
 
 PLAYBOOK_MD = """# 笔记检查
 

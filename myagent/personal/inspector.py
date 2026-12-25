@@ -1,14 +1,14 @@
 """/inspect：把记忆库导出成一个只读的静态 HTML，演示和调试用。不起服务，双击打开即可。
 
 内容：运营指标（近 7 / 30 天 + 每周快照趋势，D46）· 核心记忆块 · 当前事实与版本链 · episodes ·
-reflections（带证据）· 变更时间线 · 最近几次召回的打分 · 概念图谱。
+reflections（带证据）· 变更时间线 · 最近几次召回的打分。
 """
 import html
-import math
 from datetime import datetime
 from pathlib import Path
 
 from .clock import sched_zone
+from .metrics import _pct
 
 CSS = """
 :root { --bg:#f6f7f9; --card:#fff; --ink:#18202a; --muted:#5b6675; --rule:#d8dde4; --acc:#0e7268; --warn:#a93e28; }
@@ -31,30 +31,6 @@ def _e(x) -> str:
 
 def _t(ts) -> str:
     return datetime.fromtimestamp(ts, sched_zone()).strftime("%m-%d %H:%M") if ts else ""
-
-
-def _graph_svg(nodes, edges) -> str:
-    if not nodes:
-        return "<p class='muted'>概念图谱还是空的。</p>"
-    n, r, cx, cy = len(nodes), 200, 260, 240
-    pos = {nd["name"]: (cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n))
-           for i, nd in enumerate(nodes)}
-    parts = [f'<svg viewBox="0 0 520 480" width="100%" role="img" aria-label="学习概念图谱">']
-    for e in edges:
-        (x1, y1), (x2, y2) = pos[e["src"]], pos[e["dst"]]
-        dash = ' stroke-dasharray="4 3"' if e["rel"] == "related" else ""
-        parts.append(f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" stroke="currentColor" opacity=".35"{dash}/>')
-    for nd in nodes:
-        x, y = pos[nd["name"]]
-        m = nd["mastery"]
-        color = "#a93e28" if m < 0.4 else "#b8860b" if m < 0.7 else "#0e7268"
-        parts.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{8 + 10 * m:.0f}" fill="{color}" opacity=".85"/>'
-                     f'<text x="{x:.0f}" y="{y + 26:.0f}" text-anchor="middle">{_e(nd["name"])} {m:.2f}</text>')
-    return "".join(parts) + "</svg><p class='muted'>颜色和大小表示掌握度；虚线是 related，实线是 part_of / prerequisite。</p>"
-
-
-def _pct(x) -> str:
-    return "—" if x is None else f"{x * 100:.0f}%"
 
 
 def _tokens(m) -> str:
@@ -138,16 +114,6 @@ def export_inspect(memory, path: Path, *, metrics_dir: Path | None = None) -> Pa
                        for h in rc["results"])
         out.append(f"<div class='card'><div class='muted'>{_t(rc['ts'])} · 查询：{_e(rc['query'][:120])}</div>"
                    f"<table><tr><th>id</th><th>内容</th><th>总分</th><th>余弦</th><th>关键词</th><th>recency</th><th>重要度</th></tr>{rows}</table></div>")
-    from .review_filter import filter_reviewable
-    raw_nodes = memory.graph.nodes()
-    key_field = "title" if raw_nodes and "title" in raw_nodes[0] else "name"
-    clean_nodes = [
-        {"name": n.get("name") or n.get("title", ""), "mastery": float(n.get("mastery", n.get("retention", 0.5)))}
-        for n in filter_reviewable(raw_nodes, key=key_field)
-    ]
-    valid_names = {n["name"] for n in clean_nodes}
-    clean_edges = [e for e in memory.graph.edges() if e.get("src") in valid_names and e.get("dst") in valid_names]
-    out.append("<h2>学习概念图谱</h2><div class='card'>" + _graph_svg(clean_nodes, clean_edges) + "</div>")
     out.append("</main></body></html>")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(out), encoding="utf-8")

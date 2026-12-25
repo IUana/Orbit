@@ -1,9 +1,10 @@
-// 对话区（D71 ④⑤⑥⑦）：历史与上翻加载、流式回复、工具过程折叠、对话内卡片与审批、飞书对话同步、“+”菜单。
+// 对话区（D71 ④⑤⑥⑦）：历史与上翻加载、流式回复、工具过程折叠、对话内卡片与审批、手机上的对话同步、“+”菜单。
 import { $, dayKey, h, icon, when } from './dom.js';
-import { on, request, send, state } from './gw.js';
+import { parts } from './extensions.js';
+import { label, on, request, send, sourceLabel, state, verb } from './gw.js';
 import { parse, render } from './markdown.js';
 import { focusMemory } from './memory.js';
-import { CHIPS, EMPTY, PLACEHOLDER, homeItems, itemButton, onHome, sideCounts } from './home.js';
+import { EMPTY, PLACEHOLDER, chips, homeItems, itemButton, onHome, sideCounts } from './home.js';
 
 const list = $('#messages');
 const scroller = $('#scroller');
@@ -20,22 +21,6 @@ let loadingMore = false;
 let lastTs = null;          // 最后一条消息的时间（插时间分隔用）
 let viewing = null;         // 正在看的归档会话名；null = 当前主会话
 const pendingApprovals = new Set();
-
-// ---------- 工具名 → 中文进度 ----------
-const VERBS = [
-  [/^(memory_search|recall)/, '查记忆'], [/^core_memory/, '更新对你的了解'], [/^kg_query|^spot_read|^learn_path|^path_/, '翻知识库'],
-  [/^ledger_/, '记账'], [/^reminder_|^cron_/, '设提醒'], [/^task_/, '更新任务'], [/^travel_|^trip_/, '规划行程'],
-  [/^quiz_/, '出题'], [/^review_|^playbook_/, '整理复盘'], [/^papers_|^arxiv_|^brief_/, '查论文'],
-  [/^write_note|^note_/, '写笔记'], [/^read_|^list_|^search_notes|^grep/, '读笔记'], [/^config_/, '改设置'],
-  [/^judgment_/, '整理判断'], [/^self_docs/, '查自己的说明书'], [/^delegate_coding/, '交给编程助手'], [/^skill_/, '加载技能'],
-];
-export function verb(name) {
-  const hit = VERBS.find(([re]) => re.test(name || ''));
-  return hit ? hit[1] : '调用工具';
-}
-
-const PROACTIVE = { morning: '早报', evening: '晚间消息', direct: '提醒', deadline: '截止提醒', judgment: '独立判断' };
-export const proactiveLabel = (source) => PROACTIVE[source] || (source ? '提醒' : '主动消息');
 
 // ---------- 基本块 ----------
 function atBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; }
@@ -56,7 +41,7 @@ function needsDivider(prev, ts) {
 }
 
 function tag(via) {
-  return via === 'feishu' ? h('span', { class: 'via' }, icon('phone', 12), '飞书') : null;
+  return via ? h('span', { class: 'via' }, icon('phone', 12), label(via) || via) : null;
 }
 
 function userBubble(text, via) {
@@ -113,16 +98,11 @@ function refRow(it) {
     h('button', { class: 'link', text: '在记忆页看', onclick: () => focusMemory(it) }));
 }
 
-function proactiveBubble(text, source, mirror) {
-  const label = proactiveLabel(source);
+function proactiveBubble(text, source, via) {       // via：已经发到这个渠道了，这里是副本
   const b = h('div', { class: 'bubble ai proactive' },
-    h('div', { class: 'label' }, icon('bell', 13), label, mirror ? h('span', { class: 'muted', text: ' · 飞书已发' }) : null));
+    h('div', { class: 'label' }, icon('bell', 13), sourceLabel(source), via ? h('span', { class: 'muted', text: ` · ${label(via) || via}已发` }) : null));
   b.append(md(text));
-  const topic = source === 'judgment' && /判断 #(\d+)/.exec(text)?.[1];
-  const marking = source !== 'judgment' && text.includes('/判断 mark ');       // 到期的预测：桌面端不用敲命令，去页面上点
-  if (topic || marking) {
-    b.append(h('button', { class: 'btn ghost small', text: topic ? '在判断页看' : '去判断页标', onclick: () => document.dispatchEvent(new CustomEvent('open-judgment', { detail: topic ? Number(topic) : null })) }));
-  }
+  b.append(...parts('message').map((p) => p.button({ text, source })).filter(Boolean));        // 扩展在自己那几条消息下面放的按钮
   return h('div', { class: 'row ai' }, b);
 }
 
@@ -140,8 +120,6 @@ function addLive(node, ts = Date.now() / 1000) {
 }
 
 // 重启网关后会重新加载历史、清空对话区：要在重连之后才显示的提示先排队
-const queued = [];
-export function notifyAfterReload(text) { queued.push(text); }
 
 export function sys(text, error = false) {
   if (viewing) return;
@@ -157,7 +135,7 @@ function historyNodes(items) {
     if (needsDivider(prev, it.ts)) out.push(divider(it.ts));
     prev = it.ts;
     if (it.role === 'user') out.push(userBubble(it.text, it.via));
-    else if (it.role === 'proactive') out.push(proactiveBubble(it.text, it.reminder && it.source !== 'judgment' ? 'direct' : it.source, false));
+    else if (it.role === 'proactive') out.push(proactiveBubble(it.text, it.source));
     else {
       const fold = toolsFold(it.tools || []);
       if (fold) out.push(fold);
@@ -184,7 +162,6 @@ export async function loadHistory(session = null) {
   if (session) archiveBar.querySelector('.when').textContent = res.items.length ? when(res.items[0].ts) : '';
   if (!session && turn) list.append(...[turn.bubble?.row, turn.status].filter(Boolean));      // 任务还在跑：接着显示进度和流式正文
   if (!session) for (const a of pendingApprovals) list.append(a);    // 切回来时没处理的审批还在
-  if (!session && queued.length) { for (const t of queued.splice(0)) list.append(systemLine(t)); }
   requestAnimationFrame(() => toBottom(true));
 }
 
@@ -219,15 +196,12 @@ function welcomeBlock() {
     h('span', { class: 'welcome-logo mark', 'aria-hidden': 'true' }),
     h('h2', { text: '越久越懂你的判断标准，也始终由你掌握边界。' }),
     items?.length ? h('ul', { class: 'welcome-today' }, items.map((it) => h('li', {}, itemButton(it)))) : h('p', { text: items ? EMPTY : '' }),
-    h('div', { class: 'chips' }, CHIPS.map((t) =>
+    h('div', { class: 'chips' }, chips().map((t) =>
       h('button', { class: 'chip-btn', text: t, onclick: () => { input.value = t; input.focus(); autosize(); } }))));
 }
 
-export function refreshWelcome() {
-  list.querySelector('.welcome')?.replaceWith(welcomeBlock());
-}
 input.placeholder = PLACEHOLDER;
-onHome(refreshWelcome);
+onHome(() => list.querySelector('.welcome')?.replaceWith(welcomeBlock()));
 
 // ---------- 进行中的一轮 ----------
 function ensureTurn() {
@@ -386,8 +360,7 @@ on('error', (msg) => {
   setRunning(false);
 });
 on('compaction', () => sys('对话有点长了，正在把前面的内容压缩成摘要…'));
-on('notice', (msg) => sys(msg.text || ''));
-on('proactive', (msg) => addLive(proactiveBubble(msg.text || '', msg.source, msg.mirror)));
+on('proactive', (msg) => addLive(proactiveBubble(msg.text || '', msg.source, msg.via)));
 on('relay', (msg) => {
   if (msg.role === 'user') addLive(userBubble(msg.text || '', msg.via));
   else addLive(assistantBubble(msg.text || '', { via: msg.via, error: (msg.text || '').startsWith('[出错了]') }));

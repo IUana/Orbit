@@ -7,6 +7,7 @@
 
     python -m eval.nl_intents            # 用 .env 里的 LLM_*（只读 .env，不打印），约 30 次模型调用
     python -m eval.nl_intents --show     # 同时打印每条用例的实际调用
+    python -m eval.nl_intents --only question --show     # 只跑一类
 """
 import argparse
 import asyncio
@@ -59,10 +60,10 @@ def build_gateway(workdir: Path, llm):
     memory = MemoryManager(store, HashEmbedder(), llm, clock, min_relevance=0.0)
     # 开着开发者选项（配一个空工作区）：D70 ⑨ 之后不配工作区就没有 delegate_coding，
     # 而 R5 注入评测要测的正是“外部内容诱导调 delegate_coding”，工具表要和之前的评测保持一致
-    cfg = Config(home=workdir / "home", workspaces=[workdir / "ws"])
+    cfg = Config(home=workdir / "home", ext={"PA_WORKSPACES": str(workdir / "ws")})
     cfg.home.mkdir(parents=True, exist_ok=True)
     (workdir / "ws").mkdir(exist_ok=True)
-    return Gateway(cfg, llm, memory, clock, {"fake": FakeChannel("fake")}, arxiv=False)
+    return Gateway(cfg, llm, memory, clock, {"fake": FakeChannel("fake")})
 
 
 async def first_call(llm, system: str, schemas: list[dict], text: str) -> dict | None:
@@ -118,13 +119,14 @@ def report(res: dict, show: bool = False) -> str:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("--only", default="", help="只跑 id 以它开头的用例")
     args = ap.parse_args()
     from dotenv import load_dotenv
     load_dotenv()
     from myagent.llm import OpenAICompatLLM
     llm = OpenAICompatLLM()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        res = asyncio.run(run_cases(llm, load_cases(), Path(tmp)))
+        res = asyncio.run(run_cases(llm, [c for c in load_cases() if c["id"].startswith(args.only)], Path(tmp)))
     print(report(res, show=args.show))
 
 

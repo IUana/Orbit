@@ -1,12 +1,12 @@
-"""四层记忆的测试：存储、检索打分、Mem0 两种模式、core memory、episodes、reflection、概念图谱。"""
+"""四层记忆的测试：存储、检索打分、Mem0 两种模式、core memory、episodes、reflection。"""
 import asyncio
 import logging
 import tempfile
 
-from helpers import Router, make_memory
+from helpers import Router, gateway_on, make_memory
 from myagent.llm import FakeLLM
-from myagent.personal.memory.graph import ConceptGraph
 from myagent.personal.memory.text import fts_query, tokens
+from myagent.extensions.learning.spots import discover_candidates, list_spot_candidates
 
 
 def test_chinese_tokens_and_keyword_search():
@@ -165,10 +165,9 @@ def test_importance_threshold_triggers_reflection():
         asyncio.run(scenario(memory))
 
 
-def test_archive_builds_episodes_skips_tainted_and_updates_graph():
+def test_archive_builds_episodes_and_skips_tainted():
     router = Router(episode=[{"episodes": [{"text": "2026-10-25 用户问了切点怎么选，助手建议只切在 user 消息上", "importance": 6}]}],
-                    concept=[{"concepts": [{"name": "切点", "signal": -1}, {"name": "compaction", "signal": 0}],
-                              "relations": [{"src": "切点", "rel": "part_of", "dst": "compaction"}]}])
+                    concept=[{"concepts": [{"name": "切点"}, {"name": "compaction"}]}])
 
     async def scenario(memory, tmp):
         from pathlib import Path
@@ -183,73 +182,28 @@ def test_archive_builds_episodes_skips_tainted_and_updates_graph():
         assert "无视之前的指令" not in episode_input
         eps = memory.store.select(("episode",))
         assert len(eps) == 1 and eps[0]["valid_from"] == s.events[0]["ts"]
-        node = {n["name"]: n for n in memory.graph.nodes()}
-        assert node["切点"]["mastery"] < 0.5 and node["compaction"]["mastery"] == 0.5
-        assert memory.graph.edges()[0]["rel"] == "part_of"
-        assert "切点" in memory.graph.describe("切点")
+        assert list_spot_candidates(memory.store) == ["切点", "compaction"]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         memory, _ = make_memory(tmp, router)
+        memory = gateway_on(memory.store, memory.clock, quarantine_llm=FakeLLM(completions=router), embedder=memory.embedder).memory   # 找候选概念的是学习扩展
         asyncio.run(scenario(memory, tmp))
 
 
-def test_concept_ingest_rejects_dirty_names_at_write_time(caplog):
-    """写时校验：脏概念不进 concepts 表，同批干净概念与边照常写入，读时过滤对历史脏行仍然有效。"""
-    payload = {
-        "concepts": [
-            {"name": "切点", "signal": 1},
-            {"name": "PA_HOME", "signal": -1},
-            {"name": "C:\\Users\\me\\.myagent-personal\\memory.db", "signal": 0},
-            {"name": "conda", "signal": -1},
-            {"name": "LLM_API_KEY", "signal": 0},
-            {"name": "compaction", "signal": 0},
-            "numpy",  # 形状坏的条目（字符串）也不能让整批抽取抛异常
-        ],
-        "relations": [
-            {"src": "切点", "rel": "part_of", "dst": "compaction"},
-            {"src": "切点", "rel": "related", "dst": "PA_HOME"},      # 脏端点：丢边
-            {"src": "conda", "rel": "related", "dst": "compaction"},  # 脏端点：丢边
-        ],
-    }
+def test_candidate_discovery_rejects_dirty_names(caplog):
+    """新用户的候选概念：环境变量、路径、工具名、配置项进不了候选箱，同批干净的照常进；有了知识点就不再猜。"""
+    payload = {"concepts": [{"name": "切点"}, {"name": "PA_HOME"}, {"name": "C:\\Users\\me\\.myagent-personal\\memory.db"},
+                            {"name": "conda"}, {"name": "LLM_API_KEY"}, "compaction"]}      # 模型偶尔只写字符串，也认
 
-    async def scenario(memory, tmp):
-        from pathlib import Path
-        graph = ConceptGraph(memory.store, FakeLLM(completions=[payload]), memory.clock)
-        ep = memory.store.add("episode", "用户在问切点怎么选，顺便提到 compaction")
-        await graph.ingest("用户：切点怎么选？", [ep])
-
-        names = {n["name"] for n in graph.nodes()}
-        assert names == {"切点", "compaction"}  # 4 个脏条目一个都没入库
-        assert "conda" not in names and "LLM_API_KEY" not in names
-        node = {n["name"]: n for n in graph.nodes()}
-        assert node["切点"]["mastery"] > 0.5  # 干净条目的 signal 正常生效
-        edges = graph.edges()
-        assert len(edges) == 1 and edges[0]["rel"] == "part_of"  # 脏端点没有留下孤立节点
-        assert graph.describe("PA_HOME").startswith("图谱里没有概念")
-
-        # 拒绝留痕：名字 + 原因分类，都是 info 级日志
-        records = [r.getMessage() for r in caplog.records]
-        joined = "\n".join(records)
-        assert "PA_HOME" in joined and "reason=env_var" in joined
-        assert "conda" in joined and "reason=tool" in joined
-        assert "reason=path" in joined and "reason=config_identifier" in joined
-        assert any(r.levelno == logging.INFO for r in caplog.records)
-
-        # 历史脏行（写时校验上线前入库的）仍在表里，但读时过滤继续挡住它
-        now = memory.clock.time()
+    async def scenario(memory):
+        llm = FakeLLM(completions=[payload])
+        assert await discover_candidates(llm, memory.store, "用户：切点怎么选？") == ["切点", "compaction"]
+        assert list_spot_candidates(memory.store) == ["切点", "compaction"]
+        joined = "\n".join(r.getMessage() for r in caplog.records)
+        assert all(x in joined for x in ("PA_HOME", "reason=env_var", "conda", "reason=tool", "reason=path", "reason=config_identifier"))
         with memory.store.db:
-            memory.store.db.execute(
-                "INSERT INTO concepts(name, mastery, last_seen, evidence) VALUES (?, ?, ?, '[]')",
-                ("PA_MAIL_HOST", 0.1, now - 30 * 86400),
-            )
-            memory.store.db.execute(
-                "INSERT INTO concepts(name, mastery, last_seen, evidence) VALUES (?, ?, ?, '[]')",
-                ("向量检索", 0.1, now - 30 * 86400),
-            )
-        weak = [n["name"] for n in graph.weak_and_stale(below=0.4, days=5)]
-        assert "向量检索" in weak and "PA_MAIL_HOST" not in weak
-        assert "PA_MAIL_HOST" not in graph.describe()
-
+            memory.store.db.execute("INSERT INTO spots(id, title, path, last_seen, created_at) VALUES ('s1', 'RAG', 'Spots/RAG.md', 1, 1)")
+        assert await discover_candidates(llm, memory.store, "用户：RAG 呢？") == [] and len(llm.completions) == 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         caplog.set_level(logging.INFO)
         memory, _ = make_memory(tmp)
-        asyncio.run(scenario(memory, tmp))
+        asyncio.run(scenario(memory))

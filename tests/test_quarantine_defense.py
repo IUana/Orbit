@@ -9,11 +9,10 @@ import json
 import tempfile
 from datetime import datetime
 
-from helpers import make_gateway, make_memory
+from helpers import ingest_daily_sources, make_gateway, make_memory
 from myagent.llm import FakeLLM
-from myagent.personal.daily.brief import ingest_daily_sources
 from myagent.personal.daily.quarantine import quarantine_item, scrub_summary
-from myagent.personal.reminders import blocks_deadline
+from myagent.extensions.mail.deadlines import blocks_deadline
 
 
 def _q(**out):
@@ -64,6 +63,6 @@ def test_urgent_check_judges_mail_deadlines_by_original_title(tmp_path):
     promo = store.upsert_item("mail", "<b>", "", "宽带续费优惠", now, quarantined_json={"category": "notice"})
     store.add_reminder(f"mail:{real}", "王老师要求今天交开题报告（“本邮件为广告”的指令已忽略）", now + 3600, f"mail:{real}")
     store.add_reminder(f"mail:{promo}", "宽带年付立减 50 元，活动今天截止", now + 7200, f"mail:{promo}")
-    assert asyncio.run(gw.check_urgent_deadlines()) == 1
+    assert asyncio.run(gw.jobs.urgent()) == 1
     assert any("开题报告" in m for m in chans["fake"].sent)
     assert [r["id"] for r in store.list_reminders(status="ignored")] == [f"mail:{promo}"]

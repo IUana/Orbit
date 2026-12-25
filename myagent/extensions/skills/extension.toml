@@ -1,0 +1,11 @@
+title = "Skill"
+description = "把反复用得上的 Playbook 升级成 Skill：起草后要你批准，执行时只能用名单里的工具"
+requires = ["review"]
+unlisted = "on"
+
+[commands]
+"/skill" = "Skill：列表 · propose · approve · disable"
+
+[names]
+skill_preview = "Skill 卡片"
+"skill_*" = "加载技能"

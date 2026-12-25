@@ -1,11 +1,15 @@
 // 侧栏（D71 ②）：页面导航、历史会话（只读）、左下角设置与连接状态。
 import { $, dayKey, h, icon, shortTime, when } from './dom.js';
-import { on, request, state } from './gw.js';
-import { isViewingArchive, loadHistory, proactiveLabel, sys } from './chat.js';
+import { onExtensions, pages, parts } from './extensions.js';
+import { label, on, request, sourceLabel, state } from './gw.js';
+import { isViewingArchive, loadHistory, sys } from './chat.js';
 
-const PAGES = { chat: ['对话', 'chat'], goals: ['目标', 'target'], judgments: ['判断', 'scale'], kb: ['知识库', 'book'], labels: ['论文标注', 'tag'],
-  tasks: ['任务', 'tasks'], profile: ['我的画像', 'person'], memory: ['记忆', 'memory'], trace: ['执行轨迹', 'trace'] };
-const GROUPS = [['chat'], ['goals', 'judgments', 'kb', 'labels'], ['tasks', 'profile', 'memory', 'trace']];
+// 每一项 [页面, 名字, 图标]。中间一组跟着开着的扩展走：有哪种目标可建才有目标页，后面是扩展自己的页面
+const groups = () => [
+  [['chat', '对话', 'chat']],
+  [...(parts('goals').length ? [['goals', '目标', 'target']] : []), ...pages().map((p) => [p.id, p.title, p.icon])],
+  [['tasks', '任务', 'tasks'], ['profile', '我的画像', 'person'], ['memory', '记忆', 'memory'], ['trace', '执行轨迹', 'trace']],
+].filter((g) => g.length);
 let shown = 'chat';
 let showPage = () => {};
 
@@ -19,8 +23,8 @@ export function initSidebar(pageSwitcher) {
 }
 
 function renderNav() {
-  $('#nav-pages').replaceChildren(...GROUPS.flatMap((g, i) => [
-    i ? h('div', { class: 'nav-gap' }) : null, ...g.map((p) => navItem(p, ...PAGES[p]))]).filter(Boolean));
+  $('#nav-pages').replaceChildren(...groups().flatMap((g, i) => [
+    i ? h('div', { class: 'nav-gap' }) : null, ...g.map((p) => navItem(...p))]).filter(Boolean));
   markPage(shown);
 }
 
@@ -68,7 +72,7 @@ function timeRange(s) {
 
 function sessionRow(s) {
   const quiet = !s.title;
-  const title = quiet ? [...new Set((s.sources || []).map(proactiveLabel))].join(' · ') || '主动消息' : s.title;
+  const title = quiet ? [...new Set((s.sources || []).map(sourceLabel))].join(' · ') || '主动消息' : s.title;
   return h('button', {
     class: `session${quiet ? ' quiet' : ''}`,
     title: quiet ? `${when(s.ts)} · 只有主动消息` : `${when(s.ts)} 开始 · 你说了 ${s.count} 句`,
@@ -101,14 +105,12 @@ function renderStatus() {
   const st = state.status;
   const conn = $('#conn');
   conn.className = `conn ${state.connected ? 'ok' : 'off'}`;
-  $('#conn-text').textContent = state.connected ? (st.feishu ? '已连接 · 飞书在线' : '已连接') : (conn.dataset.text || '未连接');
+  $('#conn-text').textContent = state.connected ? `已连接${st.remote ? ` · ${label(st.remote) || st.remote}在线` : ''}` : (conn.dataset.text || '未连接');
   const job = st.next_job;
-  $('#next-job').textContent = job ? `下一项：${job.at} ${JOB_NAMES[job.name] || job.name}` : '';
+  $('#next-job').textContent = job ? `下一项：${job.at} ${label(job.name) || job.name}` : '';
 }
 
-const JOB_NAMES = { 'morning-brief': '早报', 'evening-checkin': '晚间消息', 'nightly-maintenance': '夜间整理',
-  'vault-nightly': '知识库整理', 'metrics-weekly': '每周指标', 'venue-refresh': '论文池刷新' };
-
+onExtensions(renderNav);
 on('welcome', () => { renderStatus(); loadSessions(); });
 // /new 之后旧会话进了历史列表；对话区也换成新的空会话，露出空白页的引导语（D72）
 on('reply', () => {

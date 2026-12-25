@@ -1,0 +1,11 @@
+title = "编码子 agent"
+description = "把写代码的任务交给一个有 shell 的子 agent。要先填允许它动的工作区，没填就没有这个工具"
+unlisted = "on"
+
+[settings.PA_WORKSPACES]
+label = "允许它动的工作区"
+kind = "paths"
+help = "完整的文件夹路径，多个用 ; 分隔；留空就没有这个工具"
+
+[names]
+"delegate_coding*" = "交给编程助手"

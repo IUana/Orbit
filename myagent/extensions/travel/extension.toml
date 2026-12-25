@@ -1,0 +1,24 @@
+title = "差旅规划"
+description = "按 12306 车次、天气和景点排逐日行程，只出预览，不订票不付款"
+requires = ["life"]
+
+[commands]
+"/trip" = "行程规划：/trip 12-20 从北京去上海 3 天 预算 3000 · revise · confirm · show · done"
+
+[cli]
+trip = "/trip"
+
+[settings.PA_HOME_CITY]
+label = "常住城市"
+help = "差旅默认出发城市"
+chat = ["城市", "常住"]
+
+[files]
+"travel.toml" = "差旅：酒店参考价档次"
+"mcp.toml" = "只读 MCP 数据源（默认只有 12306）"
+
+[names]
+trip = "出发提醒"
+trip_preview = "行程卡片"
+"travel_*" = "规划行程"
+"trip_*" = "规划行程"

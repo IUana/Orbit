@@ -1,0 +1,22 @@
+title = "学习助理（知识点、测验、学习路径）"
+description = "把聊到的概念沉淀成知识点，按遗忘曲线安排复习，出题测验，规划学习路径并按截止日推进"
+official = true
+
+[commands]
+"/沉淀" = "把概念沉淀成知识点（预览后确认）| list 看复习池和候选 | rm 概念"
+"/测验" = "测验（agent 一题一题问，可要提示、可跳过）：/测验 [主题|路径] | cancel"
+"/路径" = "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> [不设期限] | discard <id>"
+"/疑问" = "学习时没想通的疑问：/疑问 看全部 · done | snooze | close | reopen <编号>"
+"/vault" = "Vault 扫描与状态"
+
+[names]
+vault-nightly = "知识库整理"
+learning-weekly = "每周学习小结"
+path_preview = "学习路径卡片"
+question_mark = "疑问按钮"
+"kg_query*" = "翻知识库"
+"spot_read*" = "翻知识库"
+"learn_path*" = "翻知识库"
+"path_*" = "翻知识库"
+"quiz_*" = "出题"
+"question_*" = "整理疑问"

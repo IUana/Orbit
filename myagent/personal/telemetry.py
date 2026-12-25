@@ -1,7 +1,7 @@
 """结构化日志与执行 Trace（纯标准库，异步安全 ContextVar 关联）。
 
 解决长跑无人值守时的三大可观测性问题：
-1. lark_oapi WebSocket 线程自带写 stdout 的 StreamHandler，断线重连会重复刷屏并绕过文件日志；
+1. 有的第三方 SDK 自带写 stdout 的 StreamHandler，断线重连会重复刷屏并绕过文件日志（mute_console）；
 2. httpx INFO 日志刷屏淹没真实告警；
 3. 主会话、cron、后台记忆任务缺少 trace_id 关联、分阶段耗时与 /trace 自查入口。
 """
@@ -23,6 +23,7 @@ TRACE_ID: ContextVar[str | None] = ContextVar("myagent_trace_id", default=None)
 SPAN_ID: ContextVar[str | None] = ContextVar("myagent_span_id", default=None)
 
 _NOISY_LOGGERS = ("httpx", "httpcore", "openai._base_client")
+_MUTED: set[str] = set()
 _UNSET = object()
 
 
@@ -60,22 +61,21 @@ class JsonlFormatter(logging.Formatter):
 
 
 class _ConsoleNoiseFilter(logging.Filter):
-    """Lark 重连报错只落文件不刷爆终端交互提示，除非达到 CRITICAL。"""
+    """mute_console 过的 SDK 只落文件，不刷爆终端交互提示，除非达到 CRITICAL。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.name == "Lark" and record.levelno < logging.CRITICAL:
-            return False
-        return True
+        return record.name not in _MUTED or record.levelno >= logging.CRITICAL
 
 
-def silence_lark_console_logger() -> None:
-    """移除 lark_oapi 在 import 时自挂的 stdout StreamHandler，改由 root 统一落盘。"""
-    lark_logger = logging.getLogger("Lark")
-    for h in list(lark_logger.handlers):
+def mute_console(name: str) -> None:
+    """移除 SDK 在 import 时给自己的 logger 挂的 stdout StreamHandler，改由 root 统一落盘。import 完它再调。"""
+    _MUTED.add(name)
+    logger = logging.getLogger(name)
+    for h in list(logger.handlers):
         if type(h) is logging.StreamHandler:
-            lark_logger.removeHandler(h)
-    lark_logger.setLevel(logging.WARNING)
-    lark_logger.propagate = True
+            logger.removeHandler(h)
+    logger.setLevel(logging.WARNING)
+    logger.propagate = True
 
 
 def setup_structured_logging(home: Path) -> Path:
@@ -116,8 +116,6 @@ def setup_structured_logging(home: Path) -> Path:
 
     for name in _NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
-
-    silence_lark_console_logger()
     return log_path
 
 

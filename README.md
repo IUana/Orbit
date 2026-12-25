@@ -41,10 +41,24 @@ Orbit 是一个本地优先、单用户的个人助理：把需要长期跟进�
                                                         ├─ agent 内核：工具循环 + 钩子（before_tool / after_tool …）
                                                         ├─ 记忆：SQLite + 向量检索，分学习 / 生活主次
                                                         ├─ 定时任务：早报 / 晚间 / 用户提醒
+                                                        ├─ 扩展：学习、生活、论文、差旅……，经同一套接口登记进来
                                                         └─ 知识库：Markdown 文件（兼容 Obsidian）
 ```
 
-内核（`myagent/*.py`）不依赖 personal 层；personal 层只通过钩子和工具挂上去。
+内核（`myagent/*.py`）不依赖底座（`myagent/personal/`），底座不依赖任何扩展（`myagent/extensions/`），由测试检查。
+
+## 扩展
+
+Orbit 分三层：agent 内核、不含具体业务的底座、一个个扩展。学习助理和生活助理是官方扩展；论文早报、邮件摘要、差旅规划、科研跟踪、独立判断、复盘、Skill、编码子 agent、飞书是可选扩展，删掉任何一个的目录，其余照常运行。
+
+一个扩展是一个目录：一份清单 `extension.toml`，加一个 `register(orbit)` 函数，可以登记工具、斜杠命令、卡片按钮、定时任务，以及早报和晚间消息里的一段。
+
+- 新装好只开着官方扩展，可选的在首启向导或设置页里勾，也可以用 `/ext` 列出全部、`/ext enable|disable <名字>` 开关，不用重启。
+- 自带的扩展可以带一页桌面端页面和自己的设置项，都放在它自己的目录里，加一个不用改 `desktop/`。
+- 自己写的扩展放在 `PA_HOME/extensions/<名字>/`。启用前 Orbit 只读清单、不运行代码；启用后文件一变就停用，等你重新确认。
+- 扩展的代码和你同权限，只启用你看过、信得过的。
+
+写法和一个 50 行以内的完整例子见 [examples/extensions](examples/extensions/README.md)。
 
 ## 安装
 
@@ -73,6 +87,8 @@ npm install
 **手动配置**：复制 [.env.example](.env.example) 为仓库根目录的 `.env`，取消注释并填上需要的键。读取优先级是：进程环境变量 > 仓库 `.env` > `PA_HOME/.env`。
 
 `.env` 已在 `.gitignore` 里，不要提交。
+
+**在手机上用（可选）**：在设置页打开“飞书（手机入口）”，填上飞书开放平台自建应用的 App ID 和 App Secret，保存后就会连上；再点“生成飞书配对码”，在飞书里把这 6 位数字发给机器人完成绑定。
 
 ## 运行
 
@@ -133,10 +149,11 @@ npm test
 | 路径 | 内容 |
 |---|---|
 | `myagent/` | agent 内核：循环、模型客户端、工具、会话日志、上下文压缩 |
-| `myagent/personal/` | 网关、渠道、记忆、审批与自主权、设置、提醒、任务、目标（科研跟踪 / 学习目标） |
-| `myagent/personal/daily/` | 早报、论文池、隔离分读器、晚间打卡 |
-| `myagent/personal/vault/` | 知识库：spot、掌握度、复习、测验、学习路径 |
-| `myagent/personal/life/` | 记账、差旅规划 |
+| `myagent/personal/` | 底座：网关、渠道、记忆、审批与自主权、设置、任务和目标框架、早晚报骨架、隔离分读器、扩展接口 |
+| `myagent/extensions/learning/` | 学习助理：知识点、掌握度、复习、测验、学习路径和学习目标 |
+| `myagent/extensions/life/` | 生活助理：提醒、任务、记账、日历 |
+| `myagent/extensions/<其他>/` | 可选扩展，每个目录一个功能 |
+| `examples/extensions/` | 扩展示例和写法说明 |
 | `myagent/pa/` | `orbit` 命令行与 TUI |
 | `desktop/` | Electron 桌面应用（无构建步骤的 ES modules） |
 | `eval/` | 评测脚本与用例 |

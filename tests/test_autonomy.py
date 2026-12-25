@@ -16,7 +16,9 @@ def _agent(tainted=False):
 
 
 def test_builtin_levels_match_old_policies():
-    pol = Autonomy().policy("main")
+    main = Autonomy()
+    main.ext_auto = {"ledger_add"}          # 记账是扩展的工具，档位由扩展登记（D83）
+    pol = main.policy("main")
     assert pol(_tool("memory_search", True), {}, _agent())[0] == "allow"
     assert pol(_tool("core_memory_append"), {}, _agent())[0] == "allow"
     assert pol(_tool("core_memory_append"), {}, _agent(tainted=True))[0] == "ask"
@@ -72,7 +74,7 @@ def test_suggest_mode_denies_writes_in_cron_even_with_override(tmp_path):
     (gw.cfg.home / "autonomy.toml").write_text('[tools]\ncore_memory_append = "auto"\n', encoding="utf-8")
     asyncio.run(gw.command("/autonomy reload"))
     job = Job(name="t", prompt="检查一下", kind="every", minutes=60, id="t1")
-    asyncio.run(gw._run_job(job))
+    asyncio.run(gw.jobs.run(job))
     tool_msg = llm.seen[1][-1]
     assert "只读建议档" in tool_msg["content"]
     assert "写点东西" not in memory.store.block("current_focus")["value"]

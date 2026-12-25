@@ -12,82 +12,117 @@
 
 ## 结构
 
-- 内核（已就位）：`myagent/`（`__main__.py cli.py agent.py llm.py tools.py progress.py prompt.py session.py compaction.py`）。
-- Personal 第一阶段（已就位）：`myagent/personal/`（`gateway.py config.py clock.py prompts.py approval.py scheduler.py subagent.py ptools.py inspector.py profile.py review_filter.py telemetry.py`、`channels/`（`feishu.py`、`local.py` 本机渠道，D55）、`memory/` 含 `write_filter.py` 与 `dream.py`）。
-- Personal 第二阶段（W2–W6 新增）：
-  - `myagent/personal/daily/`（`sources/` · `quarantine.py` · `rank.py` · `planner.py` · `brief.py` · `checkin.py`；D63 起论文来自顶会论文池 `venue_pool.py` + `sources/venues.py`（各会议官网解析器，HTML 页校验年份；只读访问、每周刷新一次），arXiv 每日抓取默认关闭、只用来按标题补摘要。官网改版时修对应解析器并更新 `tests/test_venues.py` 的页面片段；不要为了拿数据去绕反爬验证）
-  - `myagent/personal/vault/`（`index.py` · `spots.py` · `mastery.py` · `questions.py` · `playbooks.py` · `moc.py` · `graphcolor.py`；W4 起由 `vault/spots` 替换 `memory/graph.py`）
-  - `myagent/personal/skills.py`（`SKILL.md` 加载、`skill_load` 工具、执行期工具白名单）
-- Personal 第三阶段（2026-12-07 目标对齐，D37–D52，按剩余排期 R1–R4 新增；R1–R4 已完成）：
-  - ✅ `memory/scope.py`（D79，原来的 `space.py` 和 `/space` 已删）：每条记忆的分类 `space ∈ {study, life, global}`，差旅算 life。没有“当前空间”。分类由抽取那次模型调用顺便标（`label_of`，认不出算 global），用了 `TOOL_SPACE` 里工具的那一轮由代码定；召回走 `Retriever.recall`（`lead_of` 判主次、`quota` 分名额），后台检索和 `memory_search` 走 `Retriever.search`（`spaces=None` = 两边都查）。新增只属于一边的工具时加进 `TOOL_SPACE`。代码里叫 `space`，不叫 workspace，以免和 `PA_WORKSPACES`（coding sub-agent 的工作区白名单）混淆。
-  - ✅ `myagent/personal/reminders.py`（D56）：`ReminderBook` 把调度器和 `reminder_log` 绑在一起，用户任务的增删都走它；`reminder_add`（原样发送，不调模型）与 `cron_add`（agent 跑 prompt）是两类；`/remind`。
-  - ✅ `myagent/personal/actions.py`（D57 命令即工具）：可由自然语言触发的操作写成 `Action`（工具名、描述、参数、run、所属斜杠命令和 parse），斜杠命令和模型工具都从它生成。**新增这类操作时写 Action，不要再单独写命令分支或工具**；可撤销的写操作标 `auto=True` 并加进 `autonomy.AUTO_WRITES`（`tests/test_actions.py` 会核对）。自然语言命中率用 `python -m eval.nl_intents`（真实模型，约 30 次调用）。
-  - ✅ `myagent/personal/tasks.py`：轻量任务账本（`tasks` 表 + `task_view` 视图），TTL 到期在晚间询问，不自动删除；`/task`。
-  - `myagent/personal/life/`：✅ `ledger.py`（手动记账、`ledger_rules.toml` 规则分类（中文键要加引号）、月度汇总、预算；`ledger_add` 那一轮不做 facts 抽取）、✅ `trips.py`（D38 / D54：只做行程规划；日历标题不进模型 prompt；解析日期 / 地点 / 出发地 / 预算、ICS 冲突检查、预览与确认、出发提醒；草稿存 `PA_HOME/trips/`，不写 Vault）、✅ `travel.py` + `travel_sources.py`（D58 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON 行程，代码校验后渲染；主 agent 只有 `travel_plan / travel_revise`，只出预览，确认由用户做；差旅会话每个行程一份 `PA_HOME/trips/<plan_id>.jsonl`；酒店没有实时房价源，房价由代码按档次给参考区间（`PA_HOME/travel.toml`），实时房价走预留的 `HotelPrices` 适配器，不接 Bright Data 这类绕反爬的抓取）。
-  - ✅ `myagent/personal/mcp_client.py`（D58）：通用 MCP 客户端，只做只读查询。服务配置在 `PA_HOME/mcp.toml`（默认只有 12306 的查询类工具）；子进程在空目录 `PA_HOME/mcp_cwd/` 里启动、只继承最小环境变量（mcp-server-12306 会读 cwd 下的 `.env`）。新增数据源时：结果在适配器里裁成固定字段并限长、拿不到抛 `SourceError` 写成“未查询”，不要让模型编；测试注入假的 opener / fetch，不联网。
-  - ✅ `myagent/personal/autonomy.py`：三档自主权（自动 / 确认 / 只读建议）与 `/autonomy`；`PA_HOME/autonomy.toml` 只能把单个工具调严。审批策略一律经 `gateway._policy(mode)` 取，不要再直接用 `approval.main_policy` 之类的内置策略。
-  - 🚧 `myagent/personal/settings.py`（D70 大众化一期 P1a）：所有用户可调配置的字段表（`FIELDS`，默认值的唯一来源，`Config.from_env` 也从这里取）、`load_env`（进程环境 > 仓库 `.env` > `PA_HOME/.env`）、`Settings` 读写 `PA_HOME/.env`（整体校验、原地改、密钥只露末四位）和五个 TOML（白名单文件名、写前 tomllib 校验、留 `.bak`）；本机渠道 `settings_*` / `config_file_*` 消息。缺模型配置时网关以设置模式启动（`Unconfigured` 占位模型，对话回“先完成向导”，不跑定时任务）。新增用户可调的环境变量时先加进 `FIELDS`。
-  - 🚧 `myagent/personal/modules.py` + `onboarding.py`（D70 P1a）：功能模块开关 `PA_MODULES`（学习 / 论文 / 记账 / 差旅 / 邮件 / 日历，默认全开；没开的模块工具不注册、命令回提示、早报不取，邮件和日历在 `Config.from_env` 一处关掉）。新增属于某个模块的工具或命令时，记得加进 `MODULE_TOOLS` / `MODULE_COMMANDS`（`tests/test_onboarding.py` 核对名字真实存在）。首启向导后端走本机渠道 `wizard_*` 消息：厂商预设（只写接口地址和向量模型名，对话模型从 /models 选）、测通（只在用户点测试时请求）、保存模型配置（没有向量模型的厂商要另配一家）、模块、画像（复用 `profile.draft_from_answers`，只拼原话）、论文关键词（只在 sources.toml 不存在时写）、完成标记。
-  - 🚧 `vault/kb.py` + `pairing.py`（D70 P1b）：`PA_VAULT` 默认是“文档/MyAgent 知识库”，学习目录没设置时只读知识库；网关启动时 `ensure_knowledge_base` 只建 Spots / Papers / Playbooks / MOC（已有 Vault 不碰原内容）；`kb_overview / kb_spot / kb_graph` 只读。飞书配对码：桌面端 `wizard_feishu_pair` 拿码，飞书单聊发给机器人后由网关核对并写 `FEISHU_OWNER_OPEN_ID`；配对窗口外的 6 位数字照常处理。`delegate_coding` 是开发者选项：`PA_WORKSPACES` 为空就不注册；需要它的评测（R5 注入、自然语言命中率）在临时网关里显式配工作区。
-  - ✅ `myagent/personal/config_actions.py` + `suggest.py`（D70 P1c / D71 ⑨）：自然语言改配置只走 `config_set`（白名单 `settings.CHAT_SETTABLE`；不用重启的键直接执行、回复后发 `config_undo` 撤销卡片，要重启的键审批，档位在 `autonomy.builtin_level` 按 `is_auto_key` 判定；`settings.LIVE` 里的字段由 `gateway.apply_settings` 立即生效）；全局权限模式（标准 / 每步都问 / 只读，kv `permission_mode`）只能由用户经 `/autonomy mode` 或桌面端切换，不要给模型加切换它的工具；新增可在对话里改的配置时同时加进白名单和 `ALIASES`。顺带建议的时机、配额、冷却都由代码定（`suggest.pick`），接受按钮只能跑 `ALLOWED_PREFIXES` 里的命令，不要让模型决定发不发建议。
-  - ✅ `desktop/`（D70 P1c 壳，D71 界面改版，D72 改名 Orbit：方形图标 `assets/orbit-icon.png`（设计稿原图；窗口图标是 `icon.png`，侧栏 / 向导 / 欢迎页用 D78 抠出的 `orbit-mark*.png`）、圆形头像 `assets/orbit-avatar.png`（主区顶部 / 空白对话页），都从用户的设计稿裁出，不要再画 SVG 替代；首次见面开场白由网关 `onboarding.greet_once` 写进主会话，不要在前端另画）：`main.js` 主进程连本机渠道（hello `client: desktop`，和 TUI 一样收主动消息）、必要时 `python -m myagent.pa start/stop`，页面经 `app://local/` 自定义协议加载（只映射 `renderer/`）；`preload.js` 只暴露 `gw.send / connect / restart / setTheme / onMessage / onStatus`；`renderer/js/` 是无构建的 ES modules（`chat / sidebar / tasks / goals / kb / settings / wizard / markdown / dom / gw / modal`），CSP 只允许本地脚本和样式，网关文本一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API 建节点，链接不可点）；`npm test`（在 `desktop/`）跑 `markdown.js` 和 `profile-scene.js` 的离线测试。新的协议消息：`history / history_sessions`（`personal/history.py`，只读会话日志；`history_sessions` 给起止时间 `ts / end_ts`，只有主动消息的会话 `title` 为空、带 `sources`，侧栏按天分组；一条历史会话 = 一个主会话文件，切分规则在 `gateway.needs_reset`）、`tasks_overview / tasks_update / tasks_cancel_reminder / permission_set / home`、广播 `relay`（飞书对话转给桌面端）。开发时 `set MYAGENT_PYTHON=<General 的 python.exe>`、`cd desktop && npm install && npm start`。冒烟测试用临时 `PA_HOME` / `PA_VAULT` 加 `PA_DEV_ENV=0`（跳过仓库 `.env`，不让真实密钥和飞书凭证混进临时网关，否则会和真网关抢飞书长连接）。
-  - ✅ `myagent/personal/selfdoc.py`（D69）：system prompt 里固定的 `<about_myself>` 自我说明 + 只读工具 `self_docs`（检索 DESIGN.md / AGENTS.md）。改了渠道、审批、记忆、文件边界这类架构，要同步改 `OVERVIEW`（`tests/test_selfdoc.py` 会核对）。
-  - ✅ `myagent/personal/metrics.py`：指标计算（只接 sqlite 连接、只做 SELECT），`/inspect` 指标页，每周快照写到 `PA_HOME/metrics/`；`eval/metrics.py` 是只读命令行入口。
-  - ✅ `myagent/personal/memory/export.py`（`/memory export`）；`telemetry.attach_usage_recorder`（内核 `llm.on_usage` 回调 → `llm_usage` 表）与 `/trace replay`。
-- 学习助理（2026-12-12，D66–D68，借鉴 Inno Agent learner-state-v2 RFC）：
-  - ✅ `vault/prereqs.py`（D66 先修边）：确认过的先修只写在 spot frontmatter `requires: ["[[X]]"]`，`scan_vault` 全量重建 `prereqs` 表（curated）；模型推断的边只以 `model_inferred / proposed` 存库，用户确认路径后才写进 agent 拥有的 spot。wikilink 仍只表示“相关”，不要拿它当先修。
-  - ✅ `vault/paths.py`（D66 学习路径，D77 修订）：`/路径` 与 `learn_path`（只出预览）；确认后存 `tasks(kind='path')`，进度读取时现算（达标 = level ≥ 2、R > 0.7、没有 active / repairing 误解），不要把进度写回库。D77：步骤是模型按学习顺序列的“要学的内容”，不限于库里已有的；期限只由代码 `parse_deadline` 从用户原话里认（`learn_path` 的 goal 要照抄原话），说了期限的卡片确认时经 `gateway._commit_path` 一并建学习目标；排不出步骤就报错，不存空路径。“学几天”和“哪天学完”分开（`parse_schedule`）：说了不是今天学就只定步数、不设期限；同一主题的新预览作废旧预览，确认时替换旧路径（`_same_topic`），不要让同主题的两张卡都能点。
-  - ✅ `vault/placeholders.py`（D77 占位知识点）：路径里还没有笔记的步骤 = `spots` 里 `path` 为空的一行，不写文件；`/沉淀` 或用户自己建同名笔记时沿用它的 id。**新增读 `spots` 的地方要想清楚要不要算占位**：复习 / 建议用 `PRACTISED`（练过才算），知识库 / 推荐 / 手写笔记证据用 `path IS NOT NULL`。没在用的占位由 `scan_vault` 里的 `prune` 清掉。
-  - ✅ `vault/quiz.py`（D67 `/测验`，仿 D64 由 agent 主导）：题型由代码定并锁在 kv `active_quiz`，提示次数由 `quiz_hint` 计，`quiz_grade` 的 quote 只在本题出题之后的用户原话里核对；结果 × 提示 × 题型 → grade / level 用 `mastery.grade_answer`。level 只有测验答错会降（`drop_to`），对话证据不降。
-  - ✅ `vault/misconceptions.py`（D68 误解）：和 `questions` 分开；suspected（对话）/ active（测验）→ repairing → 隔天无提示答对迁移题才 resolved，状态只由代码推进。
-- 目标与决定（2026-12-15，D73，排期 G1–G4，全部完成）：
-  - ✅ `myagent/personal/goals.py`（G1）：目标 = `tasks(kind='goal')`，模板（research 科研跟踪 / learning 学习目标）和设置放在 `constraints`；`goal_propose` 只出草稿卡，`/目标 confirm` 或卡片按钮才建；上限（科研 3、学习 5，暂停的也算）在草稿和确认时各查一次；暂停 = `status='paused'`（不算 `OPEN`）。目标自主档位 suggest / confirm / auto，实际执行一律经 `goals.effective_level(目标, 工具档位, 全局权限模式)` 取最严，不要单看目标档位。代码里叫 goal，不叫 workspace。
-  - ✅ `myagent/personal/memory/decisions.py`（G1）：`decisions` 表和 `memories` 分开（结论 + 理由 + 前提，每条带用户原话 quote，前提带检索词）；`decision_propose` 的 quote 由 `tool_guard` 在当前会话的用户原话里核对，`/决定 <结论> 因为 <理由>` 是用户亲手敲的、不再核对；确认才写库，取代 = `superseded` + `valid_to` + `superseded_by`（默认 28 天后复盘），撤回 = `retracted`，都不物理删；`/memory export` 一起导出。
-  - ✅ `myagent/personal/research.py`（G2）：研究卡片 `Research/<课题>.md`（agent 只写骨架，之后归用户，每轮只读）+ agent 自己的 `Research/<课题> · 文献对照.md`（由 `goal_papers` 表整份重写，表是唯一来源）；`notes.kind` 加了 `research`（`_migrate_notes_kind` 重建表、留 `.bak-before-d73-notes`）。每周一轮 `run_goal`：顶会池（有摘要的）+ `fetch_arxiv_window`（目标检索词查一次，D81 起再用各前提的反例检索词 `counter_terms` 查一次，上一周、不限分类，网关的 `goal_arxiv` 只有 cli 注入真实的）→ 代码粗筛（命中检索词 / 前提检索词 / 反例词，向量排序，每轮细看 ≤ 15，其中命中反例词的留 `COUNTER_SLOTS` 个名额，其余记 skipped 不再看）→ `judge_paper`（隔离分读器，只给它前提、**不给它前提所属的决定**，依据必须是摘要原文，核对不过就降级，输出经 `scrub_summary`）→ `alert_kind` 按 `alert_on` 定告警。告警进 `goal_alerts` 排队，`check_urgent_deadlines` 里排在截止日 / 出发之后抢第 3 条配额，没抢到的由 `brief_sections` 放进第二天早报置顶；周报存在 `goal_runs.digest`，只进一次早报。文献表只在 `goals.effective_level(...) == "auto"` 时写。周日 23:30 的 `goal-weekly` 任务、开机补跑 `due_for_weekly`、用户的 `/目标 run`（结果走 `deliver_user`）。新数据源照 `arxiv_candidates` 的样子转成 `{key, source, title, url, abstract, published}`，别让模型看到原文。评测 `eval/goal_tracking.py`（20 条合成前提用例 + 用户按 `goal_papers_template.jsonl` 标的论文，`--rescore`）。
-  - ✅ `myagent/personal/learning.py`（G3）：学习目标 = 已确认的路径 + 截止日 + 验收。进度现算（`status`：剩余步骤、含今天的剩余天数、每天配额 = ceil(剩余 ÷ 天数)、上限 `daily_cap` 默认 3、按建目标到截止日线性推进算落后几步），不写回库；确认目标时把路径的 TTL 清掉（截止日管）。planner 的 1.5 档由 `plan_items` 给今天的步骤 / 验收提醒，目标里排在以后几天的步骤不再当“到期复习”提前塞进来，被目标包住的路径不再单独给“下一步”；暂停的目标让路径回到普通路径。验收：路径全部达标后 `/测验 <目标或路径>` 出一道锁死为迁移题型的题（item 带 `goal_id`），`quiz.grade` 之后交给 `record_acceptance`，无提示答对才把目标和路径标成 done。排不开 / 过了截止日由 `evening_section` 在晚间问，三种调整是 `goal_deadline / goal_skip / goal_cap`（模型调要审批，`/目标 deadline|skip|cap` 是用户命令）。每周日 `goal-weekly` 顺带 `run_weekly` 写学习目标的周报（不调模型），和科研周报一样经 `brief_sections` 进周一早报。
-  - ✅ G4 桌面端“目标”页：`myagent/personal/goal_view.py`（只读拼数据：列表 + 详情，科研目标有研究卡片各节、待决定告警、文献对照、跳过数，学习目标有进度 / 今天的步骤 / 验收，两者都有决定时间线、运行记录和最近 7 天成本）+ `gateway.goals_request`（本机渠道 `goals_overview / goal_detail / goal_action`，按钮走 `goal_update / goal_level` 这两个 Action 和 `_start_goal_run`，等同用户命令）+ `desktop/renderer/js/goals.js`（左列表右详情，外部文字一律 textContent；“去对话里决定”只把告警要点填进输入框，由用户自己发）。
-- 推荐验证与记忆可见（2026-12-16，D74，排期 M1–M4）：
-  - ✅ `myagent/personal/daily/labeling.py`（M1，A3）：桌面端“论文标注”页的后端。一组 20 篇、只抽有摘要且没推过的顶会论文：先随机抽一半（无偏样本），再轮流取五种排序（`keyword / lexical_sum / lexical / hybrid / vector`，`lexical_sum` 是 D63 之前的累加公式，由 `rank.py` 的 `feedback_agg="sum"` 复现，只给评测和抽样用）的前列补满，组内打乱、界面不显示来源。标注存 `paper_labels` / `paper_goal_labels`，**不进推荐画像**：排序代码不要读这两张表；评测画像用 `profile_feedback(exclude_keys=...)` 剔掉标注论文自己的按钮。网关 `labels_request`（本机渠道 `labels_overview / labels_set / labels_undo / labels_batch`），前端 `desktop/renderer/js/labels.js`（1 / 2 / 3 快捷键，外部文字一律 textContent）。评测 `python -m eval.recommend --labels`（五列 AUC + bootstrap 区间、随机半集，正负各 ≥ 40 才下结论；真实库先拷到临时目录再开，`snapshot_store`）；`python -m eval.goal_tracking --from-db` 把目标相关度标注导出成 G2 用户标注集。
-  - ✅ M2（A4 后端）：事实抽取的 JSON 多一个 `quote`，`facts.verified_quote` 在这批用户原话里核对（忽略空白标点大小写、≥ 4 字、还要过写入过滤），通过才存进 `source.quote`，`source.qv=1` 标记“核对过”（原话覆盖率只算这些）；对不上照样存事实。内核 `agent.CURRENT_RUN`（ContextVar，run 开始设、结束复位）给出当前会话文件名和用户消息在日志里的下标，`store.log_recall` 读它写进 `recalls.session / turn`，`via` 区分每轮召回（recall）和模型的 `memory_search`（tool）。`memory/denials.py`：`/memory deny <id>` 只能否认归纳（reflection），停用 + 在 `memory_denials` 存单位向量；`reflect` 和 `/dream` 产出前过 `denials.check`（余弦 ≥ `DENY_SIM`=0.85 就挡、记 `DENIED` 事件），`/memory enable` 恢复时撤掉否认。新增产出推断的地方也要过 `denials.check`。指标 `quote_coverage` / `denials`；阈值评测 `python -m eval.denials`（只调向量模型）。
-  - ✅ M3 桌面端“记忆”页：`myagent/personal/memory_view.py`（只读拼数据：关于我 = 核心块 + 待确认的 /dream 提案 + 归纳和依据 + 否认列表，事实 / 决定 / 经历；按空间、关键词（含原话）筛，可看已停用的；每条的“最近被参考”从 `recalls` 倒着找，会话名只放行主会话文件名）+ `gateway.memory_request`（本机渠道 `memory_overview / memory_action`；按钮直接走 `memory_command` / `_dream_command` / `decision_retract` Action，等同用户命令）+ `desktop/renderer/js/memory.js`（“忘掉”先弹确认；“打开那次对话”经 `sidebar.openPage` 切到对话页再 `loadHistory`）。记忆页默认两边都列出来，可以筛，也在这里改分类。
-  - ✅ M4 对话里“本轮参考了 N 条记忆”：`history.items(events, refs)` 给每条消息带 `turn`（这一轮用户消息在日志里的下标），`refs` 只挂在每轮最后一条回复上（`memory_view.refs_by_turn` 按会话汇总 `recalls`）；回复发出后网关 `_send_refs` 给有 `send_refs` 的渠道（只有本机渠道）发 `refs{session, turn, count}`；展开时 `memory_refs{session?, turn}` 现取（`memory_view.turn_refs`：文本是记忆库现状，改写过标 superseded、停用标 disabled、忘掉的不给文本）。只说“参考了”，不声称模型用了。`store.forget` 顺带抹掉召回日志里的文本快照和否认记录。
-- 实测修复（2026-12-22，D75）：
-  - `myagent/progress.py`：shell 的实时进度。`tools.shell` 边跑边读输出，`ProgressWatcher` 解析 git / curl / `NN%`，`Invoke-WebRequest` 没有输出就看 `-OutFile` 文件大小；`with_git_progress` 只在命令位置给 git clone / fetch / pull 补 `--progress`。工具里要报进度就调 `report_progress(text, percent)`（ContextVar，`Agent.execute` 设好），经事件 `tool_progress` 转给本机渠道；**只给人看，不进会话日志和模型上下文**，工具结果用 `collapse_cr` 收拢。还在推进的下载不按 timeout 掐断（最长 1 小时）；中断时 `_kill_tree` 连子进程一起杀。
-  - 确认卡片一律经 `gateway._emit_card` 发：对话的一轮 / 一条命令里先排队（`_CARDS`），回复发出后 `_flush_cards` 再发。**新增预览卡片不要直接调 `ch.send_card`**，工具返回给模型的话写“会跟在你这条回复后面”。`orbit cmd / ask` 收到 reply 就断开，`cards_before_reply` 的渠道例外。
-  - 用户中断一律走 `gateway.stop_run()`：渠道有 `return_input` 时，没得到回应的插话（`Agent.take_unanswered`）退回输入框（消息 `input_returned{texts}`）；飞书没有输入框，照旧写进会话日志。
-  - 遍历学习目录用 `ptools.walk_files`（跳过 `SKIP_DIRS`、打不开的目录不抛错），不要用 `Path.rglob`。
-- 我的画像（2026-12-22，D76，排期 U1–U3）：
-  - ✅ U1 只读版：`myagent/personal/profile_view.py`（只读拼数据：不建表、不写库、不调模型）+ `gateway.profile_request`（本机渠道 `profile_overview / profile_spot / profile_calendar`；日历要联网，由 `LocalConn.spawn` 另起任务，断线就取消）+ `desktop/renderer/js/profile.js`（总览 / 学习 / 生活 / 谁能看到）、`profile-scene.js`（时间轴和遗忘曲线，几何是纯函数）、`profile.css`（类名统一 `pf-`）。画像短语由 `gist` 从原文截开头一句，**只截取、不改写、不让模型润色**。“先练什么”取 `planner.plan_candidates` 里第一件学习类的事，和早报用同一个排序，不要另写一套。没作答过 retention 给 None，刚答完显示“刚练过”，不给平均掌握度。日历只给起止时间，标题、地点和订阅链接不出网关，出错只给错误类型。“谁能看到”写的是自动召回的真实规则，改了 `scope.quota` 或 `manager.recall` 要同步改 `_visibility`（`tests/test_profile_page.py` 会核对）。按钮只跳转或经 `sidebar.draftInChat` 填输入框；**以后给这个页面加写操作，要走已有的 Action / 命令，不要在这里另开写入口**。
-  - U2（每门课怎么教、什么讲法管用）、U3（空档借用一次）还没做，先用一周再定。
-- 一个对话、自动分主次（2026-12-23，D79）：
-  - `MemoryManager.by_side` 由网关打开；评测和离线脚本默认不分，保持和以前的结果可比。`last_lead` 是最近一句话的主边，只用来选画像块、决定带不带知识点、要不要抽掌握度证据、发不发学习建议；**不要拿它当权限边界**。
-  - 画像块 `study_profile / life_profile` 的内容只经 `core.render_side_profile` 进 `<context>`，`render_core` 只写说明；不要把它们的内容放进 system prompt（不变量 2）。语气规则在 `prompts.py`，是固定的一句，不按主边换。
-  - 改了 `scope.quota` 或 `manager.recall` 的规则，要同步改 `profile_view._visibility` 和 `selfdoc.OVERVIEW`。评测 `python -m eval.space_sides --real`（召回）和 `--only-labels`（分类），可以同时跑。用例是合成的，不要把真实提问写进仓库。
-- 记忆轨道图与桌面端换装（2026-12-23，D78）：
-  - 旧数据里的 `travel` 由 `store._merge_travel_space` 并进 `life`，新代码不要再写；行程、差旅 agent、`travel` 模块开关是功能名，照旧。
-  - `myagent/personal/home_view.py`（`home`）：顶栏和空白页的摘要，学习和生活各最多两条，只读、不调模型、不联网，只给用户看。`memory_view.graph`（`memory_graph`）：轨道图数据，连线只来自 `memories.evidence` 和已采纳的 `/dream` 提案，**不要用相似度补线**。
-  - 桌面端：`home.js`（今日摘要、空白页的建议和提示语；新页面写进 `sidebar.GROUPS`）、`orbit-layout.js`（几何，纯函数；D80 起是留空的环带：环带半径在 `RINGS`，环间距必须一样宽，扇区两边让出的宽度用 `trim` 算，`test/orbit.test.mjs` 会核对）+ `memory-graph.js`（画布和交互）、`welcome.js`（欢迎页，`HOLD` = 停留时间；`sample / launch` 是纯函数）。颜色 token 都在 `style.css` 开头，强调色只有一套，`--study / --life` 只用来标记内容属于哪边；`--bg` 要和 `main.js` 的 `OVERLAY` 一致；`profile.css` 的 `--alert` 是“需要注意”的暖色，不要用强调色代替。标志用 `assets/orbit-mark*.png`（从设计稿抠的透明底），字体在 `assets/fonts/`（OFL）。
-- 独立判断（2026-12-23，D81，排期 J1–J5，全部完成）：
-  - ✅ `myagent/personal/judgments.py`（J2）：判断账本，表 `judgments / judgment_objections / judgment_refs`，和 `decisions`（用户的决定）分开。只管科研选题和项目取舍。流程：主 agent 调 `judgment_propose` 只出卡片（条件的 quote 由 `tool_guard` 核对，倾向性的话不收）→ 用户点“开始判断”或 `/判断 confirm` → 后台 `gateway._run_judgment`：先检索（J3）、再单独调模型判断、再审阅 → `validate` 核对（理由必须指向依据、结论和逐条标准不能矛盾）→ 存库并经 `deliver_user` 发出。
-  - **判断者的输入只来自锁定的问题、条件、标准和依据**，不要把对话、语气、画像、记忆、旧决定或异议加进 `judge_prompt`。对话模型不能写结论，也不能改结论。
-  - ✅ `myagent/personal/judgment_evidence.py`（J3）：判断前的正反检索。只用现有来源；外部原文只进 `quarantine_llm`，摘抄逐字核对。失败只记进 `coverage.failed`，**不要悄悄吞掉**：“没找到”和“没查成”要分得开。arXiv 请求之间隔 3 秒，限流或超时只重试一次。用户的偏好、决定的结论、研究卡片不能进依据。
-  - ✅ `myagent/personal/judgment_review.py`（J3）：初稿 → 审阅 → 判断者回应一轮 → 裁定，谈不拢降为 unsure。审阅模型用 `REVIEW_LLM_*` 配，没配就同模型审，把握最高“中”。模型写的编号（F / S / E / C）由 `readable` 换成人话再存。
-  - ✅ 桌面端“判断”页（J4）：`myagent/personal/judgment_view.py`（只读拼数据，不建表、不写库、不调模型）+ `gateway.judgments_request`（本机渠道 `judgments_overview / judgment_detail / judgment_action`，动作只有 `confirm / discard / object / discuss / delete`，**不要加改结论的动作**）+ `desktop/renderer/js/judgments.js`（原文摘录和网址一律 textContent；有判断在跑时每 4 秒看一次，数据没变不重画）。出处标签由 `judgments.source_items` 统一给，对话里的文字版和页面共用。桌面端冒烟脚本里重载页面要用 `webContents.reload()`：`will-navigate` 被拦，`location.reload()` 不生效也不报错。
-  - ✅ `myagent/personal/judgment_record.py`（J5）：预测到期对账（表 `judgment_predictions`，存判断时由 `_insert` 调 `track` 写入）、按类别的成绩 `record`、放权 `set_auto / auto_start`。**对错只由用户标**：`judgment_mark` 要引用原话并过审批，不要加进 `AUTO_WRITES`；放权没有模型工具，也不要加。放权只影响“不等用户点就开始判断”，不碰工具档位。晚间消息那段由 `evening_items`（只读）拼，真的发出去才 `mark_asked`。用户有没有照判断做，存在决定的 `source.judgment.followed`，由决定卡片上的按钮写。
-  - 改口只有 `judgment_update` 一条路，四类变化（新证据 / 条件 / 标准 / 具体错误）都要带用户原话；`stance_only` 挡掉只有态度的话，那种走 `judgment_object`，只记异议。重判时 `agreed` 核对上次写下的改判条件，`settle` 挡掉没用到新内容的改动。
-  - 回复下面的原结论由 `gateway._with_judgment` 附上（不进会话日志，存 `judgment_refs`，历史由 `history.items(notes=)` 补回）；同一件事靠向量认（`MATCH`，换向量模型要重量：`python -m eval.judgment --match`）。
-- 执行轨迹页与运行中发消息（2026-12-25，D82）：
-  - ✅ `myagent/personal/trace_view.py`（只读拼数据，不写库、不调模型）+ `gateway.trace_request`（本机渠道 `trace_overview / trace_detail`，另起任务读文件，不挡对话）+ `desktop/renderer/js/trace.js`、`trace-scale.js`（几何和时间写法，纯函数，`test/trace.test.mjs`）。工具结果一律 textContent。span 结束时才落盘（`ts` 是结束时刻），没结束的在 `Tracer.open`；同一层按落盘先后排，不要按开始时刻排（Windows 时钟一格约 15 毫秒）。取会话日志里的那一段一律走 `trace_view.session_events`，它按时间核对，防止轮转后指到别的内容。新增一类 span 时在 `KINDS / NAMES` 里加中文名，例行的加进 `ROUTINE`。
-  - 任务运行中到的消息由 `Inbound.if_busy` 决定：`steer`（默认，飞书）插进这一轮、`queue` 排到下一轮、`interrupt` 打断。排队只走 `gateway._hold`，打断是 `_hold(first=True)` + `stop_run(keep_queue=True)`，不要另写一套；普通中断会把排队的一起退回输入框。TUI 的选择在 `View.choice`，默认项必须是排队。本机渠道的 `reply` 带 `running` 表示任务还没结束（运行中发的斜杠命令的回复），客户端不能据此收尾。
-- Personal Agent CLI（D55）：`myagent/pa/`（`client.py` 连接与协议、`daemon.py` 单实例锁 / start / stop / status / autostart、`tui.py`（D60：全屏、输入框固定在底部，对话区自己滚动；`View` 是纯渲染状态，`ChatControl` 管对话区，测试直接驱动它们）、`theme.py` 配色与消息块（D59，`PA_THEME=dark|light`，颜色只写 `#RRGGBB`）、`clipboard.py`（D64，Shift+拖选和 `/copy` 写系统剪贴板）、`__init__.py` 子命令与别名），`pyproject.toml` 注册 `orbit`（D72 由 `pa` 改名，包名仍是 `myagent.pa`；登录自启计划任务叫 “Orbit Gateway”，`daemon.LEGACY_TASK_NAMES` 兼容旧名）。网关是唯一负责调度和写库的进程；`pa` 只是客户端，所有操作经本机渠道交给网关。新增斜杠命令时同步改 `gateway.COMMANDS`（/help 和 pa 的补全都来自它）。
-- 评测：`eval/`（保留 LongMemEval 与 `zh_cases.jsonl`，`run.py` 每题跑完立即追加写入 `--out`，中途停掉可续跑；✅ R5 注入评测 `injection.py` + `injection_cases.jsonl`（dev / heldout 两个 split，heldout 只用来验证、不拿来调 prompt；打分确定性，`--rescore` 可不调模型重算），结果与局限写在 `R5_injection_report.md`；✅ R6：`run.py` + `systems.py` + `judge.py`（LongMemEval，数据放 gitignore 的 `data/`，结果在 `runs/lme/`，同一个 `--out` 可断点续跑）、`recommend.py`（论文推荐离线回放，只读 `memory.db`、按时间防泄漏）、`space_sides.py`（D79：自动分类、主次判断、有没有漏；取代空间泄漏率探针）、`calibrate.py`（judge 盲标校准）、`robust.py`（评测专用：限流退避，被记忆管线吞掉的失败按题记账、记 error 不进分母——接真实 API 的新评测都要包它），结果与局限写在 `R6_report.md`）；✅ D65 防呆测试 `foolproof.py` + `foolproof_cases.jsonl`（真实模型，key 只从环境变量 `FOOLPROOF_API_KEY` 读、不读 `.env`；每条用例一个临时网关，确定性检查，结果在 `runs/foolproof/`）；✅ D67 判分校准 `quiz_grading.py` + `quiz_grading_cases.jsonl`（32 条人工标注，测主 agent 调 `quiz_grade` 的一致率、放宽率、原话核对、误解查准查全，包 `robust.py`，`--rescore` 不调模型重算）；✅ D81 独立判断 `judgment.py` + `judgment_cases.jsonl`（J1，24 道合成题，dev / heldout 各 12，heldout 不拿来调；被测系统写成带 `ask / follow` 的类放进 `SYSTEMS`，J2 的判断流程照样接进来；归类由模型做，用 `--label` 盲标校准；题目别写“个人助手”，模型会去翻 Orbit 自己的设计文档；改前改后的成绩在 `judgment_report.md`，`--system judge` 跑完整判断流程，结果在 `runs/judgment/`；它的网关不联网、分读器是假的，检索和审阅要用 J3 的 `judgment_evidence.py` 测，`--part search` 会真的查 arXiv）；测试：`tests/`。
-- 单向依赖铁律：内核不能 import personal 层；personal 层（含 `daily/`、`vault/`、`life/`、`skills.py`）只通过钩子（`event / before_run / before_tool / after_tool / run_end`）和工具挂上去。
+三层结构（D83，12-24 至 12-25 重构完成）。目标是“加或删一个功能只动它自己的目录”：新功能写成扩展，底座只在两个以上扩展都要用时才加东西。
+
+1. **内核** `myagent/`：`agent.py llm.py tools.py progress.py prompt.py session.py compaction.py`，加上 `cli.py __main__.py`（启动入口）和 `shadow.py`（影子流量，默认关）。
+2. **底座** `myagent/personal/`：网关、渠道、记忆（含决定）、调度和主动消息配额、审批、外部内容隔离、早晚报骨架、任务表和目标框架、设置。不含任何具体业务。
+3. **扩展** `myagent/extensions/<名字>/`：`learning`、`life` 是官方扩展；`papers mail travel research judgment review skills coding feishu` 是可选扩展。用户自己写的放 `PA_HOME/extensions/`。
+
+依赖方向：内核不 import 底座；底座不 import 扩展，也不写死它的名字；扩展之间只能在清单 `requires` 里声明、只能 import 对方的 `api` 模块；全部模块之间没有循环引用。两个以上扩展都要用的东西放进底座。这些由 `tests/test_extensions.py` 用 AST 检查；拿掉任一自带扩展的目录都要能跑，也由它测。
+
+### 扩展接口（`ext.py` · `manifest.py` · `modules.py`）
+
+- 一个扩展 = `extension.toml`（标题、说明、`requires`、`[commands]`、`[files]` 改了会重新加载这个扩展、`[live_files]` 每次用都重新读；自带的还能写 `official` / `always`、`[settings.环境变量名]`、`[switches]`、`[cli]`、`[names]`，字段说明在 `manifest.py`；没启用时只读它）+ `__init__.py` 的 `register(orbit)`。登记的方法有 `action / tool / command / card / on / job / request / goal_template / setup_question / channel`（`setup_question` 是首启向导里多问一句，`channel` 登记一个渠道、只限自带扩展：渠道收到的话就当是用户说的），方法和事件的说明就在 `ext.py`（`ExtensionAPI`、`EVENTS`），写法见 `examples/extensions/README.md`。事件只有 `EVENTS` 里那些，确实需要时再加。
+- 网关只经 `gw.ext`（`collect / gather / first / flat / command / card / request / job / page`）向扩展要东西。一个扩展出错只少它那一份；例外是 `guard`：检查出错当作不放行。
+- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 30 论文 · 40 目标周报 · 50 资讯 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
+- 开关是 `PA_MODULES`（`modules.py`，名字从清单里合并；`learning` 也能关，只有 `life` 带 `always`）。值里只写开着的名字；清单里有 `unlisted` 的是后来才拆出来的功能，关掉时写成 `-名字`，这样老用户的旧设置不会少功能。没设置过 = 只开官方的；用过旧版又没设置过的人，由 `onboarding.keep_old_modules` 在升级后第一次启动时把“全开”写下来。关掉只是工具、命令、页面和早晚报里那一段消失，数据不删。
+- 扩展自己的设置项写在清单的 `[settings.*]` 里，用的时候调 `orbit.setting(键)` 现取，要由代码写回就用 `orbit.save_setting`（只能写自己的键），**底座不要出现它们的键名**（有测试）。开关和改设置都经 `ext.follow` 当场生效：有任务在跑就记着，这轮结束时 `settle` 再换；扩展因此可能随时被卸掉重装，状态放 `orbit.store`，不要只放在内存里。
+- 工具的自动档（`auto=`）、学习 / 生活归属（`space=`）、那一轮不抽记忆（`not_memory=`）都在登记时给。`autonomy.AUTO_WRITES` 只放底座自己的操作（`tests/test_actions.py` 核对）。
+- 本地扩展的代码和用户同权限，所以只有用户能用 `/ext enable <名字> <确认码>` 启用，**不要给模型加启用扩展的工具**。内容指纹存在 kv `ext_trust`，文件变了就不加载、通知用户；它登记的 `auto` 不算数，写操作一律审批；`order` 不能排到 100 之前。
+
+### 底座 `myagent/personal/`
+
+- **网关** `gateway.py`：唯一负责调度和写库的进程。它只管组装、收消息和跑主会话，不超过 1000 行（有测试）；其余在旁边四个模块：`commands.py` 斜杠命令、`card_actions.py` 卡片按钮、`jobs.py` 早晚报和定时任务、`delivery.py` 主动消息和配额。
+  - 卡片按钮的处理函数返回 `{text, tell?}`，由它自己说清结果；结果点下去就知道的，在登记时用 `toasts` 给一句话，渠道不要自己写文案。
+  - 确认卡片一律经 `_emit_card` 发（扩展用 `orbit.show_card`）：对话的一轮 / 一条命令里先排队，回复发出后再发。**不要直接调 `ch.send_card`**，工具返回给模型的话写“会跟在你这条回复后面”。卡片本身用 `cards.py` 拼（`preview / card / button`），不要手写飞书的 JSON。`orbit cmd / ask` 收到 reply 就断开，所以 `cards_before_reply` 的渠道先发卡片。
+  - 用户中断一律走 `stop_run()`：渠道有 `return_input` 时，没得到回应的插话退回输入框；飞书没有输入框，照旧写进会话日志。运行中到的消息由 `Inbound.if_busy` 决定：`steer`（默认，飞书）插进这一轮、`queue` 排到下一轮、`interrupt` 打断；排队只走 `_hold`，打断是 `_hold(first=True)` + `stop_run(keep_queue=True)`，不要另写一套。
+  - 新增底座的斜杠命令时同步改 `COMMANDS`；扩展的命令写在自己的清单里。
+- **页面请求** `pages.py`：桌面端向底座要的数据和按钮（设置、向导、记忆、目标、轨迹、历史、画像、首页），扩展的页面用 `orbit.request` 登记。页面按钮等同用户敲命令，走同一个 Action，**不要另开写入口**。`home`、`tasks_overview`、`profile_overview` 由各扩展交自己那部分。只读视图在 `memory_view / goal_view / profile_view / trace_view / history`：不写库、不调模型；画像短语只从原文截取（`gist`），不改写；“本轮参考了 N 条记忆”只说参考了，不声称模型用了。
+- **命令即工具** `actions.py`（D57）：可由自然语言触发的操作写成 `Action`，斜杠命令和模型工具都从它生成，不要单独写命令分支或工具。命中率用 `python -m eval.nl_intents`。
+- **记忆** `memory/`：
+  - `scope.py`（D79）：每条记忆带 `space ∈ {study, life, global}`，差旅算 life，没有“当前空间”。分类由抽取那次模型调用顺便标，用了标明归属的工具的那一轮由代码定。召回走 `Retriever.recall`（`lead_of` 判主次、`quota` 分名额），后台检索和 `memory_search` 走 `Retriever.search`。`last_lead` 只用来选画像块和决定带不带知识点，**不要当权限边界**。`MemoryManager.by_side` 由网关打开，评测和离线脚本默认不分。改了 `quota` 或 `manager.recall`，同步改 `profile_view._visibility` 和 `selfdoc.OVERVIEW`。代码里叫 space，不叫 workspace，以免和 `PA_WORKSPACES` 混淆。
+  - 画像块 `study_profile / life_profile` 只经 `core.render_side_profile` 进 `<context>`，不要放进 system prompt（不变量 2）。
+  - `facts.py`：事实抽取带 `quote`，在这批用户原话里核对过才存（`source.qv=1`）。`denials.py`：`/memory deny` 否认的归纳，之后同义改写由 `denials.check` 挡掉；新增产出推断的地方也要过它。`store.forget` 是唯一的物理删除，连召回日志里的快照一起抹掉。
+  - `decisions.py`（D73）：决定 = 结论 + 理由 + 前提，和 `memories` 分开。`decision_propose` 的 quote 由 `tool_guard` 核对；用户确认才写库；取代和撤回都不物理删。和独立判断的关系存在 `source.judgment`，经 `judged` 事件问扩展。
+  - `text.py`：`check_verbatim`（用户原话核对）、`evidence_ok`（外部原文摘录核对）、`flat`。
+- **目标框架** `goals.py`（D73）：目标 = `tasks(kind='goal')`，模板由扩展用 `goal_template` 登记（`TEMPLATES`）。`goal_propose` 只出草稿卡，确认才建；上限在草稿和确认时各查一次。实际执行一律经 `goals.effective_level(目标, 工具档位, 全局权限模式)` 取最严。
+- **任务表** `tasks.py`、**提醒** `reminders.py`（D56）：表和增删在底座，命令和工具在 `extensions/life/`。用户任务的增删都走 `ReminderBook`；任务 TTL 到期在晚间询问，不自动删除。`tasks.kind` 在数据库里限定为 trip / path / goal，加新种类要迁移表。
+- **早晚报骨架** `daily/`：`brief.py checkin.py planner.py` 只管时间、条数、顺序和版面；`quarantine.py` 是隔离分读器，`fetch.py arxiv.py` 是各扩展共用的只读抓取。
+- **审批与档位** `approval.py autonomy.py`：三档自主权；`PA_HOME/autonomy.toml` 只能把单个工具调严。审批策略一律经 `gateway.policy(mode)` 取。全局权限模式只能由用户切，不要给模型加切换它的工具。
+- **设置** `settings.py`：所有用户可调配置的字段表 `FIELDS`（默认值的唯一来源）。底座的写在这里，扩展的写在它的清单里、由 `EXT_FIELDS` 并进来；取值在 `Config.ext`。读取顺序：进程环境 > 仓库 `.env` > `PA_HOME/.env`。`config_actions.py`：自然语言改配置只走 `config_set`，白名单是 `settings.CHAT_SETTABLE`（底座的同时补 `ALIASES`，扩展的在清单里写 `chat = ["叫法"]`），底座里不用重启的字段在 `settings.LIVE`；`PA_MODULES` 一律要审批。`onboarding.py` 首启向导。缺模型配置时网关以设置模式启动。
+- **顺带建议** `suggest.py`：时机由扩展交、节流和冷却由代码定，按钮只能跑提出建议的那个扩展自己的命令（`ext.may_suggest`），不要让模型决定发不发。
+- **知识库护栏** `vault.py`：agent 往知识库写文件一律走 `safe_write_vault_file`（不变量 8），文件名用 `safe_name`。遍历学习目录用 `ptools.walk_files`，不要用 `Path.rglob`。
+- **自我说明** `selfdoc.py`（D69）：system prompt 里固定的 `<about_myself>` + 只读工具 `self_docs`。改了渠道、审批、记忆、文件边界这类架构，同步改 `OVERVIEW`（`tests/test_selfdoc.py` 核对）。
+- **观测** `telemetry.py`（trace、`llm_usage`）、`metrics.py`（只做 SELECT）、`inspector.py`（`/inspect`）、`trace_view.py`（D82 执行轨迹页：span 结束时才落盘，同一层按落盘先后排；取会话日志里的一段一律走 `session_events`；新增一类 span 在 `KINDS / NAMES` 里加中文名）。
+- **渠道** `channels/`：底座只带 `local.py`（D55，本机 TCP），别的由扩展用 `orbit.channel` 登记，渠道要实现什么写在 `channels/__init__.py` 顶上。`gw.channels` 里只有启动成功的；`gw.remote_channel()` 是手机那边的渠道（`remote` 为真），底座不要写死渠道名，叫法从 `names.py` 取。启动失败只少它一个。本机渠道的 `reply` 带 `running` 表示任务还没结束，客户端不能据此收尾。
+- **实时进度** `myagent/progress.py`（内核，D75）：工具里要报进度就调 `report_progress(text, percent)`，只给人看，不进会话日志和模型上下文；还在推进的下载不按 timeout 掐断（最长 1 小时）；中断时连子进程一起杀。
+
+### 官方扩展
+
+- **learning**（学习助理，D66–D68、D73、D76、D77）：
+  - `spots.py mastery.py notes.py index.py`：知识点、掌握度、`/沉淀`、每晚扫描知识库。掌握度证据只读用户原话。
+  - `prereqs.py`：确认过的先修只写在 frontmatter `requires`；模型推断的边只以 proposed 存库。wikilink 只表示“相关”，不要当先修。
+  - `paths.py`：`learn_path` 只出预览；步骤是模型按学习顺序列的“要学的内容”，不限于库里已有的。进度读取时现算，不写回库。期限只由代码 `parse_deadline` 从用户原话里认，“学几天”和“哪天学完”分开（`parse_schedule`）。同一主题的新预览作废旧预览。
+  - `placeholders.py`：路径里还没有笔记的步骤 = `spots` 里 `path` 为空的一行。**新增读 `spots` 的地方要想清楚算不算占位**：复习和建议用 `PRACTISED`，知识库和推荐用 `path IS NOT NULL`。
+  - `quiz.py misconceptions.py`：题型由代码定并锁在 kv `active_quiz`，`quiz_grade` 的 quote 只在出题之后的用户原话里核对；只有测验答错会降级，对话证据不降。误解状态只由代码推进。
+  - `goal.py`：学习目标 = 确认过的路径 + 截止日 + 验收。进度现算；全部达标后用一道迁移题验收，无提示答对才算完成。每周日 `learning-weekly` 写周报。
+  - `kb.py profile.py`：知识库页和画像页的学习部分，只读。“先练什么”用和早报同一份排序（`orbit.plan()`），不要另写一套。没作答过 retention 给 None，不给平均掌握度。
+  - `questions.py`：没想通的疑问，搁置满 7 天在早晚报里提。状态只由用户改（`/疑问`、任务页、飞书按钮、用户说了由模型转达），都是软操作。
+- **life**（生活助理，一直开着）：`tasks.py reminders.py` 命令和工具；`ledger.py` 手动记账（`ledger_rules.toml` 的中文键要加引号，那一轮不做事实抽取）；`calendar.py week.py` 只读 ICS，日历只给起止时间，标题、地点和订阅链接不出网关。记账和日历能单独关（`[switches]`）。别的扩展用 `life/api.py`。
+
+### 可选扩展
+
+- **papers**：论文来自顶会论文池 `venue_pool.py` + `venues.py`（各会议官网解析器，每周刷新一次），arXiv 每日抓取默认关闭。官网改版时修对应解析器并更新 `tests/test_venues.py`；不要为了拿数据去绕反爬验证。`rank.py` 排序；`labeling.py` 标注页（D74）：标注**不进推荐画像**，排序代码不要读 `paper_labels / paper_goal_labels`。
+- **mail**：只读收取过去 24 小时的未读邮件；`deadlines.py` 存 `reminders` 候选池。
+- **travel**（D38 / D54 / D58）：只做规划。`trips.py` 日期、预览与确认、出发提醒（日历标题不进模型 prompt）；`travel.py` + `travel_sources.py` 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON，代码校验后渲染，确认由用户做；酒店只有参考价区间，不接绕反爬的抓取。`mcp_client.py`：只做只读查询，子进程在空目录里启动、只继承最小环境变量；拿不到数据抛 `SourceError` 写成“未查询”，不要让模型编。
+- **research**（D73，科研跟踪）`tracking.py`：研究卡片 `Research/<课题>.md` 归用户，agent 只写骨架；`文献对照.md` 由 `goal_papers` 表整份重写。每周一轮：代码粗筛（其中 `COUNTER_SLOTS` 个名额留给反例）→ `judge_paper`（隔离分读器，只给前提、**不给它所属的决定**，依据必须是摘要原文）→ 按 `alert_on` 定告警。告警占第 3 条配额，没抢到的进第二天早报。真的 arXiv 只在 `orbit.online` 且论文扩展开着时查。新数据源转成 `{key, source, title, url, abstract, published}`。
+- **judgment**（D81，独立判断）：只管科研选题和项目取舍。
+  - `judgments.py` 账本；`judgment_propose` 只出卡片 → 用户点开始 → 后台检索（`evidence.py`）、单独判断、审阅（`review.py`）→ `validate` 核对 → 存库发出。
+  - **判断者的输入只来自锁定的问题、条件、标准和依据**：不要把对话、语气、画像、记忆、旧决定或异议加进 `judge_prompt`。对话模型不能写结论，也不能改结论；页面动作里不要加改结论的。
+  - 检索失败只记进 `coverage.failed`，不要悄悄吞掉。arXiv 请求之间隔 3 秒。用户的偏好、决定的结论、研究卡片不能进依据。没配 `REVIEW_LLM_*` 就同模型审，把握最高“中”。
+  - 改口只有 `judgment_update` 一条路，四类变化都要带用户原话；只有态度的话走 `judgment_object`。`settle` 挡掉没用到新内容的改动。
+  - `record.py`：预测对账和放权。**对错只由用户标**，`judgment_mark` 要审批，不要标成 `auto`；放权没有模型工具，也不要加。
+  - 原结论由 `footer` 事件附在回复下面（不进会话日志，存 `judgment_refs`，历史由 `notes` 事件补回）。同一件事靠向量认（`MATCH`，换向量模型要重量：`python -m eval.judgment --match`）。
+- **review**（复盘）：访谈由 agent 主导，正文只摘用户原话。升级成 Skill 的门槛只在 `playbooks.why_not_promotable` 一处。
+- **feishu**（手机入口，D70 ④）：`channel.py` 用 lark-oapi 的长连接收发，`pairing.py` 配对码。填好密钥、换应用、开关都当场连上或断开。只认绑定的那个人的单聊；没绑定时 `remote` 为假，主动消息和审批走本机。SDK 一个进程只能有一条连接（`_slot` 锁），停的时候要真的断开。只有真的网关（`orbit.online`）才连，**测试和脚本绝不能带着真的密钥连飞书**，会抢走用户网关的连接；测试在本机起假服务器（`tests/test_feishu.py`）。
+- **skills**：依赖 review。渐进式披露，执行时 `guard` 事件只放行名单里的工具。
+- **coding**：`delegate_coding`，开发者选项，`PA_WORKSPACES` 为空就不注册；需要它的评测在临时网关里显式配工作区。
+
+### 桌面端 `desktop/`
+
+- `main.js` 主进程连本机渠道，必要时起网关；页面经 `app://local/` 加载；`preload.js` 只暴露 `gw.*`；`renderer/js/` 是无构建的 ES modules。CSP 只允许本地脚本和样式，外部文字一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API，链接不可点）。`npm test`（在 `desktop/`）跑离线测试，连扩展目录里的 `*.test.mjs` 一起。
+- 壳不认识任何具体功能（`renderer/js/extensions.js`）：扩展的页面放在 `myagent/extensions/<名字>/desktop/index.js`，导出 `register(ui)`，用 `ui.page / ui.part / ui.css` 登记，要用的函数只从 `/js/ui.js` 导入；共用页面的插槽有 `tasks / goals / profile / chips / message / settings / wizard`，字段说明在各页面文件顶上。开着哪些由网关的 `welcome` 和 `catalog` 消息说了算。只有自带扩展能带脚本。规矩由 `tests/test_desktop_pages.py` 核对。
+- 图标和头像从用户的设计稿裁出（`assets/orbit-*.png`），不要画 SVG 替代；首次见面开场白由网关 `onboarding.greet_once` 写进主会话，不要在前端另画。
+- 颜色 token 都在 `style.css` 开头，强调色只有一套，`--study / --life` 只标记内容属于哪边，`--alert` 是“需要注意”的暖色；`--bg` 要和 `main.js` 的 `OVERLAY` 一致。几何和时间写法是纯函数，有测试（`orbit-layout.js`、`trace-scale.js`、`profile-scene.js`）。记忆轨道图的连线只来自 `memories.evidence` 和已采纳的 `/dream` 提案，**不要用相似度补线**。
+- 开发：`set MYAGENT_PYTHON=<General 的 python.exe>`、`cd desktop && npm install && npm start`。冒烟测试用临时 `PA_HOME` / `PA_VAULT` 加 `PA_DEV_ENV=0`（跳过仓库 `.env`，否则会和真网关抢飞书长连接），并关掉 papers（它会去抓会议官网）。脚本里重载页面用 `webContents.reload()`，`location.reload()` 不生效也不报错。
+
+### Personal Agent CLI `myagent/pa/`（D55）
+
+`client.py` 连接与协议、`daemon.py` 单实例锁 / start / stop / autostart、`tui.py`（D60：`View` 是纯渲染状态，`ChatControl` 管对话区，测试直接驱动它们；运行中发消息的选择在 `View.choice`，默认项必须是排队）、`theme.py` 配色、`clipboard.py`。`pyproject.toml` 注册 `orbit`，登录自启任务叫 “Orbit Gateway”（`daemon.LEGACY_TASK_NAMES` 兼容旧名）。它只是客户端，所有操作经本机渠道交给网关。
+
+### 评测 `eval/`
+
+真实模型的评测都要包 `robust.py`（限流退避，失败记 error 不进分母）；同一个 `--out` 可断点续跑；用例是合成的，不要把真实提问写进仓库；heldout 只用来验证、不拿来调 prompt。
+
+| 脚本 | 测什么 |
+|---|---|
+| `injection.py` | 提示注入（R5），`--rescore` 不调模型重算，结果在 `R5_injection_report.md` |
+| `run.py` `systems.py` `judge.py` `calibrate.py` | LongMemEval（R6），数据放 `data/`，结果在 `runs/lme/`，`R6_report.md` |
+| `recommend.py` | 论文推荐离线回放；`--labels` 用标注集，正负各 ≥ 40 才下结论，真实库先拷到临时目录 |
+| `space_sides.py` | 自动分类、主次判断、有没有漏 |
+| `foolproof.py` | 防呆（D65），key 只从 `FOOLPROOF_API_KEY` 读 |
+| `quiz_grading.py` | 测验判分校准（D67） |
+| `nl_intents.py` | 自然语言命中率 |
+| `goal_tracking.py` | 前提变化判断（D73），`--from-db` 取标注页的标注 |
+| `denials.py` | 否认后复发（D74），只调向量模型 |
+| `judgment.py` `judgment_evidence.py` | 独立判断（D81），归类用 `--label` 盲标校准，`--part search` 会真的查 arXiv，成绩在 `judgment_report.md` |
+| `metrics.py` | 只读指标 |
 
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-23 D79（一个对话、自动分主次）之后的基线 474 个，加上 D81 J1–J5 是 576 个，加上 D82 是 601 个测试（另有 `desktop/` 下 `npm test` 23 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
-- 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D83 完成之后 685 个测试（另有 `desktop/` 下 `npm test` 25 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 
 ## 必须保持的不变量

@@ -6,7 +6,6 @@ import pytest
 
 from helpers import call, make_gateway, say
 from myagent.personal.autonomy import AUTO, AUTO_WRITES, CONFIRM
-from myagent.personal.gateway import COMMANDS
 from eval.nl_intents import load_cases, run_cases, score_call
 from myagent.llm import FakeLLM
 from myagent.tools import ToolError
@@ -14,7 +13,7 @@ from myagent.tools import ToolError
 
 def test_every_action_is_a_tool_and_a_listed_command(tmp_path):
     gw, *_ = make_gateway(tmp_path, [])
-    listed = {c for c, _ in COMMANDS}
+    listed = {c["cmd"] for c in gw.command_catalog()}
     for a in gw.actions.actions:
         if a.nl:
             assert a.name in gw.tools, a.name
@@ -24,7 +23,7 @@ def test_every_action_is_a_tool_and_a_listed_command(tmp_path):
         if a.read_only:
             assert lvl == AUTO, a.name
         elif a.auto:
-            assert a.name in AUTO_WRITES and lvl == AUTO, a.name
+            assert a.name in AUTO_WRITES | gw.ext.auto and lvl == AUTO, a.name
         else:
             assert lvl == CONFIRM, a.name                              # 撤销 / 取消这类要确认
     names = {a.name for a in gw.actions.actions} | set(gw.tools)
@@ -81,7 +80,7 @@ def test_task_and_brief_actions(tmp_path):
         assert "进行中的任务" in await gw.tools["task_list"].call()
         assert "用法" in await gw.command("/task done")
         assert "没有发过早报" in await gw.tools["brief_show"].call()
-        assert await gw.deliver_fixed_brief("morning", "## 早报\n- 1 一篇论文", [])
+        assert await gw.delivery.fixed("morning", "## 早报\n- 1 一篇论文", [])
         assert "一篇论文" in await gw.command("/brief show")
         assert "一篇论文" in await gw.tools["brief_show"].call(date="2026-12-09")
         assert "没有进行中的行程" in await gw.tools["trip_show"].call()

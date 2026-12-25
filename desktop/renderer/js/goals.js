@@ -1,13 +1,15 @@
-// 目标页（D73 ⑰）：左边目标列表，右边详情（研究卡片摘要、待决定的告警、文献对照、决定时间线、运行记录与成本；
-// 学习目标是进度、今天的步骤和验收）。按钮是用户亲手点的，等同斜杠命令。论文标题、依据都是外部文字，一律 textContent。
+// 目标页（D73 ⑰）：左边目标列表，右边详情。决定时间线、运行记录每种目标都有；其余的由登记这种目标的扩展画（D83）：
+// ui.part('goals', { template, icon, example: [一句示范, 说明], pills: (g) => 列表里的小标签, actions: (g, act) => 多出来的按钮, body: (g) => 详情 })
+// 按钮是用户亲手点的，等同斜杠命令。论文标题、依据都是外部文字，一律 textContent。
 import { $, h, icon, when } from './dom.js';
+import { parts } from './extensions.js';
 import { request } from './gw.js';
 import { confirmDialog } from './modal.js';
-import { draftInChat } from './sidebar.js';
 
 const LEVELS = [['suggest', '仅建议'], ['confirm', '确认后执行'], ['auto', '授权内自动']];
 const RUN_TRIGGER = { weekly: '每周', catch_up: '开机补跑', manual: '手动' };
 let selected = null;
+const partOf = (g) => parts('goals').find((p) => p.template === g.template) || {};
 
 export async function loadGoals() {
   const res = await request({ type: 'goals_overview' });
@@ -18,9 +20,8 @@ export async function loadGoals() {
     selected = null;
     $('#goals-detail').replaceChildren(h('div', { class: 'empty' },
       h('p', { text: '还没有目标。在对话里说一句就行，比如：' }),
-      h('p', { class: 'muted', text: '“帮我持续关注 LLM 隐私泄露方向的研究”（科研跟踪）' }),
-      h('p', { class: 'muted', text: '“下周五前弄懂 RLHF”（学习目标，需要先有一条学习路径）' }),
-      h('p', { text: `我会先问一两个问题，再出草稿给你确认。同时最多 ${res.limits.research} 个科研跟踪、${res.limits.learning} 个学习目标。` })));
+      parts('goals').map((p) => h('p', { class: 'muted', text: `“${p.example[0]}”（${p.example[1]}）` })),
+      h('p', { text: `我会先问一两个问题，再出草稿给你确认。同时最多 ${res.limits}。` })));
   }
 }
 
@@ -34,15 +35,13 @@ function renderList(res) {
     class: `goal${g.id === selected ? ' active' : ''}${g.status === 'active' ? '' : ' dim'}`,
     dataset: { id: g.id }, onclick: () => openGoal(g.id),
   },
-    h('div', { class: 'goal-top' }, icon(g.template === 'research' ? 'target' : 'study', 16),
+    h('div', { class: 'goal-top' }, icon(partOf(g).icon || 'target', 16),
       h('span', { class: 'title', text: g.title })),
     h('div', { class: 'spot-meta' },
       h('span', { class: 'pill', text: g.template_label }),
       g.status !== 'active' ? h('span', { class: 'pill', text: g.status_label }) : null,
       g.pending_alerts ? h('span', { class: 'pill bad', text: `待决定 ${g.pending_alerts}` }) : null,
-      g.template === 'learning' ? h('span', { class: `pill${g.behind || g.overdue ? ' warn' : ''}`,
-        text: g.passed ? '已验收' : g.path_ok ? '待验收' : `${g.done}/${g.total} 步` }) : null,
-      g.template === 'research' && g.papers ? h('span', { class: 'pill', text: `文献 ${g.papers}` }) : null))));
+      partOf(g).pills?.(g)))));
 }
 
 async function act(msg) {
@@ -70,7 +69,7 @@ async function openGoal(id) {
   const box = $('#goals-detail');
   try {
     const g = await request({ type: 'goal_detail', id });
-    box.replaceChildren(...header(g), ...(g.template === 'research' ? researchBody(g) : learningBody(g)), ...common(g));
+    box.replaceChildren(...header(g), ...(partOf(g).body?.(g) || []), ...common(g));
   } catch (e) {
     box.replaceChildren(h('p', { class: 'err', text: e.message }));
   }
@@ -92,8 +91,7 @@ function header(g) {
       h('label', { class: 'muted small' }, '自主档位 ', level),
       g.effective_label ? h('span', { class: 'pill warn', text: `全局模式更严，实际：${g.effective_label}` }) : null,
       h('span', { class: 'grow' }),
-      g.template === 'research' && g.status === 'active'
-        ? h('button', { class: 'btn small', onclick: () => act({ type: 'goal_action', id: g.id, action: 'run' }) }, icon('play', 14), ' 现在跑一轮') : null,
+      partOf(g).actions?.(g, act),
       h('button', { class: 'btn small', onclick: () => act({ type: 'goal_action', id: g.id, action: g.status === 'paused' ? 'resume' : 'pause' }) },
         icon(g.status === 'paused' ? 'play' : 'pause', 14), g.status === 'paused' ? ' 恢复' : ' 暂停'),
       h('button', { class: 'btn ghost small', onclick: async () => {
@@ -104,58 +102,8 @@ function header(g) {
   ];
 }
 
-function section(title, ic, ...children) {
+export function section(title, ic, ...children) {
   return h('section', { class: 'goal-sec' }, h('h4', {}, icon(ic, 15), title), ...children);
-}
-
-function researchBody(g) {
-  const out = [];
-  out.push(h('div', { class: 'kv' },
-    h('div', {}, h('span', { class: 'muted', text: '首要目的' }), g.focus || '—'),
-    h('div', {}, h('span', { class: 'muted', text: '检索词' }), g.keywords.join('、') || '—'),
-    h('div', {}, h('span', { class: 'muted', text: '什么情况打扰你' }), g.alert_on.join('；') || '—')));
-  const pending = g.alerts.filter((a) => a.status === 'pending');
-  out.push(section(`待决定${pending.length ? `（${pending.length}）` : ''}`, 'bell',
-    pending.length ? pending.map((a) => h('div', { class: 'alert-card' },
-      h('div', { class: 'muted small', text: `${a.kind} · ${when(a.created_at)}` }),
-      h('pre', { class: 'alert-text', text: a.text }),
-      h('button', { class: 'btn small', onclick: () => discuss(g, a) }, icon('chat', 14), ' 去对话里决定')))
-      : h('p', { class: 'empty', text: '没有待你决定的告警。新告警会在第 3 条主动消息或第二天早报里出现。' })));
-  const card = g.card;
-  out.push(section('研究卡片', 'book',
-    h('div', { class: 'muted small', text: card.path ? `${card.path}${card.owner === 'human' ? ' · 你改过（我只读、只能提议）' : ''}` : '知识库里还没有这张卡片（没配置知识库目录？）' }),
-    h('dl', { class: 'card-secs' }, card.sections.map((s) => [h('dt', { text: s.label }), h('dd', { text: s.text || '（待补充）', class: s.text ? '' : 'muted' })]))));
-  out.push(section(`文献对照${g.papers.length ? `（最近 ${g.papers.length} 篇）` : ''}`, 'tasks',
-    g.papers.length ? h('div', { class: 'papers' }, g.papers.map((p) => h('div', { class: `paper rel-${p.relation_key}` },
-      h('div', { class: 'paper-top' }, h('span', { class: 'pill', text: p.relation }), h('span', { class: 'title', text: p.title })),
-      p.evidence ? h('div', { class: 'evidence', text: `“${p.evidence}”` }) : null,
-      p.note ? h('div', { class: 'muted small', text: p.note }) : null,
-      h('div', { class: 'muted small', text: `${p.source} · ${when(p.seen_at)}${p.written ? '' : ' · 还没写进文献表'}` }))))
-      : h('p', { class: 'empty', text: '还没有对照过的论文。每周日夜里跑一轮，也可以点“现在跑一轮”。' }),
-    g.skipped ? h('p', { class: 'muted small', text: `另有 ${g.skipped} 篇粗筛命中、但没排进细看（每轮最多细看 15 篇）。` }) : null));
-  return out;
-}
-
-function learningBody(g) {
-  const p = g.progress;
-  const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
-  const state = p.passed ? '已验收通过' : p.path_ok ? '每一步都达标了，差一道迁移题验收：在对话里发 /测验 ' + g.title
-    : p.overdue ? '已过截止日' : `还剩 ${p.days_left} 天，按剩余天数每天 ${p.quota} 步（上限 ${p.cap}）`;
-  return [
-    section('进度', 'study',
-      h('div', { class: 'meta' }, h('span', { text: `${p.done} / ${p.total} 步达标` }),
-        p.behind ? h('span', { class: 'pill warn', text: `落后 ${p.behind} 步，已重排` }) : null,
-        p.overloaded ? h('span', { class: 'pill warn', text: '排不开，晚间会问你怎么调' }) : null,
-        g.skipped_steps ? h('span', { class: 'pill', text: `缩掉 ${g.skipped_steps} 步` }) : null),
-      h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } })),
-      h('p', { class: 'small', text: state }),
-      h('div', { class: 'steps' }, g.steps.map((s) => h('span', {
-        class: `step${s.ok ? ' ok' : ''}${s.today ? ' today' : ''}`,
-        title: `${s.seen ? `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%` : '还没学'}${s.blocking ? ' · 有未解决的误解' : ''}${s.today ? ' · 今天的计划' : ''}`,
-      }, s.ok ? icon('check', 12) : null, s.title)))),
-    section('验收', 'check', h('p', { class: 'small', text: g.acceptance || '' }),
-      h('p', { class: 'muted small', text: '延期、缩范围、加量：/目标 deadline | skip | cap，或者直接跟我说。' })),
-  ];
 }
 
 function common(g) {
@@ -179,12 +127,6 @@ function common(g) {
         h('td', { text: r.tokens }), h('td', { text: r.status === 'ok' ? '完成' : r.status === 'error' ? `失败 ${r.error || ''}` : r.status }))))
       : h('p', { class: 'empty', text: '还没有运行记录。' })));
   return out;
-}
-
-// “去对话里决定”：切到对话页、把告警的要点填进输入框，用户自己改完再发
-function discuss(g, a) {
-  const first = (a.text.split('\n')[1] || '').trim();
-  draftInChat(`关于目标「${g.title}」的告警 ${first}：我选方案 `);
 }
 
 $('#goals-refresh').replaceChildren(icon('refresh', 15), '刷新');

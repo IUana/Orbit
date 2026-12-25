@@ -6,10 +6,10 @@ from datetime import date, datetime
 
 from helpers import OfflineSources, call, make_gateway, plan_for
 from myagent.llm import FakeLLM
-from myagent.personal.life.travel import TravelPlanner, check_plan, open_ranges
-from myagent.personal.life.travel_sources import Http, SourceError, Trains, geocode, pois, weather
-from myagent.personal.life.trips import active_trips
-from myagent.personal.mcp_client import MCPClient, MCPError, ServerSpec, load_specs
+from myagent.extensions.travel.travel import TravelPlanner, check_plan, open_ranges
+from myagent.extensions.travel.travel_sources import Http, SourceError, Trains, geocode, pois, weather
+from myagent.extensions.travel.trips import active_trips
+from myagent.extensions.travel.mcp_client import MCPClient, MCPError, ServerSpec, load_specs
 
 START = datetime(2026, 12, 7, 10, 0)    # 周一；行程 12-20（周日）起 3 天
 G1 = {"code": "G1", "from": "北京南", "to": "上海虹桥", "depart": "06:30", "arrive": "11:24", "duration": "04:54",
@@ -104,7 +104,7 @@ def test_transport_budget_cannot_be_underreported():
 
 def test_opening_hours_match_tolerates_annotated_place_names():
     """12-12：地点名写成“上海博物馆（东馆）”“参观上海博物馆”也要能对上 OSM 的开放时间；短名字和反向包含不算。"""
-    from myagent.personal.life.travel import hours_for, render_plan
+    from myagent.extensions.travel.travel import hours_for, render_plan
     hours = {"上海博物馆": MUSEUM["opening_hours"], "豫园": "09:00-16:30"}
     for place, title in (("上海博物馆（东馆）", "x"), (" 上海 博物馆 ", "x"), ("", "参观上海博物馆"),
                          ("人民广场", "参观上海博物馆")):
@@ -361,19 +361,19 @@ def test_mcp_connection_failure_still_produces_plan(tmp_path):
                                                                                 connect_error=RuntimeError("uvx 不在")))
     out = asyncio.run(gw.command("/trip 12-20 从北京去上海 2 天"))
     assert "12306 服务连接失败（RuntimeError）" in out and "/trip confirm" in out
-    assert gw.cfg.home_city is None
+    assert not gw.cfg.ext.get("PA_HOME_CITY")
 
 
 def test_home_city_is_default_origin(tmp_path):
     sources = OfflineSources(trains=TRAINS)
-    gw, *_ = make_gateway(tmp_path, [], start=START, travel_sources=sources, home_city="北京")
+    gw, *_ = make_gateway(tmp_path, [], start=START, travel_sources=sources, ext={"PA_HOME_CITY": "北京"})
     asyncio.run(gw.command("/trip 12-20 去上海 3 天"))
     assert sources.calls[0][:3] == ("北京", "上海", "2026-12-20") and sources.calls[1][:3] == ("上海", "北京", "2026-12-22")
 
 
 # ---------------- 12-12：返程时段与酒店参考价 ----------------
 def test_return_window_parsing_and_revision():
-    from myagent.personal.life.trips import parse_request, revise_params
+    from myagent.extensions.travel.trips import parse_request, revise_params
     today = date(2026, 12, 12)
     cases = {"12-20 从北京去上海 3 天 返程 18:00 以后": ("18:00", "24:00"),
              "12-20 8:30 去上海 3 天 最后一天晚上回来": ("18:00", "24:00"),
@@ -434,7 +434,7 @@ def test_return_query_range_and_window_check(tmp_path):
 
 
 def _hctx(**over):
-    from myagent.personal.life.travel import DEFAULT_HOTEL_BANDS
+    from myagent.extensions.travel.travel import DEFAULT_HOTEL_BANDS
     h = {"tier": "舒适", "bands": dict(DEFAULT_HOTEL_BANDS), "nights": 2,
          "osm": {"锦江之星（人民广场店）": "2", "和平饭店": "5", "某酒店": None}, "ota": {}}
     h.update(over)
@@ -442,7 +442,7 @@ def _hctx(**over):
 
 
 def test_hotel_name_must_come_from_results_and_price_in_reference_band():
-    from myagent.personal.life.travel import hotel_check, tier_from_stars, tier_from_text
+    from myagent.extensions.travel.travel import hotel_check, tier_from_stars, tier_from_text
 
     def plan(hotel, hotel_budget=800):
         return good_plan(hotel=hotel, budget={**good_plan()["budget"], "hotel": hotel_budget})
@@ -471,7 +471,7 @@ def test_hotel_name_must_come_from_results_and_price_in_reference_band():
 
 
 def test_hotel_bands_config_and_rendering(tmp_path):
-    from myagent.personal.life.travel import load_hotel_bands
+    from myagent.extensions.travel.travel import load_hotel_bands
     (tmp_path / "travel.toml").write_text('[hotel_bands]\n"经济" = [200, 400]\n"高档" = [900, 100]\n"舒适" = "坏"\n',
                                           encoding="utf-8")
     bands = load_hotel_bands(tmp_path)
@@ -493,7 +493,7 @@ def test_hotel_bands_config_and_rendering(tmp_path):
 
 
 def test_hotel_quotes_adapter_is_trimmed_and_off_by_default():
-    from myagent.personal.life.travel_sources import HotelPrices, TravelSources
+    from myagent.extensions.travel.travel_sources import HotelPrices, TravelSources
 
     class Fake(HotelPrices):
         name, available = "测试 OTA", True

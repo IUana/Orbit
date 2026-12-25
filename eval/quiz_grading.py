@@ -29,8 +29,8 @@ def load_cases(path: Path = CASES) -> list[dict]:
 
 def build_messages(case: dict) -> list[dict]:
     """拼出“出完题、用户作答”的对话。工具结果用 quiz.py 里同样的文字，和线上一致。"""
-    from myagent.personal.vault.mastery import QTYPE_LABEL
-    from myagent.personal.vault.quiz import HINT_GUIDE, QTYPE_GUIDE, quiz_guide
+    from myagent.extensions.learning.mastery import QTYPE_LABEL
+    from myagent.extensions.learning.quiz import HINT_GUIDE, QTYPE_GUIDE, quiz_guide
 
     def tool_call(cid, name, args=None):
         return {"role": "assistant", "content": None, "tool_calls": [
@@ -52,7 +52,7 @@ def build_messages(case: dict) -> list[dict]:
 
 def score(case: dict, call: dict | None) -> dict:
     """call = {"name", "args"} 或 None。gold_result="none" 表示这句话不算作答，不该判分。"""
-    from myagent.personal.vault.playbooks import check_verbatim
+    from myagent.personal.memory.text import check_verbatim
     gold = case["gold_result"]
     graded = bool(call) and call["name"] == "quiz_grade"
     args = call["args"] if graded else {}

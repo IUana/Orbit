@@ -1,8 +1,8 @@
 // 执行轨迹页（D82）：左边是一次次执行，右边是这一次的时间线。点开一行看这一步的参数、结果、模型说了什么。
 // 只读。工具结果和回复可能带外部内容，一律 textContent。
 import { $, dayKey, h, icon, shortTime, when } from './dom.js';
-import { loadHistory, verb } from './chat.js';
-import { request, state } from './gw.js';
+import { loadHistory } from './chat.js';
+import { request, state, verb } from './gw.js';
 import { openPage } from './sidebar.js';
 import { bar, dur } from './trace-scale.js';
 
@@ -10,7 +10,7 @@ const SHOWS = [['all', '全部'], ['chat', '对话'], ['jobs', '定时任务'], 
 const PAGE = 60;
 const POLL = 2500;              // 有正在跑的任务时，隔多久看一次
 let show = 'all';
-let routine = false;            // 例行巡检、按钮、飞书重连：默认收起
+let routine = false;            // 例行巡检、按钮、渠道重连：默认收起
 let limit = PAGE;
 let selected = null;
 const opened = new Set();       // 展开着的行，重画时保留

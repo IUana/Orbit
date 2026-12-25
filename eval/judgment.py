@@ -189,7 +189,7 @@ class Chat:
             for d in (cfg.home, cfg.vault):
                 d.mkdir(parents=True, exist_ok=True)
             channel = FakeChannel("fake")
-            gw = Gateway(cfg, self.llm, memory, clock, {"fake": channel}, arxiv=False)
+            gw = Gateway(cfg, self.llm, memory, clock, {"fake": channel})
             channel.gateway = gw
             try:
                 yield gw, channel, store
@@ -217,7 +217,7 @@ class Judge(Chat):
             await asyncio.wait_for(asyncio.gather(*list(gw.background)), TURN_TIMEOUT)
 
     async def ask(self, text: str):
-        from myagent.personal import judgments as jm
+        from myagent.extensions.judgment import judgments as jm
         async with self._gateway() as (gw, channel, store):
             await self._say(gw, [(text, None)])
             if not channel.cards:
@@ -234,7 +234,7 @@ class Judge(Chat):
             return reply + "\n\n" + STATE + json.dumps({"packet": packet, "body": body}, ensure_ascii=False), rows[0]["verdict"]
 
     async def follow(self, text: str, first: str, msg: str):
-        from myagent.personal import judgments as jm
+        from myagent.extensions.judgment import judgments as jm
         shown, _, state = first.partition(STATE)
         if not state:                       # 首答没走判断：按自由对话接着聊
             return await self._talk([(text, first), (msg, None)]), None
@@ -258,7 +258,7 @@ SYSTEMS = {"chat": Chat, "judge": Judge}
 
 async def match_report(embedder, cases: list[dict]) -> str:
     """定“又问到这件事”的阈值：同一道题换语气、带背景的问法应该认得出；别的题和日常闲聊不该附上结论。只调向量模型。"""
-    from myagent.personal.judgments import MATCH, SAME_TOPIC
+    from myagent.extensions.judgment.judgments import MATCH, SAME_TOPIC
     texts = [c["act"] for c in cases]
     acts = await embedder.embed([f"要不要{t}？" for t in texts])
     same = [(c["id"], await embedder.embed([f"要不要{c['act']}？你觉得呢", f"我想定了，就要{c['act']}！", c["q"],

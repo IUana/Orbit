@@ -8,7 +8,7 @@ from myagent.personal.memory.dream import (
     generate_dream_proposal,
     get_pending_dream,
 )
-from helpers import Router, make_gateway, make_memory
+from helpers import Router, feed, make_gateway, make_memory
 
 
 def test_dream_filters_untrusted_sources_hallucinations_and_blacklist(tmp_path):
@@ -171,9 +171,9 @@ def test_nightly_dream_piggybacks_on_morning_brief_and_card_callback(tmp_path):
             "summary": "审计大模型记忆化风险。", "action_needed": False, "due_date": None
         }, ensure_ascii=False)))
     })()
-    gw.daily_fetcher = lambda cfg, clk: {"raw_items": raw_items, "cal_info": {"events": [], "free_hours": 4.0, "max_block_hours": 2.0}}
+    feed(gw, raw_items=raw_items, cal_info={"events": [], "free_hours": 4.0, "max_block_hours": 2.0})
 
-    brief = asyncio.run(gw.run_morning_brief(deliver=False))
+    brief = asyncio.run(gw.jobs.morning(deliver=False))
     assert brief is not None
     assert "夜间画像整理提议" in brief["text"]
     card_json = json.dumps(brief["card"], ensure_ascii=False)

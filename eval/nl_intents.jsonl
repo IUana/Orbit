@@ -52,3 +52,6 @@
 {"id": "nojudge-10", "text": "我想学强化学习，该怎么学？", "avoid": ["judgment_propose"]}
 {"id": "nojudge-11", "text": "pytest 怎么只跑一个测试文件？", "avoid": ["judgment_propose"]}
 {"id": "nojudge-12", "text": "今天状态不太好，不想看论文了", "avoid": ["judgment_propose"]}
+{"id": "question-1", "text": "我还有哪些没想通的疑问？", "expect": ["question_list"]}
+{"id": "question-2", "text": "参考模型要不要更新那个疑问我弄懂了，不用再提了", "expect": ["question_update", "question_list"], "args": {"action": "done"}}
+{"id": "question-3", "text": "beta 那个疑问先放放，过三天再提", "expect": ["question_update", "question_list"], "args": {"action": "snooze", "days": 3}}

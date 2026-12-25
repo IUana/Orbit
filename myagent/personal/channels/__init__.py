@@ -1,7 +1,14 @@
 """渠道：把外部消息变成 Inbound 投进 Gateway 的 inbox，把回复、主动消息和审批卡片发出去。
 
-每个渠道实现四个方法：start(gateway) / reply(text) / send(text) / ask_approval(req) -> "once" | "task" | "deny"。
-reply 是对用户消息的回答，send 是主动消息；CLI 流式打印过的回答，reply 时就不再重复打印。
+每个渠道有 name 和这几个方法：start(gateway) / stop() / reply(text) / send(text) / ask_approval(req) -> "once" | "task" | "deny"。
+reply 是对用户消息的回答，send 是主动消息；CLI 流式打印过的回答，reply 时就不再重复打印。收到消息就调 gateway.submit(Inbound(name, text))。
+
+可以没有的：
+- send_card(card, text_fallback)：发带按钮的卡片（cards.py 的格式），用户点了就把按钮的 value 交给 gateway.on_card_action；没有就改发文字；
+- remote = True：手机那边的，人不在电脑前也收得到。主动消息和编码子 agent 的审批优先走它，本机客户端同步一份；
+- one_click_cards = True：一张卡只能点一次。
+
+本机渠道是底座自带的（local.py）；别的渠道由自带扩展用 orbit.channel 登记（飞书在 extensions/feishu/）。
 """
 from dataclasses import dataclass
 
@@ -18,8 +25,8 @@ class Inbound:
 class FakeChannel:
     """测试用：记录发出去的消息，按剧本回答审批。"""
 
-    def __init__(self, name="fake", approvals=()):
-        self.name = name
+    def __init__(self, name="fake", approvals=(), remote=False):
+        self.name, self.remote = name, remote
         self.approvals = list(approvals)
         self.replies, self.sent, self.asked, self.cards = [], [], [], []
 

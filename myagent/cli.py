@@ -95,7 +95,7 @@ def setup_logging(home: Path) -> Path:
 
 
 async def run_personal(foreground: bool = True):
-    """常驻网关：飞书渠道（配了就接）+ 本机渠道（pa 连这里）。同一个 PA_HOME 只能跑一个（单实例锁）。"""
+    """常驻网关和它的本机渠道（pa、桌面端连这里），别的渠道由扩展登记。同一个 PA_HOME 只能跑一个（单实例锁）。"""
     from .pa.daemon import acquire_lock
     from .personal.channels.local import LocalServer
     from .personal.clock import Clock
@@ -104,6 +104,7 @@ async def run_personal(foreground: bool = True):
     from .personal.memory.embed import OpenAICompatEmbedder
     from .personal.memory.manager import MemoryManager
     from .personal.memory.store import MemoryStore
+    from .personal.onboarding import keep_old_modules
     from .personal.settings import Settings, Unconfigured, setup_hint
 
     cfg = Config.from_env()
@@ -113,21 +114,17 @@ async def run_personal(foreground: bool = True):
         print(f"已经有一个网关在用 {cfg.home}（orbit status 查看）。")
         return
     log_path = setup_logging(cfg.home)
-    if cfg.vault:       # 内置知识库（D70 ⑤）：首启建好 agent 的五个目录；已有 Vault 只补缺的目录，别的不碰
-        from .personal.vault.kb import ensure_knowledge_base
-        try:
-            ensure_knowledge_base(cfg.vault)
-        except OSError as e:
-            print(f"知识库目录建不了（{e}），学习助理的写入会失败：在设置里换一个目录。")
     if foreground:   # 前台调试：WARNING 以上打到终端，完整日志照样落盘
         print(f"网关前台运行 · 日志 {log_path} · Ctrl+C 停止；另开终端用 pa 连上来")
     clock = Clock()
     store = MemoryStore(cfg.home / "memory.db", clock, blocked_keywords=cfg.blocked_keywords)
-    missing = Settings(cfg.home).missing()
+    settings = Settings(cfg.home)
+    if keep_old_modules(settings, store, clock):
+        cfg = Config.from_env()
+    missing = settings.missing()
     if missing:     # D70：缺模型配置也要起来，向导和设置页靠本机渠道连网关改配置
         print(setup_hint(missing))
         main_llm = bg_llm = quarantine_llm = embedder = Unconfigured(missing)
-        review_llm = None
     else:
         main_llm, bg_llm, embedder = OpenAICompatLLM(), OpenAICompatLLM(prefix="BG_LLM"), OpenAICompatEmbedder(cache=store)
         quarantine_llm = OpenAICompatLLM(
@@ -136,28 +133,10 @@ async def run_personal(foreground: bool = True):
             base_url=os.environ.get("QUARANTINE_LLM_BASE_URL") or os.environ.get("BG_LLM_BASE_URL"),
             prefix="QUARANTINE_LLM",
         )
-        # D81 ⑥：没配审阅模型就让网关用对话模型单独审，并标明“同模型审阅”
-        review_llm = OpenAICompatLLM(
-            model=os.environ["REVIEW_LLM_MODEL_ID"],
-            api_key=os.environ.get("REVIEW_LLM_API_KEY") or os.environ.get("LLM_API_KEY"),
-            base_url=os.environ.get("REVIEW_LLM_BASE_URL") or os.environ.get("LLM_BASE_URL"),
-            prefix="REVIEW_LLM",
-        ) if os.environ.get("REVIEW_LLM_MODEL_ID") else None
     memory = MemoryManager(store, embedder, bg_llm, clock,
                            mode=cfg.facts_mode, recall_k=cfg.recall_k, min_relevance=cfg.min_relevance,
-                           reflect_threshold=cfg.reflect_threshold, vault_root=cfg.vault)
-    channels = {}
-    if cfg.feishu_app_id and cfg.feishu_app_secret:
-        from .personal.channels.feishu import FeishuChannel
-        channels["feishu"] = FeishuChannel(cfg.feishu_app_id, cfg.feishu_app_secret, cfg.owner_open_id)
-    channels["local"] = LocalServer(cfg.home, cfg.local_port)
-    from .personal.daily.venue_pool import VenuePool
-    from .personal.daily.sources.arxiv import fetch_arxiv_window, search_arxiv
-    papers_on = "papers" in getattr(cfg, "modules", {"papers"})        # 论文模块关了就不按目标查 arXiv
-    gateway = Gateway(cfg, main_llm, memory, clock, channels, quarantine_llm=quarantine_llm,
-                      venue_pool_factory=VenuePool, goal_arxiv=fetch_arxiv_window if papers_on else None,
-                      review_llm=review_llm, judge_arxiv=search_arxiv if papers_on else None,
-                      setup_missing=missing)
+                           reflect_threshold=cfg.reflect_threshold)
+    gateway = Gateway(cfg, main_llm, memory, clock, {"local": LocalServer(cfg.home, cfg.local_port)}, quarantine_llm=quarantine_llm, online=True, setup_missing=missing)
     try:
         await gateway.run_forever()
     finally:

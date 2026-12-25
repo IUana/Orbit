@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
-from .shadow import Shadow
+from .shadow import Shadow, parse_json
 
 log = logging.getLogger("myagent.llm")
 
@@ -125,15 +125,6 @@ class OpenAICompatLLM:
             await asyncio.sleep(2 * (attempt + 1))
         err = getattr(r, "error", None) or getattr(r, "model_extra", None) or {}
         raise RuntimeError(f"模型返回里没有 choices（重试 3 次）：{str(err)[:200]}")
-
-
-def parse_json(text: str) -> dict:
-    """模型偶尔会在 JSON 外面包一层 ```json 代码块，先剥掉再解析。"""
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        text = text.rsplit("```", 1)[0]
-    return json.loads(text)
 
 
 @dataclass

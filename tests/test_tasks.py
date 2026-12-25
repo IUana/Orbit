@@ -18,7 +18,7 @@ def test_ttl_expiry_is_asked_in_evening_not_deleted(tmp_path):
     assert expired_tasks(memory.store, clock) == []
     clock.advance(days=2)
     assert [x["id"] for x in expired_tasks(memory.store, clock)] == [t["id"]]
-    checkin = asyncio.run(gw.run_evening_checkin(deliver=False))
+    checkin = asyncio.run(gw.jobs.evening(deliver=False))
     assert "到期的任务" in checkin["text"] and f"/task keep {t['id']}" in checkin["text"]
     assert get_task(memory.store, t["id"])["status"] == "draft"          # 到期不删、不自动关
     assert "再问" in asyncio.run(gw.command(f"/task keep {t['id']}"))

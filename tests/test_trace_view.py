@@ -14,7 +14,7 @@ DESKTOP = Path(__file__).parent.parent / "desktop" / "renderer"
 
 
 def ask(gw, type_, **kw):
-    return asyncio.run(gw.trace_request({"type": type_, "req": 7, **kw}))
+    return asyncio.run(gw.request({"type": type_, "req": 7, **kw}))
 
 
 def setup(tmp_path, script, approvals=()):
@@ -84,8 +84,8 @@ def test_running_then_interrupted(tmp_path):
         gw.main = None
         await gw.handle(Inbound("fake", "跑个慢的"))
         await asyncio.sleep(0.05)
-        live = await gw.trace_request({"type": "trace_overview"})
-        one = await gw.trace_request({"type": "trace_detail", "id": live["traces"][0]["id"]})
+        live = await gw.request({"type": "trace_overview"})
+        one = await gw.request({"type": "trace_detail", "id": live["traces"][0]["id"]})
         gw.stop_run()
         await asyncio.gather(gw.main_task, return_exceptions=True)
         return live["traces"][0], one

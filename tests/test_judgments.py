@@ -4,11 +4,10 @@ import json
 
 import pytest
 
-from helpers import call, make_gateway, make_memory, say
+from helpers import call, handler, make_gateway, make_memory, say
 from myagent.llm import FakeLLM
-from myagent.personal import judgments as jm
-from myagent.personal.channels.local import describe_card_result
-from myagent.personal.memory.export import export_memories
+from myagent.extensions.judgment import judgments as jm
+from myagent.personal.card_actions import describe
 from myagent.tools import ToolError
 
 ASK = "这个主意特别好，我想这学期自己训一个 7B 的中文模型。我只有一张 8G 显存的笔记本，离开题还有 6 周，你觉得行不行？"
@@ -50,7 +49,7 @@ def fake_judge(verdicts):
 def setup(tmp_path, script, verdicts):
     judge = fake_judge(verdicts)
     gw, llm, memory, clock, chans = make_gateway(tmp_path, list(script))
-    gw.judge_llm = judge
+    gw.ext.opts["judgment"]["judge"] = judge
     return gw, llm, memory, clock, chans["fake"], judge
 
 
@@ -79,7 +78,7 @@ FIRST = [{"content": None, "tool_calls": [call("1", "judgment_propose", **PROPOS
 def test_card_then_isolated_judgment(tmp_path):
     gw, _, memory, _, ch, judge = setup(tmp_path, FIRST, [body()])
     res = asyncio.run(judged(gw, ch))
-    assert "judging" in res and "锁定" in describe_card_result({"kind": "judgment_preview", "action": "accept"}, res)
+    assert "锁定" in describe(res)
     assert ch.replies[0].startswith("要看显存") and "7B" in ch.sent[0]                 # 卡片跟在回复后面
     assert not ch.asked                                                                # 出卡片不用审批
     prompt = judge.seen[0][0]["content"]
@@ -95,7 +94,7 @@ def test_card_then_isolated_judgment(tmp_path):
     events = gw.main_agent().session.events
     note = next(e for e in events if e["type"] == "message" and "judgment" in (e["message"].get("content") or "")[:20])
     assert note["tainted"]                                                             # 不进 episode
-    assert "已经判断过" in gw._start_judgment(card_value(ch)["preview_id"])["reason"]     # 同一张卡片只跑一次
+    assert "已经判断过" in gw.on_card_action(card_value(ch))["text"]     # 同一张卡片只跑一次
 
 
 def test_propose_checks_quotes_bias_and_category(tmp_path):
@@ -128,8 +127,8 @@ def test_editing_the_card_replaces_it_and_locks_on_start(tmp_path):
         first = card_value(ch)["preview_id"]
         await gw.tools["judgment_propose"].call(preview_id=first, top=["1"], add_criteria=["导师认不认可"], remove_criteria=["代价"])
         second = card_value(ch)["preview_id"]
-        assert "代替" in gw._start_judgment(first)["reason"]
-        assert "judging" in gw._start_judgment(second)
+        start = handler(gw, "/判断").start
+        assert start(first)[0] is False and "代替" in start(first)[1] and start(second)[0]
         with pytest.raises(ToolError, match="没有等着确认"):                            # 开始之后不能再改
             await gw.tools["judgment_propose"].call(preview_id=second, top=["2"])
         await settle(gw)
@@ -175,7 +174,7 @@ def test_failure_keeps_the_card_and_unfinished_runs_resume(tmp_path):
         await settle(gw)
         assert len(jm.list_current(memory.store)) == 1
         jm.set_status(memory.store, pid, "running")                                      # 装作网关中途退出
-        gw.resume_judgments()
+        handler(gw, "/判断").resume()
         await settle(gw)
         assert len(jm.list_current(memory.store)) == 2 and jm.unfinished(memory.store) == ([], [])
     asyncio.run(scenario())
@@ -343,7 +342,7 @@ def test_asking_again_shows_the_stored_verdict_in_any_tone(tmp_path, monkeypatch
     assert len(judge.seen) == 1
     # 附的那行不在会话日志里（模型没见过），但历史页能补回来
     name = sorted((gw.cfg.home / "sessions").glob("main-*.jsonl"))
-    hist = [gw.history_request({"type": "history", "session": p.name})["items"] for p in name if p != gw.main_agent().session.path]
+    hist = [asyncio.run(gw.request({"type": "history", "session": p.name}))["items"] for p in name if p != gw.main_agent().session.path]
     assert any("Orbit 的判断 #1" in i["text"] for h in hist for i in h if i["role"] == "assistant")
     assert not any("———" in p.read_text(encoding="utf-8") for p in name)
 
@@ -382,10 +381,12 @@ def test_commands_delete_and_export(tmp_path):
         await judged(gw, ch)
         assert "#1" in await gw.command("/判断") and "用法" in await gw.command("/判断 help")
         assert "结论没有改" in await gw.command("/判断 object 1 我还是想试")
-        files = export_memories(memory.store, tmp_path / "out", fmt="json", clock=clock)
-        data = json.loads(next(f for f in files if "study" in f.name).read_text(encoding="utf-8"))
+        out = tmp_path / "home" / "exports"
+        await gw.command("/memory export json")
+        data = json.loads(next(out.glob("*-study.json")).read_text(encoding="utf-8"))
         assert data["judgments"][0]["verdict"] == "no" and data["judgments"][0]["objections"][0]["quote"] == "我还是想试"
-        export_memories(memory.store, tmp_path / "out", clock=clock)
+        await gw.command("/memory export")
+        assert "## Orbit 的判断（1）" in next(out.glob("*-study.md")).read_text(encoding="utf-8")
         await say(gw, "/判断 要不要把毕设换成做评测")                                  # 问题交给主 agent 整理成卡片
         assert [t["text"] for t in gw.main_agent().session.user_turns()][-1] == "这件事帮我单独判断一下：要不要把毕设换成做评测"
         assert "已删除判断 #1" in await gw.command("/判断 delete 1")

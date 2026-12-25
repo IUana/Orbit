@@ -1,0 +1,10 @@
+title = "复盘（Playbook）"
+description = "用访谈把一次排错或实验整理成 Playbook，正文只摘你说过的原话，写入前要你确认"
+unlisted = "learning"
+
+[commands]
+"/复盘" = "复盘访谈（agent 提问，可以随时追问或跳过），生成 Playbook 预览：/复盘 [主题] | cancel | confirm <id>"
+
+[names]
+"review_*" = "整理复盘"
+"playbook_*" = "整理复盘"

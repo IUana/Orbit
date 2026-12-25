@@ -72,6 +72,10 @@ class ActionRegistry:
             raise ValueError(f"重复的 action：{action.name}")
         self.actions.append(action)
 
+    def remove(self, names: set[str]):
+        """关掉扩展时把它登记的操作拿走（D83）。"""
+        self.actions = [a for a in self.actions if a.name not in names]
+
     def extend(self, actions, usage: dict[str, str] | None = None):
         for a in actions:
             self.add(a)
@@ -86,7 +90,7 @@ class ActionRegistry:
     def get(self, name: str) -> Action | None:
         return next((a for a in self.actions if a.name == name), None)
 
-    async def call(self, name: str, **kwargs) -> str:
+    async def call(self, name: str, /, **kwargs) -> str:
         """桌面端按钮（D71 任务页）：用户亲手点的，等同斜杠命令，直接跑同一个 run；失败抛 ToolError。"""
         a = self.get(name)
         if a is None:

@@ -1,18 +1,13 @@
 """D81 J4 判断页：正反依据和出处、改口记录、回看旧版本、按钮走账本同一段代码、页面不能改结论。"""
 import asyncio
 import json
-from pathlib import Path
 
-from myagent.personal import judgment_view as jv
-from myagent.personal import judgments as jm
+from myagent.extensions.judgment import view as jv
+from myagent.extensions.judgment import judgments as jm
+from helpers import ask_page as ask
+from helpers import handler
 from test_judgment_evidence import BAD, SOURCES, cover
 from test_judgments import ASK, FIRST, PROPOSE, body, card_value, judged, met, say, settle, setup
-
-DESKTOP = Path(__file__).parent.parent / "desktop" / "renderer"
-
-
-def ask(gw, type_, **kw):
-    return gw.judgments_request({"type": type_, "req": 7, **kw})
 
 
 def changed_twice(tmp_path):
@@ -90,10 +85,10 @@ def test_waiting_cards_can_be_started_or_dropped_from_the_page(tmp_path):
 def test_buttons_never_change_a_verdict(tmp_path):
     gw, _, memory, _, ch, _ = setup(tmp_path, FIRST, [body()])
     asyncio.run(judged(gw, ch))
-    gw._turn_judgment = None
+    handler(gw, "/判断").seen = None
     out = ask(gw, "judgment_action", action="object", topic=1)
     assert out["type"] == "judgment_result" and "结论没有改" in out["text"] and out["judgments"][0]["verdict"] == "no"
-    assert gw._turn_judgment is None                                  # 不会把结论附到正在跑的那一轮回复下面
+    assert handler(gw, "/判断").seen is None                                  # 不会把结论附到正在跑的那一轮回复下面
     memory.store.kv_set("judgment_focus", {})
     assert ask(gw, "judgment_action", action="discuss", topic=1)["text"] == ""
     assert memory.store.kv_get("judgment_focus")["topic"] == 1
@@ -110,8 +105,3 @@ def test_view_only_reads(tmp_path):
     before = memory.store.db.total_changes
     jv.overview(memory.store, gw.clock), jv.detail(memory.store, gw.clock, 1)
     assert memory.store.db.total_changes == before
-
-
-def test_external_text_is_never_html():
-    src = (DESKTOP / "js" / "judgments.js").read_text(encoding="utf-8")
-    assert "innerHTML" not in src and "href" not in src and "insertAdjacent" not in src

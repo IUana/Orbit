@@ -1,4 +1,6 @@
 """测试夹具：假时钟、假模型路由、一键搭好的 Gateway。全部不联网。"""
+import contextlib
+import importlib
 import json
 import re
 from datetime import datetime
@@ -8,6 +10,8 @@ from myagent.llm import FakeLLM
 from myagent.personal.channels import FakeChannel
 from myagent.personal.clock import FakeClock
 from myagent.personal.config import Config
+from myagent.personal.daily.planner import plan_capacity
+from myagent.personal.daily.quarantine import ingest
 from myagent.personal.gateway import Gateway
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.memory.manager import MemoryManager
@@ -29,7 +33,7 @@ MARKERS = {
     "path": "学习路径规划助手",
 }
 DEFAULTS = {"extract": {"facts": []}, "update": {"ops": []}, "episode": {"episodes": []},
-            "concept": {"concepts": [], "relations": []}, "questions": {"questions": []},
+            "concept": {"concepts": []}, "questions": {"questions": []},
             "insights": {"insights": []}, "summary": "## Goal\n(fake summary)", "dream": {"ops": []},
             "skill_draft": {"name": "", "description": "", "steps": [], "tools": [], "stop": ""},
             "trip_params": {"start": None, "days": None, "place": None, "purpose": None},
@@ -80,25 +84,25 @@ class OfflineSources:
         return Ctx()
 
     async def geocode(self, place):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         if self.weather_rows is None and not self.poi_rows:
             raise SourceError("离线测试")
         return {"name": place, "admin": "", "lat": 31.2, "lon": 121.5}
 
     async def weather(self, geo, start, days, today):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         if self.weather_rows is None:
             raise SourceError("离线测试")
         return self.weather_rows
 
     async def pois(self, geo, kind):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         if kind not in self.poi_rows:
             raise SourceError("离线测试")
         return self.poi_rows[kind]
 
     async def train_search(self, a, b, day, after="00:00", *, before="24:00", spread=False):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         self.calls.append((a, b, day.isoformat(), after))
         self.windows.append((before, spread))
         rows = self.trains.get((a, b, day.isoformat()))
@@ -107,7 +111,7 @@ class OfflineSources:
         return rows
 
     async def hotel_quotes(self, city, check_in, check_out):
-        from myagent.personal.life.travel_sources import SourceError
+        from myagent.extensions.travel.travel_sources import SourceError
         if self.quotes is None:
             raise SourceError("没有接入实时房价数据源（需要飞猪 / 途牛等 OTA 的 key）")
         return self.quotes
@@ -131,11 +135,49 @@ def call(id_, name, **args):
     return {"id": id_, "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
 
 
+def goal_templates():
+    """两种目标由扩展登记（D83）；不搭网关、只测目标框架的测试也要有。扩展目录被拿掉时就少一种。"""
+    from myagent.personal import goals
+    for name, module in (("research", "research.tracking"), ("learning", "learning.goal")):
+        with contextlib.suppress(ImportError):
+            goals.TEMPLATES[name] = importlib.import_module(f"myagent.extensions.{module}").TEMPLATE
+
+
+def handler(gw, command):
+    """这条斜杠命令背后的扩展对象：测试要直接碰它的后台流程时用。"""
+    return gw.ext.command(command).__self__
+
+
+def ask_page(gw, type_, **kw):
+    """像桌面端那样问一次页面。处理函数不等别的东西，所以一步就跑完，事件循环里外都能直接调。"""
+    try:
+        gw.request({"type": type_, "req": 7, **kw}).send(None)
+    except StopIteration as e:
+        return e.value
+    raise AssertionError(f"{type_} 没有一步跑完")
+
+
+def safe_write_vault_file(root, store, rel_path, content, *, note_id, kind, title, clock=None):
+    """知识点笔记由学习扩展写（顺带建索引），其他的底座直接写。"""
+    if kind == "spot":
+        from myagent.extensions.learning.notes import write_spot
+        return write_spot(root, store, clock, rel_path, content, note_id=note_id, title=title)
+    from myagent.personal.vault import safe_write_vault_file as write
+    return write(root, store, rel_path, content, note_id=note_id, kind=kind, title=title)
+
+
+def feed_calendar(gw, fetch):
+    """日历订阅的假下载：fetch(url) → ICS 原文。生活扩展和差旅扩展都读日历。"""
+    for name in ("life", "travel"):
+        gw.ext.opts.setdefault(name, {})["cal_fetcher"] = fetch
+
+
 def make_memory(tmp, router=None, *, start=datetime(2026, 10, 25, 10, 0), **kw):
     clock = FakeClock(start)
     store = MemoryStore(Path(tmp) / "memory.db", clock)
     bg = FakeLLM(completions=router or Router())
     memory = MemoryManager(store, HashEmbedder(), bg, clock, min_relevance=0.0, **kw)
+    goal_templates()
     return memory, clock
 
 
@@ -146,11 +188,60 @@ def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start
     cfg.home.mkdir(parents=True, exist_ok=True)
     channels = channels or {"fake": FakeChannel("fake", approvals)}
     llm = FakeLLM(script)
-    gw = Gateway(cfg, llm, memory, clock, channels, arxiv=False,
-                 travel_llm=travel_llm or FakeLLM(script=plan_for), travel_sources=travel_sources or OfflineSources())
+    gw = Gateway(cfg, llm, memory, clock, channels,
+                 ext_opts={"travel": {"llm": travel_llm or FakeLLM(script=plan_for), "sources": travel_sources or OfflineSources()}})
     for ch in channels.values():
         ch.gateway = gw
     return gw, llm, memory, clock, channels
+
+
+# ---------------- 早晚报：骨架在底座，内容由扩展交，所以都走一个真的 Gateway ----------------
+def feed(gw, *, raw_items=(), cal_info=None):
+    """给早报喂假数据：raw_items 按 source 分给论文 / 资讯 / 邮件扩展，cal_info 是今天的日程和空闲时间。"""
+    for name in ("papers", "mail"):
+        gw.ext.opts.setdefault(name, {})["raw_items"] = list(raw_items or ())
+    if cal_info is not None:
+        async def calendar():
+            return cal_info
+        gw.jobs.day = calendar
+
+
+def gateway_on(store, clock, llm=None, quarantine_llm=None, *, cfg=None, embedder=None, raw_items=(), cal_info=None):
+    """直接在已有的库上搭网关。embedder 默认没有：论文只按词面排序。"""
+    home = Path(store.db.execute("PRAGMA database_list").fetchone()[2]).parent / "home"
+    cfg = cfg or Config(home=home)
+    cfg.home.mkdir(parents=True, exist_ok=True)
+    memory = MemoryManager(store, HashEmbedder(), quarantine_llm or FakeLLM(), clock, min_relevance=0.0)
+    gw = Gateway(cfg, llm or FakeLLM(), memory, clock, {"fake": FakeChannel("fake")}, quarantine_llm=quarantine_llm)
+    memory.embedder = embedder
+    feed(gw, raw_items=raw_items, cal_info=cal_info)
+    return gw
+
+
+def _flat(msg):
+    return {**msg, "items": msg["items"].get("items", []), "plan": msg["items"].get("plan", [])}
+
+
+async def build_morning_brief(cfg, store, llm, quarantine_llm, clock, *, raw_items=None, cal_info=None, embedder=None):
+    gw = gateway_on(store, clock, llm, quarantine_llm, cfg=cfg, embedder=embedder, raw_items=raw_items, cal_info=cal_info)
+    return _flat(await gw.jobs.morning(deliver=False))
+
+
+async def compose_evening_checkin(store, llm, clock):
+    return _flat(await gateway_on(store, clock, llm).jobs.evening(deliver=False))
+
+
+def plan_candidates(store, clock):
+    return gateway_on(store, clock).plan_candidates()
+
+
+def select_daily_plan(store, clock, *, free_info=None):
+    return gateway_on(store, clock).plan_candidates()[:plan_capacity(free_info)]
+
+
+async def ingest_daily_sources(store, quarantine_llm, clock, *, raw_items):
+    from myagent.extensions.mail.deadlines import saver
+    return await ingest(store, quarantine_llm, clock, raw_items, on_new=saver(store, clock))
 
 
 async def say(gw, text, channel="fake"):
@@ -160,3 +251,10 @@ async def say(gw, text, channel="fake"):
     if gw.main_task:
         await gw.main_task
     await gw.memory.drain()
+
+
+def profile_overview(store, clock, *, modules=None, plan=()):
+    """“我的画像”页的数据：骨架在底座，学习那部分由学习扩展交。"""
+    from myagent.extensions.learning import profile
+    from myagent.personal.profile_view import overview
+    return overview(store, clock, [profile.page(store, clock, plan)] if modules is None or "learning" in modules else [])

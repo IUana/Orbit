@@ -13,7 +13,9 @@ import json
 import uuid
 
 from ...tools import ToolError
+from ..cards import button, card
 from .scope import SPACES
+from .text import flat
 
 STATUSES = ("active", "review", "superseded", "retracted")
 CURRENT = ("active", "review")
@@ -21,10 +23,6 @@ MAX_ITEMS = 5               # 理由 / 前提各最多几条
 MAX_TERMS = 6               # 每条前提最多几个检索词
 REVIEW_DAYS = 28            # D73 ⑪：取代旧决定时默认 4 周后复盘
 _LIMITS = {"conclusion": 200, "text": 200, "quote": 300, "term": 40}
-
-
-def _clean(text, limit: int) -> str:
-    return " ".join(str(text or "").split())[:limit]
 
 
 def _items(raw, *, kind: str, with_terms: bool = False) -> list[dict]:
@@ -35,14 +33,14 @@ def _items(raw, *, kind: str, with_terms: bool = False) -> list[dict]:
             it = {"text": it, "quote": it}
         if not isinstance(it, dict):
             continue
-        text, quote = _clean(it.get("text"), _LIMITS["text"]), _clean(it.get("quote") or it.get("text"), _LIMITS["quote"])
+        text, quote = flat(it.get("text"), _LIMITS["text"]), flat(it.get("quote") or it.get("text"), _LIMITS["quote"])
         if not text:
             continue
         item = {"text": text, "quote": quote}
         if with_terms:
             terms = it.get("terms") or []
             terms = terms if isinstance(terms, list) else str(terms).replace("，", ",").split(",")
-            item["terms"] = list(dict.fromkeys(t for t in (_clean(x, _LIMITS["term"]) for x in terms) if t))[:MAX_TERMS]
+            item["terms"] = list(dict.fromkeys(t for t in (flat(x, _LIMITS["term"]) for x in terms) if t))[:MAX_TERMS]
             item["status"] = "holds"
         out.append(item)
     if kind == "reasons" and not out:
@@ -86,7 +84,7 @@ def propose(store, clock, *, conclusion: str, conclusion_quote: str = "", reason
             judgment: dict | None = None) -> dict:
     """组装预览（还没写库）。原话核对不在这里做：模型调用时由网关的 tool_guard 先核对。
     judgment：Orbit 判断过同一件事时带上（judgments.for_decision），卡片上多两个按钮，由用户说这次有没有照它做（D81 ⑧）。"""
-    conclusion = _clean(conclusion, _LIMITS["conclusion"])
+    conclusion = flat(conclusion, _LIMITS["conclusion"])
     if not conclusion:
         raise ToolError("结论不能为空：用一句话写出用户决定了什么。")
     if space not in SPACES:
@@ -111,27 +109,19 @@ def propose(store, clock, *, conclusion: str, conclusion_quote: str = "", reason
     pid = f"dpv-{uuid.uuid4().hex[:8]}"
     payload = {
         "preview_id": pid, "status": "pending", "conclusion": conclusion,
-        "conclusion_quote": _clean(conclusion_quote or conclusion, _LIMITS["quote"]),
+        "conclusion_quote": flat(conclusion_quote or conclusion, _LIMITS["quote"]),
         "reasons": reasons, "premises": premises, "space": space, "goal_id": goal_id or None,
         "replaces": int(replaces) if old else None, "review_days": float(review_days or 0), "judgment": judgment,
     }
     store.kv_set(f"decision_preview:{pid}", payload)
     markdown = render_preview(payload, old)
 
-    def button(label, kind="default", action="accept", **extra):
-        return {"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": kind,
-                "value": {"kind": "decision_preview", "preview_id": pid, "action": action, **extra}}
-    accept = ([button("记下，照判断做", "primary", followed=True), button("记下，没照判断", followed=False), button("记下，和它无关")]
-              if judgment else [button("记下", "primary")])
-    card = {
-        "config": {"wide_screen_mode": True},
-        "header": {"title": {"tag": "plain_text", "content": "记下这个决定？"}},
-        "elements": [
-            {"tag": "markdown", "content": markdown},
-            {"tag": "action", "actions": [*accept, button("不记", action="discard")]},
-        ],
-    }
-    return {**payload, "markdown": markdown, "card": card}
+    value = {"kind": "decision_preview", "preview_id": pid}
+    yes = {**value, "action": "accept"}
+    accept = ([button("记下，照判断做", "primary", **yes, followed=True), button("记下，没照判断", **yes, followed=False), button("记下，和它无关", **yes)]
+              if judgment else [button("记下", "primary", **yes)])
+    return {**payload, "markdown": markdown,
+            "card": card("记下这个决定？", markdown, *accept, button("不记", **value, action="discard"))}
 
 
 def render_preview(p: dict, old: dict | None = None) -> str:
@@ -180,6 +170,13 @@ def commit(store, clock, preview_id: str, followed: bool | None = None) -> dict:
     p["status"], p["decision_id"] = "committed", new_id
     store.kv_set(key, p)
     return {"id": new_id, "conclusion": p["conclusion"], "replaced": p.get("replaces")}
+
+
+def describe_commit(res: dict) -> str:
+    if not res.get("id"):
+        return f"这份预览已经处理过了（{res.get('reason')}）。"
+    tail = f"，取代了 #{res['replaced']}" if res.get("replaced") else ""
+    return f"已记下决定 #{res['id']}：{res['conclusion']}{tail}。前提有变时我会提醒你重新考虑。"
 
 
 def discard(store, preview_id: str) -> bool:

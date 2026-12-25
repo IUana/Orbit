@@ -1,0 +1,32 @@
+title = "生活助理"
+description = "提醒和定时任务、任务账本、手动记账、只读日历"
+always = true
+
+[commands]
+"/记账" = "记账：/记账 35 午饭 · undo [#id] · 汇总 · 列表 · 预算 · 规则"
+"/task" = "任务账本：/task · done | close | keep | snooze"
+"/remind" = "提醒与定时任务：即将到来 · 最近投递 · cancel id"
+"/cron" = "调度器里的全部任务（含内置）"
+
+[switches]
+ledger = { title = "记账", commands = ["/记账"], description = "你说一句花了多少就记一笔，按月汇总，可以设预算；不接支付平台" }
+calendar = { title = "日历", description = "只读订阅链接：早报里列今天的日程和空闲时间，规划行程时查冲突" }
+
+[settings.CAL_ICS_URLS]
+label = "日历订阅链接（ICS）"
+kind = "secret"
+help = "只读订阅链接，多个用 ; 分隔；私密链接等同密码，所以按密钥处理"
+module = "calendar"
+
+[cli]
+ledger = "/记账"
+task = "/task"
+
+[live_files]
+"ledger_rules.toml" = "记账分类规则（中文键要加引号）"
+
+[names]
+"ledger_*" = "记账"
+"reminder_*" = "设提醒"
+"cron_*" = "设提醒"
+"task_*" = "更新任务"

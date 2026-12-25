@@ -13,22 +13,26 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from helpers import make_gateway, make_memory
+from helpers import (compose_evening_checkin, feed, gateway_on, ingest_daily_sources, make_gateway, make_memory,
+                     select_daily_plan)
 from myagent.llm import FakeLLM
-from myagent.personal.channels.feishu import FeishuChannel
+from myagent.extensions.feishu.channel import FeishuChannel
 from myagent.personal.clock import FakeClock
-from myagent.personal.daily.brief import build_morning_brief, compose_morning_brief, ingest_daily_sources
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.daily.planner import select_daily_plan
-from myagent.personal.daily.quarantine import SCHEMA_LIMITS, quarantine_deep_read, quarantine_item
-from myagent.personal.daily.rank import rank_news, rank_papers
-from myagent.personal.daily.sources import DEFAULT_SECURITY_KEYWORDS, load_sources_config
-from myagent.personal.daily.sources.arxiv import fetch_arxiv, parse_arxiv_atom
-from myagent.personal.daily.sources.builders import parse_builders_feed
-from myagent.personal.daily.sources.calendar import compute_free_blocks, parse_ics
-from myagent.personal.daily.sources.mail import fetch_unread_mails_sync
-from myagent.personal.daily.sources.rss import parse_rss_xml
+from myagent.personal.config import Config
+from myagent.extensions.papers.deep_read import quarantine_deep_read
+from myagent.extensions.papers.sections import news_section, paper_section
+from myagent.personal.daily.brief import compose_morning
+from myagent.personal.daily.quarantine import SCHEMA_LIMITS, quarantine_item
+from myagent.extensions.papers.rank import rank_news, rank_papers
+from myagent.extensions.papers.config import DEFAULT_SECURITY_KEYWORDS, load_sources_config
+from myagent.extensions.papers.search import fetch_arxiv
+from myagent.personal.daily.arxiv import parse_arxiv_atom
+from myagent.extensions.papers.builders import parse_builders_feed
+from myagent.extensions.life.calendar import compute_free_blocks, parse_ics
+from myagent.extensions.mail.imap import fetch_unread_mails_sync
+from myagent.extensions.papers.rss import parse_rss_xml
 from myagent.personal.review_filter import is_reviewable_concept
+from myagent.extensions.learning.spots import describe
 
 
 def test_quarantine_strict_schema_truncation_and_no_tools():
@@ -364,7 +368,7 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
         gw.on_card_action({"kind": "brief_feedback", "item_id": p2_id, "action": "to_read"})
         assert [q["item_id"] for q in store.list_reading_queue("queued")] == [p2_id]
         gw.on_card_action({"kind": "brief_feedback", "item_id": p1_id, "action": "not_interested"})
-        assert store.get_source_weight("arxiv") == 1.0  # +0.2 然后 -0.2
+        assert store.all_source_weights()["arxiv"] == 1.0  # +0.2 然后 -0.2
 
         news_items = [it for it in ingested if it["source"] == "rss"]
         good_id = next(n["id"] for n in news_items if "good.sec" in n["url"])
@@ -373,8 +377,8 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
         gw.on_card_action({"kind": "brief_feedback", "item_id": bad_id, "action": "useless"})
         ranked_news = rank_news(news_items, store=store)
         assert ranked_news[0]["id"] == good_id
-        assert store.get_source_weight("rss:good.sec.example") > 1.0
-        assert store.get_source_weight("rss:noisy.spam.example") < 1.0
+        assert store.all_source_weights()["rss:good.sec.example"] > 1.0
+        assert store.all_source_weights()["rss:noisy.spam.example"] < 1.0
 
         # 点击深读：异步生成 Vault/Papers 笔记，不产生任何掌握度证据
         gw.on_card_action({"kind": "brief_feedback", "item_id": p2_id, "action": "deep_read"})
@@ -430,10 +434,11 @@ def test_planner_adapts_task_count_to_calendar_free_time_and_morning_brief_layou
             ]},
             "今天日程较宽松，建议优先搞定开题报告并精读 CaMeL。",
         ])
-        brief = await compose_morning_brief(
-            store, llm, clock,
-            papers=papers, news=news, mail_items=[], cal_info={"free_hours": 8.0, "max_block_hours": 4.0, "events": []},
-            plan_items=loose,
+        gw = gateway_on(store, clock, cfg=Config(home=Path(tmp) / "home", modules=set()))
+        gw.ext.loaded["life"].on("plan", lambda: loose, order=10)
+        brief = await compose_morning(
+            gw.ext, store, llm, clock, cal_info={"free_hours": 8.0, "max_block_hours": 4.0, "events": []},
+            own=[(30, lambda: paper_section(store, llm, papers)), (50, lambda: news_section(llm, news))],
         )
         assert "第1篇亮点" in brief["text"] and "第5篇亮点" in brief["text"]
         assert "其余新论文" not in brief["text"]
@@ -460,8 +465,8 @@ def test_evening_checkin_startup_catchup_and_proactive_third_slot_quota():
         # 上午 10:00 开机：错过了 07:30 早报
         start = datetime(2026, 12, 8, 10, 0)
         bg = FakeLLM(completions=[
-            {"category": "paper", "action_needed": False, "due_date": None, "summary": "Agent isolation"},
             {"category": "deadline", "action_needed": True, "due_date": "2026-12-08T22:00", "summary": "今晚 22:00 前提交安全实验报告"},
+            {"category": "paper", "action_needed": False, "due_date": None, "summary": "Agent isolation"},
         ])
         main_llm = FakeLLM(completions=[
             {"highlights": ["隔离机制能把工具注入降为零"]},
@@ -490,37 +495,37 @@ def test_evening_checkin_startup_catchup_and_proactive_third_slot_quota():
             tmp, [], start=start
         )
         gw.quarantine_llm = bg
-        gw.daily_fetcher = fake_fetcher
+        feed(gw, **fake_fetcher(None, clock))
         gw.llm = main_llm
         gw.memory.store.set_block("current_focus", "复习 Dual LLM", actor="user")
 
         # 1. 开机补发：只补发当天早报一次
-        sent = await gw.catch_up_briefs()
+        sent = await gw.jobs.catch_up()
         assert sent == ["morning"]
         assert len(channels["fake"].cards) == 1
         assert memory.store.get_brief("2026-12-08", "morning") is not None
         assert memory.store.get_brief("2026-12-07", "morning") is None
 
         # 再次调用 catch_up_briefs（模拟第二次重启）：绝不重发
-        assert await gw.catch_up_briefs() == []
+        assert await gw.jobs.catch_up() == []
         assert len(channels["fake"].cards) == 1
 
         # 2. 主动消息第 3 条配额硬约束（D12）：普通 heartbeat 不发，24h 内截止日可占用第 3 条
         clock.set(datetime(2026, 12, 8, 12, 0))
-        assert await gw.deliver_proactive("普通心跳提示", "heartbeat") is False
-        assert await gw.check_urgent_deadlines() == 1
+        assert await gw.delivery.proactive("普通心跳提示", "heartbeat") is False
+        assert await gw.jobs.urgent() == 1
         assert "安全实验报告" in channels["fake"].sent[-1]
         # 第 3 条配额用完（且还保留了 1 个晚间打卡固定位），再来一条紧急截止日也不能超发
-        assert await gw.deliver_proactive("第二条紧急提醒", "deadline", urgent_deadline=True) is False
+        assert await gw.delivery.proactive("第二条紧急提醒", "deadline", urgent_deadline=True) is False
 
         # 3. 21:35 触发（或补发）晚间打卡：必须引用早报计划，且不重复发
         clock.set(datetime(2026, 12, 8, 21, 35))
-        assert await gw.catch_up_briefs() == ["evening"]
+        assert await gw.jobs.catch_up() == ["evening"]
         evening = memory.store.get_brief("2026-12-08", "evening")
         assert evening is not None
         assert "晚间打卡" in evening["text"]
         assert "提交安全实验报告" in evening["text"]
-        assert await gw.catch_up_briefs() == []
+        assert await gw.jobs.catch_up() == []
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         asyncio.run(scenario(tmp))
@@ -611,48 +616,13 @@ def test_review_filter_excludes_env_paths_tools_and_config_ids():
 
 
 def test_morning_and_evening_recommendations_drop_dirty_concepts():
-    """白名单复习池：默认不回退旧 concepts；早报、晚间复习与 kg_query 均彻底剔除脏条目。"""
+    """复习池里的历史脏条目：早报、晚间复习与 kg_query 都不给。"""
 
     async def scenario(tmp):
         memory, clock = make_memory(tmp, start=datetime(2026, 12, 1, 7, 30))
         store = memory.store
         now = clock.time()
 
-        # concepts 表里混入历史脏数据与普通旧概念
-        with store.db:
-            for name, mastery in [
-                ("conda", 0.0),
-                ("PA_HOME", 0.01),
-                ("笔记工具可读范围(PA_NOTES_ROOTS)", 0.02),
-                (r"C:\Users\me\Desktop\Learn", 0.03),
-                ("MAX_TOKENS", 0.04),
-                ("文件读取逐次审批", 0.05),
-                ("cron提醒", 0.06),
-                ("Dual LLM", 0.2),
-            ]:
-                store.db.execute(
-                    "INSERT INTO concepts(name, mastery, last_seen) VALUES (?, ?, ?)", (name, mastery, now)
-                )
-
-        # 1. 早报默认白名单准入：无 spots 时不再回退推送旧 concepts 表的历史条目
-        plan_strict = select_daily_plan(store, clock, free_info={"free_hours": 8.0, "max_block_hours": 4.0})
-        assert all(p["kind"] != "review_concept" for p in plan_strict)
-
-        # 显式开启兼容回退时，也只推荐干净概念、彻底剔除所有脏条目
-        plan_legacy = select_daily_plan(
-            store, clock, free_info={"free_hours": 8.0, "max_block_hours": 4.0}, include_legacy_concepts=True
-        )
-        plan_titles = [p["title"] for p in plan_legacy]
-        assert any("Dual LLM" in t for t in plan_titles)
-        for dirty in ("conda", "PA_HOME", "PA_NOTES_ROOTS", "MAX_TOKENS", r"C:\Users", "逐次审批", "cron提醒"):
-            assert all(dirty not in t for t in plan_titles), plan_titles
-
-        # 2. kg_query 不带参数（describe("")）同样过滤
-        overview = memory.graph.describe("")
-        for dirty in ("conda", "PA_HOME", "PA_NOTES_ROOTS", "MAX_TOKENS", "逐次审批", "cron提醒"):
-            assert dirty not in overview
-
-        # 3. 晚间打卡：到期复习题来自 spots，同样剔除脏条目
         with store.db:
             for sid, title in [
                 ("spot-conda", "conda"),
@@ -665,10 +635,12 @@ def test_morning_and_evening_recommendations_drop_dirty_concepts():
                     " lapses, importance, created_at) VALUES (?, ?, ?, 0, 1.0, NULL, NULL, ?, 0, 1.0, ?)",
                     (sid, title, f"Spots/{title}.md", now, now),
                 )
+        plan = "\n".join(p["title"] for p in select_daily_plan(store, clock, free_info={"free_hours": 8.0, "max_block_hours": 4.0}))
         checkin = await compose_evening_checkin(store, FakeLLM(completions=["今晚还顺利吗？"]), clock)
-        assert "Dual LLM" in checkin["text"]
-        for dirty in ("conda", "PA_HOME", "PA_NOTES_ROOTS"):
-            assert dirty not in checkin["text"]
+        for text in (plan, describe(store, clock), checkin["text"]):
+            assert "Dual LLM" in text
+            for dirty in ("conda", "PA_HOME", "PA_NOTES_ROOTS"):
+                assert dirty not in text
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         asyncio.run(scenario(tmp))

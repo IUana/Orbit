@@ -1,34 +1,42 @@
 """D70 ⑤：内置知识库。默认路径、首启建库（已有 Vault 不碰原内容）、桌面端的只读查询。"""
+import asyncio
+
 from helpers import make_gateway
 from myagent.personal.config import Config
 from myagent.personal.settings import BY_KEY, default_kb_root
-from myagent.personal.vault import kb
-from myagent.personal.vault.index import AGENT_DIRS
+from myagent.extensions.learning import kb
+from myagent.personal.vault import AGENT_DIRS, ensure_knowledge_base
 
 
 def test_ensure_creates_agent_dirs_and_leaves_existing_vault_alone(tmp_path):
     fresh = tmp_path / "新知识库"
-    res = kb.ensure_knowledge_base(fresh)
+    res = ensure_knowledge_base(fresh)
     assert res["created"] and set(res["added"]) == set(AGENT_DIRS)
     assert sorted(p.name for p in fresh.iterdir()) == sorted(AGENT_DIRS)       # 不写欢迎页、不建 .obsidian
     old = tmp_path / "Obsidian Vault"
     (old / "日记").mkdir(parents=True)
     (old / "日记" / "1.md").write_text("我的笔记", encoding="utf-8")
     (old / "Spots").mkdir()
-    res = kb.ensure_knowledge_base(old)
+    res = ensure_knowledge_base(old)
     assert not res["created"] and "Spots" not in res["added"] and "MOC" in res["added"]
     assert (old / "日记" / "1.md").read_text(encoding="utf-8") == "我的笔记"
 
 
 def test_config_defaults_to_builtin_kb_and_reads_it(monkeypatch, tmp_path):
+    """默认目录一直有，但只有学习助理开着、在真的网关里才会去建它：不用学习助理的人，文档里不多一个空文件夹。"""
     for k in ("PA_VAULT", "PA_NOTES_ROOTS", "PA_MODULES"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("PA_HOME", str(tmp_path))
     cfg = Config.from_env()
     assert cfg.vault == default_kb_root() and cfg.notes_roots == [cfg.vault]
     assert BY_KEY["PA_VAULT"].default == str(default_kb_root())
-    monkeypatch.setenv("PA_MODULES", "ledger")
-    assert Config.from_env().vault is None                      # 关了学习模块又没指定：没有知识库
+    from types import SimpleNamespace
+    from myagent.extensions import learning
+    root = tmp_path / "kb"
+    for online in (False, True):
+        assert not root.exists()
+        learning.make_folders(SimpleNamespace(online=online, cfg=SimpleNamespace(vault=root)))
+    assert sorted(p.name for p in root.iterdir()) == sorted(AGENT_DIRS)
     monkeypatch.setenv("PA_VAULT", str(tmp_path / "v"))
     monkeypatch.setenv("PA_NOTES_ROOTS", str(tmp_path / "notes"))
     cfg = Config.from_env()
@@ -56,7 +64,7 @@ def _seed(store, now):
 
 def test_overview_spot_and_graph(tmp_path):
     gw, _, memory, clock, _ = make_gateway(tmp_path, [], vault=tmp_path / "kb")
-    kb.ensure_knowledge_base(tmp_path / "kb")
+    ensure_knowledge_base(tmp_path / "kb")
     (tmp_path / "kb" / "Spots" / "RAG.md").write_text("# RAG\n检索增强生成", encoding="utf-8")
     _seed(memory.store, clock.time())
     ov = kb.overview(memory.store, clock, tmp_path / "kb")
@@ -70,9 +78,9 @@ def test_overview_spot_and_graph(tmp_path):
     assert {e["type"] for e in g["edges"]} == {"related", "requires"} and len(g["edges"]) == 2   # 重复链接去重、提议的先修不算
     assert {"from": "s2", "to": "s1", "type": "requires"} in g["edges"]
 
-    out = gw.kb_request({"type": "kb_spot", "id": "不存在", "req": 3})
+    out = asyncio.run(gw.request({"type": "kb_spot", "id": "不存在", "req": 3}))
     assert out["type"] == "error" and out["req"] == 3
-    assert gw.kb_request({"type": "kb_graph"})["type"] == "kb_graph"
+    assert asyncio.run(gw.request({"type": "kb_graph"}))["type"] == "kb_graph"
 
 
 def test_spot_detail_never_reads_outside_kb(tmp_path):
@@ -80,5 +88,5 @@ def test_spot_detail_never_reads_outside_kb(tmp_path):
     (tmp_path / "secret.md").write_text("不该读到", encoding="utf-8")
     with memory.store.db:
         memory.store.db.execute("INSERT INTO spots(id, title, path) VALUES ('x','X','../secret.md')")
-    kb.ensure_knowledge_base(tmp_path / "kb")
+    ensure_knowledge_base(tmp_path / "kb")
     assert kb.spot_detail(memory.store, clock, tmp_path / "kb", "x")["text"] == ""

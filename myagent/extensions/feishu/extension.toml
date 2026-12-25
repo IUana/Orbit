@@ -1,0 +1,19 @@
+title = "飞书（手机入口）"
+description = "在手机上和 Orbit 说话、收早晚报和提醒、点卡片审批。要先在飞书开放平台建一个自己的应用，填好下面两项就会连上"
+unlisted = "on"
+
+[settings.FEISHU_APP_ID]
+label = "App ID"
+help = "飞书开放平台自建应用的 App ID"
+
+[settings.FEISHU_APP_SECRET]
+label = "App Secret"
+kind = "secret"
+
+[settings.FEISHU_OWNER_OPEN_ID]
+label = "绑定的飞书用户"
+help = "只接受这个人的消息；用配对码绑定时自动填上"
+
+[names]
+feishu = "飞书"
+"ws:feishu" = "飞书连接"

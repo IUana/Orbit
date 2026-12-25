@@ -2,8 +2,8 @@
 import asyncio
 from datetime import date, datetime
 
-from helpers import Router, call, make_gateway, say
-from myagent.personal.life.trips import (UNVERIFIED, active_trips, brief_lines, due_departures, parse_request)
+from helpers import Router, call, feed_calendar, make_gateway, say
+from myagent.extensions.travel.trips import (UNVERIFIED, active_trips, brief_lines, due_departures, parse_request)
 
 START = datetime(2026, 12, 7, 10, 0)    # 周一
 ICS = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\nSUMMARY:导师组会\r\n"
@@ -12,8 +12,8 @@ ICS = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\nSUMMARY:导�
 
 def _gw(tmp_path, router=None, script=(), **kw):
     gw, llm, memory, clock, chans = make_gateway(tmp_path, list(script), router or Router(), start=START,
-                                                 cal_ics_urls=["https://cal.example/a.ics"], **kw)
-    gw.cal_fetcher = lambda url: ICS
+                                                 ext={"CAL_ICS_URLS": "https://cal.example/a.ics"}, **kw)
+    feed_calendar(gw, lambda url: ICS)
     return gw, llm, memory, clock, chans
 
 
@@ -46,7 +46,7 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     assert "/trip confirm" in reply
     card_md = chans["fake"].cards[0]["elements"][0]["content"]
     assert "导师组会" in card_md and "12-20 09:00–10:00" in card_md and "未核实" in card_md
-    prompt = "\n".join(str(m["content"]) for m in gw.travel_llm.seen[0])   # 差旅 agent 看到的全部内容（D58）
+    prompt = "\n".join(str(m["content"]) for m in gw.ext.opts["travel"]["llm"].seen[0])   # 差旅 agent 看到的全部内容（D58）
     assert "导师组会" not in prompt and '"start": "09:00"' in prompt      # 日历标题是外部内容，不进模型；只给时段
     assert active_trips(memory.store) == []                                # 预览不落任务
 
@@ -70,9 +70,9 @@ def test_full_flow_preview_confirm_remind_return_and_ledger(tmp_path):
     assert f"关联行程 {trip['id']}" in rec
     row = memory.store.db.execute("SELECT space, trip_id FROM ledger").fetchone()
     assert (row["space"], row["trip_id"]) == ("life", trip["id"])
-    first = asyncio.run(gw.run_evening_checkin(deliver=False))["text"]
+    first = asyncio.run(gw.jobs.evening(deliver=False))["text"]
     assert "出差回来了" in first and "已关联 60 元" in first
-    assert "出差回来了" not in asyncio.run(gw.run_evening_checkin(deliver=False))["text"]
+    assert "出差回来了" not in asyncio.run(gw.jobs.evening(deliver=False))["text"]
     assert "已关联账目 60.00 元" in asyncio.run(gw.command(f"/trip show {trip['id']}"))
     assert "已结束" in asyncio.run(gw.command(f"/trip done {trip['id']}"))
 
@@ -82,9 +82,9 @@ def test_last_minute_trip_uses_urgent_quota_once(tmp_path):
     assert "urgent-check" in gw.scheduler.jobs
     asyncio.run(gw.command("/trip 明天 08:00 去杭州 2 天"))
     asyncio.run(gw.command(f"/trip confirm {_pid(memory)}"))
-    assert asyncio.run(gw.check_urgent_deadlines()) == 1
+    assert asyncio.run(gw.jobs.urgent()) == 1
     assert any("出发提醒" in m and "杭州" in m for m in chans["fake"].sent)
-    assert asyncio.run(gw.check_urgent_deadlines()) == 0
+    assert asyncio.run(gw.jobs.urgent()) == 0
 
 
 def test_llm_fills_missing_params_but_code_validates(tmp_path):
@@ -104,7 +104,7 @@ def test_overlap_and_calendar_failure_are_reported(tmp_path):
 
     def broken(url):
         raise OSError("network down")
-    gw.cal_fetcher = broken
+    feed_calendar(gw, broken)
     out = asyncio.run(gw.command("/trip 12-21 去苏州 2 天"))
     assert "和已有行程重叠" in out and "日历读取失败" in out
 

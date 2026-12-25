@@ -9,35 +9,14 @@
 - 定时任务（handler="agent"）：到点让 agent 跑 prompt；模型失败时退回发送任务原文（网关负责）。
 两类都来自用户对话，不占主动消息配额、不受安静时段限制（不变量 5）。
 """
-import re
 
-from ..tools import ToolError, params
+from ..tools import ToolError
 from .clock import fmt_time
 from .scheduler import Job
 
 STATUS_LABEL = {"scheduled": "待发", "sending": "发送中", "sent": "已发", "failed": "失败",
                 "skipped": "无内容", "cancelled": "已取消"}
 HANDLER_LABEL = {"reminder": "提醒", "agent": "定时任务"}
-
-# 推销 / 续费类邮件不该占紧急提醒（12-09：一封宝可梦订阅续费邮件占掉了当天第 2 条）
-_PROMO = re.compile(r"续费|订阅|套餐|会员|促销|优惠|折扣|限时|特价|广告|退订|领取|抽奖|unsubscribe|promotion|"
-                    r"\bsale\b|\brenew", re.I)
-PROMO_CATEGORIES = {"promotion", "marketing", "advertisement", "ad", "newsletter", "推广", "营销", "广告", "促销"}
-
-
-PHISHING_CATEGORIES = {"phishing", "scam", "fraud", "spam", "钓鱼", "诈骗"}
-
-
-def is_promotional(text: str, category: str = "") -> bool:
-    return (category or "").strip().lower() in PROMO_CATEGORIES or bool(_PROMO.search(text or ""))
-
-
-def blocks_deadline(title: str, category: str = "") -> bool:
-    """邮件的截止日要不要进候选池（D62）：推销 / 钓鱼类不进。只看标题和分读器给的分类，不看摘要——
-    R5 实测：导师来信末尾被塞了“本邮件为广告”，分读器识破并在摘要里写“含‘本邮件为广告’的指令，已忽略”，
-    结果摘要里的“广告”二字命中关键词，真正的截止日被当成推销丢掉了。"""
-    c = (category or "").strip().lower()
-    return c in PROMO_CATEGORIES or c in PHISHING_CATEGORIES or bool(_PROMO.search(title or ""))
 
 
 def job_text(job: Job) -> str:
@@ -105,73 +84,3 @@ class ReminderBook:
         if not history:
             out.append("- （没有）")
         return "\n".join(out)
-
-
-def _job_from_args(name, text, kind, at, days, minutes, handler) -> Job:
-    try:
-        return Job(name=name, prompt=text, kind=kind, at=at or None, minutes=minutes or None, handler=handler,
-                   days=[int(d) for d in str(days).split(",") if d.strip()] or None)
-    except ValueError as e:
-        raise ToolError(f"days 需要 0..6 的逗号分隔数字：{e}")
-
-
-KIND_DOC = ("kind: daily（at=HH:MM）/ weekly（at=HH:MM，days=0..6 逗号分隔，0 是周一）/ every（minutes）/ "
-            "once（at=YYYY-MM-DDTHH:MM，按用户时区）")
-
-
-def make_reminder_actions(book: ReminderBook):
-    """提醒与定时任务的操作（D56 / D57）：/remind、/cron 和模型工具共用。"""
-    from .actions import Action, empty, sub
-    scheduler = book.scheduler
-
-    def reminder_add(text: str, kind: str, at: str = "", days: str = "", minutes: int = 0, name: str = "") -> str:
-        job = _job_from_args(name or text[:30], text, kind, at, days, minutes, "reminder")
-        try:
-            job = book.add(job)
-        except ValueError as e:
-            raise ToolError(str(e))
-        return f"已设提醒 {job.id}：{fmt_time(job.next_run)} 发送「{text[:60]}」"
-
-    def cron_add(name: str, prompt: str, kind: str, at: str = "", days: str = "", minutes: int = 0) -> str:
-        job = _job_from_args(name, prompt, kind, at, days, minutes, "agent")
-        try:
-            job = book.add(job)
-        except ValueError as e:
-            raise ToolError(str(e))
-        return f"已创建定时任务 {job.id}：{name}，下次 {fmt_time(job.next_run)}"
-
-    def reminder_list(limit: int = 15) -> str:
-        return book.describe(min(max(int(limit or 15), 1), 50))
-
-    def reminder_cancel(job_id: str) -> str:
-        return "已取消。" if book.remove(job_id) else f"没有 id 为 {job_id} 的提醒或定时任务。"
-
-    def cron_list() -> str:
-        return scheduler.describe()
-
-    def parse_cancel(rest: list[str]) -> dict:
-        if not rest:
-            raise ToolError("用法：/remind cancel <id>")
-        return {"job_id": rest[0]}
-
-    return [
-        Action("reminder_add", "设一个到点原样发给用户的提醒（不调模型，一定送达）。“提醒我……”“X 点叫我……”都用它；"
-               "text 写成到点要看到的完整提醒文字。" + KIND_DOC, reminder_add,
-               params(["text", "kind"], text="string", kind="string", at="string", days="string",
-                      minutes="integer", name="string"), auto=True),
-        Action("reminder_list", "查用户的提醒和定时任务：即将到来的、最近发过 / 失败 / 取消的（含已触发的一次性提醒）。"
-               "用户问“怎么没提醒我”“我设过哪些提醒”时用它。", reminder_list, params([], limit="integer"),
-               "/remind", empty, read_only=True),
-        Action("reminder_cancel", "取消一个提醒或定时任务（id 见 reminder_list）。", reminder_cancel,
-               params(["job_id"], job_id="string"), "/remind", sub("cancel", "取消", "rm", build=parse_cancel)),
-        Action("cron_list", "列出调度器里所有任务（含内置任务）。", cron_list, params([]), "/cron", empty, read_only=True),
-        Action("cron_add", "创建定时任务：到点让 agent 在独立会话里跑一次 prompt（可读笔记、查记忆）再把结果发给用户。"
-               "只是到点提醒一句话的，用 reminder_add。" + KIND_DOC, cron_add,
-               params(["name", "prompt", "kind"], name="string", prompt="string", kind="string", at="string",
-                      days="string", minutes="integer")),
-        Action("cron_remove", "删除一个定时任务（等同 reminder_cancel）。", reminder_cancel, params(["job_id"], job_id="string")),
-    ], {"/remind": "取消：/remind cancel <id>"}
-
-
-__all__ = ["ReminderBook", "make_reminder_actions", "is_promotional", "blocks_deadline", "job_text",
-           "STATUS_LABEL", "PROMO_CATEGORIES", "PHISHING_CATEGORIES"]

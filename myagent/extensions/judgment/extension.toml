@@ -1,0 +1,30 @@
+title = "独立判断"
+description = "科研选题和项目取舍单独判断一次：正反都查证据，另有模型审阅；你只说不同意，结论不会变"
+unlisted = "on"
+
+[commands]
+"/判断" = "独立判断：/判断 看全部 · <问题> 要一次判断 · show <id> · object <id> [理由] · delete <id> · mark <预测 id> 对|错|看不出来 · record 成绩 · auto 科研|项目 on|off · confirm | discard <卡片 id>"
+
+[settings.REVIEW_LLM_BASE_URL]
+label = "审阅模型 · 接口地址"
+kind = "url"
+help = "审阅 Orbit 的判断用，建议换一家厂商；留空沿用对话模型的接口"
+
+[settings.REVIEW_LLM_MODEL_ID]
+label = "审阅模型 · 模型名"
+help = "留空就用对话模型自己审，结果会标明“同模型审阅”"
+
+[settings.REVIEW_LLM_API_KEY]
+label = "审阅模型 · API Key"
+kind = "secret"
+help = "留空沿用对话模型"
+
+[names]
+judgment = "独立判断"
+judge = "判断"
+review = "审阅"
+"judgment:update" = "有新情况，重新判断"
+"judgment:*" = "判断一件事"
+judgment_preview = "判断卡片"
+judgment_mark = "标预测对错"
+"judgment_*" = "整理判断"

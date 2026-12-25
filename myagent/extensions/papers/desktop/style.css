@@ -1,0 +1,16 @@
+/* 论文标注页（D74 A3） */
+#labels-stats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 18px; font-size: 13px; }
+.label-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 13px; }
+.label-progress .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--side-active); overflow: hidden; }
+.label-progress .bar i { display: block; height: 100%; background: var(--text); opacity: .55; }
+.label-paper { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 26px; }
+.label-paper h2 { margin: 6px 0 12px; font-size: 22px; line-height: 1.35; }
+.label-paper .abstract { white-space: pre-wrap; line-height: 1.7; margin: 0 0 10px; }
+.label-paper .faint { word-break: break-all; }
+.label-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 0; font-size: 13.5px; }
+.label-goal select { max-width: 260px; }
+.btn.toggle.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.label-actions { margin-top: 16px; align-items: center; }
+.label-actions .undo { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.label-intro p { margin: 6px 0; }
+.label-intro .btn { margin-top: 10px; }

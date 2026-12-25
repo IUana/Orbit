@@ -5,14 +5,15 @@ from datetime import date, datetime
 
 import pytest
 
-from helpers import FakeLLM, Router, call, make_gateway, make_memory, say
-from myagent.personal import goals, learning, profile_view
-from myagent.personal.daily.planner import plan_candidates, select_daily_plan
-from myagent.personal.vault import kb, paths, placeholders, quiz
-from myagent.personal.vault.index import safe_write_vault_file, scan_vault
-from myagent.personal.vault.mastery import record_mastery_event, select_review_questions
-from myagent.personal.vault.prereqs import order_by_teaching
-from myagent.personal.vault.spots import commit_spot_preview, list_spot_candidates, propose_spot
+from helpers import (FakeLLM, Router, call, make_gateway, make_memory, plan_candidates, profile_overview,
+                     safe_write_vault_file, say, select_daily_plan)
+from myagent.extensions.learning import goal as learning
+from myagent.personal import goals
+from myagent.extensions.learning import kb, paths, placeholders, quiz
+from myagent.extensions.learning.index import scan_vault
+from myagent.extensions.learning.mastery import record_mastery_event, select_review_questions
+from myagent.extensions.learning.prereqs import order_by_teaching
+from myagent.extensions.learning.spots import commit_spot_preview, list_spot_candidates, propose_spot
 
 START = datetime(2026, 12, 23, 10, 0)          # 周三
 ASK = "规划一条学习Redis的路径，一天时间学完，达到实习面试的程度"
@@ -81,7 +82,7 @@ def test_empty_library_gets_real_steps_and_placeholders(tmp_path):
     items = [c for c in plan_candidates(store, clock) if c["kind"] in ("review_spot", "path_step")]
     assert [(c["kind"], c["ref_id"]) for c in items] == [("path_step", _sid(store, NAMES[0]))]
     assert "还没学过" in items[0]["detail"]
-    study = profile_view.overview(store, clock)["study"]
+    study = profile_overview(store, clock, plan=plan_candidates(store, clock))["study"]
     assert study["groups"][0]["spots"][0]["focus"] == "讲清 " + NAMES[0] and study["groups"][0]["spots"][0]["note"] is False
     assert [s["state"] for s in study["groups"][0]["spots"]] == ["new"] * 6 and study["suggestion"]["kind"] == "learn"
     # 手写笔记里碰巧出现同一个词，不能算学过
@@ -134,13 +135,13 @@ def test_retry_in_one_turn_sends_one_card_and_reconfirm_replaces(tmp_path):
 
         # 真要学的那天：给这条路径定今天的截止日，每天上限按“一天学完”放宽，不会晚上再问排不开
         g = goals.propose(store, clock, template="learning", title="Redis", path_id=first["id"], deadline="2026-12-23")
-        gid = gw._commit_goal(g["preview_id"])["id"]
+        gid = goals.commit(store, clock, g["preview_id"])["id"]
         assert not learning.status(store, clock, goals.get_goal(store, gid))["overloaded"]
 
         # 再规划同一主题：卡片写明替换；确认后旧路径和目标关掉，作答记录还在
         p = await paths.plan_path(memory.llm, store, clock, ASK)
         assert p["replaces"] == first["id"] and "替换它" in p["markdown"]
-        res = gw._commit_path(p["preview_id"], with_goal=True)
+        res = gw.on_card_action({"kind": "path_preview", "preview_id": p["preview_id"], "action": "accept"})
         assert res["replaced"] == first["id"] and "替换了原来的" in paths.describe_commit(res)
         assert [t["goal"] for t in paths.active_paths(store)].count("Redis 基础") == 1 and len(paths.active_paths(store)) == 1
         assert [x["id"] for x in goals.live_goals(store, "learning")] == [res["goal_id"]]
@@ -225,7 +226,7 @@ def test_deadline_becomes_learning_goal_via_gateway(tmp_path):
         assert g["goal"] == "Redis 基础"
         plan = select_daily_plan(store, clock)
         assert [c["kind"] for c in plan] == ["goal_step"] * 3 and NAMES[5] in plan[0]["detail"]    # 第 4–6 步也看得到
-        over = gw.tasks_overview()["paths"][0]
+        over = gw.ext.page("tasks")["paths"][0]
         assert over["total"] == 6 and not any(s["seen"] for s in over["steps"])
         again = gw.on_card_action({"kind": "path_preview", "preview_id": pid, "action": "accept"})
         assert paths.describe_commit(again) == "这份路径预览已经确认过了。"

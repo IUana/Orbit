@@ -1,40 +1,60 @@
 """目标（D73）：交给 agent 一个目标，而不是一条指令。
 
-一个目标 = tasks 表里 kind='goal' 的一行，模板和设置放在 constraints 里。第一版两种模板：
-- research（科研跟踪）：检索词、首要目的（评估创新性 / 找方法 / 两者）、什么情况告警；每周日夜里跑一轮（第二阶段接上）。
-- learning（学习目标）：包住一条已确认的学习路径，加截止日；验收 = 路径每步达标 + 一道迁移题无提示答对（第三阶段接上）。
+一个目标 = tasks 表里 kind='goal' 的一行，模板和设置放在 constraints 里。这里只有所有目标共有的部分：草稿和确认、上限、
+暂停、自主档位、每轮的记录和告警。有哪几种目标由扩展登记（Template）：学习目标在学习扩展里，科研跟踪在科研扩展里。
 
 为什么代码里叫 goal：AGENTS.md 规定不叫 workspace（PA_WORKSPACES 已经是 coding sub-agent 的工作区白名单）。
 
 边界：
-- 建目标先出草稿卡片，用户确认才开始跑；同时进行的上限由代码管（科研 3、学习 5）。
+- 建目标先出草稿卡片，用户确认才开始跑；同时进行的上限由代码管（每种模板自己定）。
 - 目标自己有一个自主档位（仅建议 / 确认后执行 / 授权内自动），实际生效取目标、工具、全局权限模式三者最严（D73 ⑯），
   所以目标档位只能让事情更保守，不能越过全局权限模式或工具档位。
 - 暂停 = status='paused'：不跑、不告警、不算进行中，随时可以恢复。
 """
 import json
+import logging
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, time
+from typing import Callable
 
+from ..tools import ToolError, params
+from . import cards
+from .actions import Action, empty
+from .memory import decisions as dec
+from .memory.text import check_verbatim
 from .tasks import create_task, get_task, list_tasks, set_status
-from ..tools import ToolError
 
-TEMPLATES = {"research": "科研跟踪", "learning": "学习目标"}
-LIMITS = {"research": 3, "learning": 5}            # D73 ⑱：同时进行（含暂停）的上限
-MAX_PER_RUN = 15                                    # 每个科研目标每轮最多细判几篇
-FOCUS = {"novelty": "评估创新性", "methods": "寻找可用方法", "both": "两者兼顾"}
-ALERTS = {"overlap": "和我的课题直接重合", "premise": "动到了我某个决定的前提", "method": "有能直接借鉴的方法"}
-DEFAULT_ALERTS = ["overlap", "premise"]
+log = logging.getLogger("myagent.goals")
+
+
+@dataclass(frozen=True)
+class Template:
+    """一种目标，由扩展登记（orbit.goal_template）。函数只看收到的参数，不留状态；vault 是知识库目录，可能没有。"""
+    label: str                       # 给用户看的名字：科研跟踪
+    limit: int                       # 同时进行（含暂停）最多几个（D73 ⑱）
+    when: str                        # goal_propose 说明里的一段：什么时候用、要哪些参数
+    ask: str                         # 建之前先问清什么
+    params: dict                     # goal_propose 里这种目标自己的参数（JSON schema 的 properties）
+    draft: Callable                  # (store, clock, **参数) → 草稿里要补的字段；不合格抛 ToolError
+    preview: Callable                # (草稿, clock) → 草稿卡片上的几行
+    started: Callable                # (store, clock, 目标, vault) → 建好之后告诉用户的一句
+    summary: Callable                # (store, clock, 目标) → 目标页列表里要用的字段
+    detail: Callable                 # (store, clock, 目标, vault) → 目标页详情里要用的字段
+    line: Callable = lambda store, clock, goal: ""      # /目标 列表里跟在标题后面的一小段
+    usage: str = ""                  # /目标 用法里多出来的几个子命令
+
+
+TEMPLATES: dict[str, Template] = {}      # 随扩展加载、关闭而增减
 LEVELS = {"suggest": "仅建议", "confirm": "确认后执行", "auto": "授权内自动"}
 _RANK = {"suggest": 0, "confirm": 1, "auto": 2}
 LIVE = ("active", "paused")
-ACCEPTANCE_LEARNING = "路径上每一步达标（掌握度 ≥ 2、保持率 > 0.7、没有未解决的误解），再加一道新情境迁移题无提示答对"
-MAX_KEYWORDS = 8
 
 
-def _clean(text, limit: int) -> str:
-    return " ".join(str(text or "").split())[:limit]
+def label_of(template: str | None) -> str:
+    t = TEMPLATES.get(template)
+    return t.label if t else "对应的扩展没有开启"
 
 
 def live_goals(store, template: str | None = None) -> list[dict]:
@@ -50,13 +70,13 @@ def get_goal(store, goal_id: str) -> dict:
 
 
 def _check_limit(store, template: str) -> None:
-    n = len(live_goals(store, template))
-    if n >= LIMITS[template]:
-        raise ToolError(f"{TEMPLATES[template]}最多同时 {LIMITS[template]} 个（现在 {n} 个，含暂停的）。"
+    n, t = len(live_goals(store, template)), TEMPLATES[template]
+    if n >= t.limit:
+        raise ToolError(f"{t.label}最多同时 {t.limit} 个（现在 {n} 个，含暂停的）。"
                         "先关掉一个不再需要的，再建新的。")
 
 
-def _parse_deadline(text: str, clock) -> float:
+def parse_deadline(text: str, clock) -> float:
     """截止日只认 YYYY-MM-DD（模型从用户的话里换算好再传），按用户时区当天 23:59 算。"""
     try:
         day = datetime.strptime(str(text).strip(), "%Y-%m-%d").date()
@@ -67,81 +87,37 @@ def _parse_deadline(text: str, clock) -> float:
     return datetime.combine(day, time(23, 59), clock.now().tzinfo).timestamp()
 
 
-def propose(store, clock, *, template: str, title: str, space: str = "study", keywords=None, focus: str = "both",
-            alert_on=None, path_id: str = "", deadline: str = "") -> dict:
-    """组装草稿（不写库）；用户点“开始”才建目标。"""
-    if template not in TEMPLATES:
-        raise ToolError(f"模板只能是 {' / '.join(TEMPLATES)}（{'、'.join(TEMPLATES.values())}）")
-    title = _clean(title, 80)
+def propose(store, clock, *, template: str, title: str, space: str = "study", **fields) -> dict:
+    """组装草稿（不写库）；用户点“开始”才建目标。fields 是这种目标自己的参数，由模板检查。"""
+    t = TEMPLATES.get(template)
+    if t is None:
+        raise ToolError(f"模板只能是 {' / '.join(TEMPLATES)}（{'、'.join(x.label for x in TEMPLATES.values())}）")
+    title = " ".join(str(title or "").split())[:80]
     if not title:
         raise ToolError("目标要有一句话标题，比如“持续关注 LLM 隐私泄露方向的研究进展”。")
     blocked = store.check_write(title)
     if blocked:
         raise ToolError(f"目标标题含有不能保存的内容（{blocked}）。")
     _check_limit(store, template)
-    draft = {"template": template, "title": title, "space": space, "autonomy": "auto"}
-    if template == "research":
-        kws = keywords if isinstance(keywords, list) else str(keywords or "").replace("，", ",").split(",")
-        kws = list(dict.fromkeys(k for k in (_clean(x, 40) for x in kws) if k))[:MAX_KEYWORDS]
-        if not kws:
-            raise ToolError("科研跟踪至少要有一个检索词（英文论文就给英文词，比如 PII extraction）。")
-        if focus not in FOCUS:
-            raise ToolError(f"focus 只能是 {' / '.join(FOCUS)}。用户没说首要目的的话，先问他。")
-        alerts = [a for a in (alert_on or DEFAULT_ALERTS) if a in ALERTS] or list(DEFAULT_ALERTS)
-        draft.update(keywords=kws, focus=focus, alert_on=alerts, max_per_run=MAX_PER_RUN,
-                     acceptance="每周一轮：重合 / 前提变化及时告警并附原文依据与两个可选方案，普通进展进周一早报",
-                     deadline=None)
-    else:
-        path = get_task(store, path_id.strip()) if path_id else None
-        if path is None or path["kind"] != "path" or path["status"] != "active":
-            raise ToolError("学习目标要包住一条已确认的学习路径：先用 learn_path 规划并让用户确认，再把路径 id 传进来。")
-        if any(g["constraints"].get("path_id") == path["id"] for g in live_goals(store, "learning")):
-            raise ToolError(f"路径 {path['id']} 已经有一个学习目标了。")
-        draft.update(path_id=path["id"], path_goal=path["goal"], acceptance=ACCEPTANCE_LEARNING,
-                     deadline=_parse_deadline(deadline, clock))
     pid = f"gpv-{uuid.uuid4().hex[:8]}"
-    payload = {**draft, "preview_id": pid, "status": "pending"}
+    payload = {"template": template, "title": title, "space": space, "autonomy": "auto", "deadline": None,
+               **t.draft(store, clock, **{k: v for k, v in fields.items() if k in t.params}), "preview_id": pid, "status": "pending"}
     store.kv_set(f"goal_preview:{pid}", payload)
-    markdown = render_preview(payload, clock)
-    card = {
-        "config": {"wide_screen_mode": True},
-        "header": {"title": {"tag": "plain_text", "content": f"{TEMPLATES[template]}草稿：{title}"}},
-        "elements": [
-            {"tag": "markdown", "content": markdown},
-            {"tag": "action", "actions": [
-                {"tag": "button", "text": {"tag": "plain_text", "content": "开始"}, "type": "primary",
-                 "value": {"kind": "goal_preview", "preview_id": pid, "action": "accept"}},
-                {"tag": "button", "text": {"tag": "plain_text", "content": "丢弃"}, "type": "default",
-                 "value": {"kind": "goal_preview", "preview_id": pid, "action": "discard"}},
-            ]},
-        ],
-    }
-    return {**payload, "markdown": markdown, "card": card}
+    markdown = "\n".join([f"**目标**：{title}", *t.preview(payload, clock),
+                          f"**自主档位**：{LEVELS['auto']}（可撤销的整理自动做；改研究方向、改计划先问你；随时可以暂停）"])
+    return {**payload, "markdown": markdown, "card": cards.preview(f"{t.label}草稿：{title}", markdown, "goal_preview", pid, "开始")}
 
 
-def render_preview(p: dict, clock) -> str:
-    lines = [f"**目标**：{p['title']}"]
-    if p["template"] == "research":
-        lines += [f"**首要目的**：{FOCUS[p['focus']]}",
-                  f"**检索词**：{'、'.join(p['keywords'])}",
-                  "**什么情况打扰你**：" + "；".join(ALERTS[a] for a in p["alert_on"]),
-                  f"**节奏**：每周日夜里查一轮（顶会池 + arXiv），每轮最多细看 {p['max_per_run']} 篇；普通进展放进周一早报",
-                  f"**完成标准**：{p['acceptance']}"]
-    else:
-        lines += [f"**学习路径**：{p['path_goal']}（{p['path_id']}）",
-                  f"**截止**：{datetime.fromtimestamp(p['deadline'], clock.now().tzinfo):%Y-%m-%d}",
-                  f"**验收**：{p['acceptance']}"]
-    lines.append(f"**自主档位**：{LEVELS[p['autonomy']]}（可撤销的整理自动做；改研究方向、改计划先问你；随时可以暂停）")
-    return "\n".join(lines)
-
-
-def commit(store, clock, preview_id: str) -> dict:
+def commit(store, clock, preview_id: str, *, vault=None) -> dict:
+    """用户确认草稿（命令和卡片按钮共用）。建好以后模板再做自己的收尾；收尾失败不影响目标本身。"""
     key = f"goal_preview:{preview_id}"
     p = store.kv_get(key)
     if not p:
         raise ValueError(f"找不到目标草稿 {preview_id}")
     if p.get("status") != "pending":
         return {"written": False, "reason": p.get("status")}
+    if p["template"] not in TEMPLATES:
+        return {"written": False, "reason": label_of(p["template"])}
     try:
         _check_limit(store, p["template"])      # 草稿出来之后可能又建了别的目标
     except ToolError as e:
@@ -150,12 +126,20 @@ def commit(store, clock, preview_id: str) -> dict:
     constraints["preview_id"] = preview_id
     goal = create_task(store, clock, kind="goal", goal=p["title"], space=p["space"], deadline=p.get("deadline"),
                        constraints=constraints, status="active")
-    if p["template"] == "learning":      # 路径的 30 天 TTL 询问交给目标的截止日管，免得晚间问两遍
-        with store.db:
-            store.db.execute("UPDATE tasks SET expires_at = NULL, updated_at = ? WHERE id = ?", (clock.time(), p["path_id"]))
     p["status"], p["goal_id"] = "committed", goal["id"]
     store.kv_set(key, p)
-    return {"id": goal["id"], "goal": p["title"], "template": p["template"]}
+    note = ""
+    try:
+        note = TEMPLATES[p["template"]].started(store, clock, goal, vault)
+    except Exception:
+        log.exception("目标 %s 建好之后的收尾失败", goal["id"])
+    return {"id": goal["id"], "goal": p["title"], "template": p["template"], "note": note}
+
+
+def describe_commit(res: dict) -> str:
+    if not res.get("id"):
+        return f"这份草稿没有建成目标（{res.get('reason')}）。"
+    return f"目标已开始：{res['id']} {res['goal']}。{res['note']}/目标 pause {res['id']} 可以随时暂停。"
 
 
 def discard(store, preview_id: str) -> bool:
@@ -204,33 +188,49 @@ def effective_level(goal_level: str, tool_level: str, permission: str = "standar
     return min((goal_level if goal_level in LEVELS else "suggest", tool, perm), key=_RANK.__getitem__)
 
 
+def limits_text() -> str:
+    return "、".join(f"{t.limit} 个{t.label}" for t in TEMPLATES.values())
+
+
 def format_goals(store, clock) -> str:
     goals = live_goals(store)
     if not goals:
         return ("还没有目标。说一句“帮我持续关注 X 方向的研究”或“下周五前弄懂 Y”，我先问一两个问题，再出草稿给你确认。"
-                f"同时最多 {LIMITS['research']} 个科研跟踪、{LIMITS['learning']} 个学习目标。")
+                f"同时最多 {limits_text()}。")
     tz = clock.now().tzinfo
     out = []
     for g in goals:
         c = g["constraints"]
         flag = " · 已暂停" if g["status"] == "paused" else ""
-        line = f"- `{g['id']}` [{TEMPLATES.get(c.get('template'), '?')} · {LEVELS.get(c.get('autonomy'), '?')}{flag}] {g['goal']}"
+        line = f"- `{g['id']}` [{label_of(c.get('template'))} · {LEVELS.get(c.get('autonomy'), '?')}{flag}] {g['goal']}"
         if g.get("deadline"):
             line += f"，截止 {datetime.fromtimestamp(g['deadline'], tz):%m-%d}"
-        if c.get("keywords"):
-            line += f"，检索词：{'、'.join(c['keywords'])}"
-        if c.get("template") == "learning":
-            from .learning import describe
-            line += describe(store, clock, g)
+        if t := TEMPLATES.get(c.get("template")):
+            line += t.line(store, clock, g)
         out.append(line)
     return "\n".join(out)
 
 
 # ---------------- 命令即工具（D57）：目标与决定 ----------------
 LEVEL_ALIASES = {**{v: k for k, v in LEVELS.items()}, "建议": "suggest", "确认": "confirm", "自动": "auto"}
-GOAL_USAGE = ("用法：/目标 看全部 · pause|resume|close <id> · level <id> 仅建议|确认后执行|授权内自动 · run <id> 现在跑一轮 · "
-              "deadline <id> YYYY-MM-DD 延期 · skip <id> <步骤> 缩范围 · cap <id> <每天步数> 加量 · "
-              "confirm|discard <草稿 id>（新目标直接用一句话说给我）")
+
+
+def goal_usage() -> str:
+    extra = "".join(f"{t.usage} · " for t in TEMPLATES.values() if t.usage)
+    return ("用法：/目标 看全部 · pause|resume|close <id> · level <id> 仅建议|确认后执行|授权内自动 · run <id> 现在跑一轮 · "
+            f"{extra}confirm|discard <草稿 id>（新目标直接用一句话说给我）")
+
+
+def propose_spec() -> tuple[str, dict]:
+    """goal_propose 给模型看的说明和参数，由登记了的几种目标拼成。"""
+    kinds = " 或 ".join(f"{name}（{t.label}：{t.when}）" for name, t in TEMPLATES.items())
+    asks = "；".join(t.ask for t in TEMPLATES.values())
+    return (f"把一件需要长期跟进的事建成目标，只出草稿卡，开始由用户点。template：{kinds}。"
+            f"调用前先问清一两个关键问题（{asks}），别一次问一串。",
+            params(["template", "title"], template="string", title="string",
+                   **{k: v for t in TEMPLATES.values() for k, v in t.params.items()}))
+
+
 DECISION_USAGE = ("用法：/决定 看全部 · /决定 <结论> 因为 <理由>[；前提：<前提>] · review <id> 标成待重新评估 · retract <id> · "
                   "confirm|discard <预览 id>")
 _DECISION_RE = re.compile(r"^(?P<c>.+?)\s*[，,]?\s*(?:因为|理由[:：])\s*(?P<r>.+?)\s*(?:[，,；;]?\s*前提[:：]\s*(?P<p>.+))?$")
@@ -245,15 +245,21 @@ def parse_decision_text(arg: str) -> dict:
     return {"conclusion": m["c"], "conclusion_quote": m["c"], "reasons": split(m["r"]), "premises": split(m["p"])}
 
 
-def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda: "standard", vault=None, judged=None):
+def pending_digests(store) -> list[dict]:
+    """写好了、还没进过早报的周报（哪种目标的都算）。"""
+    return [dict(r) for r in store.db.execute("SELECT id, digest FROM goal_runs WHERE status = 'ok' AND briefed_at IS NULL"
+                                              " AND digest IS NOT NULL ORDER BY started_at")]
+
+
+def mark_digests(store, clock, run_ids: list[int]):
+    with store.db:
+        store.db.executemany("UPDATE goal_runs SET briefed_at = ? WHERE id = ?", [(clock.time(), i) for i in run_ids])
+
+
+def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda: "standard", judged=None):
     """目标与决定的 Action。show_card(card, text_fallback) -> bool：发给发起这一轮的渠道，发不出去返回 False；
     user_turns() -> 当前会话里用户的原话（raw），决定的 quote 只在这里面核对（不变量 3）；
     judged(结论) -> Orbit 判断过同一件事时返回那条判断（D81 ⑧），没有就 None。"""
-    from ..tools import params
-    from .actions import Action, empty
-    from .memory import decisions as dec
-    from .vault.playbooks import check_verbatim
-
     # ---- 决定 ----
     def guard_decision(conclusion: str = "", conclusion_quote: str = "", reasons=None, premises=None, **_):
         rs = dec._items(reasons, kind="reasons")
@@ -315,10 +321,8 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
                                                 "terms": {"type": "array", "items": {"type": "string"}}}}
 
     # ---- 目标 ----
-    async def goal_propose(template: str, title: str, keywords=None, focus: str = "both", alert_on=None,
-                           path_id: str = "", deadline: str = "") -> str:
-        res = propose(store, clock, template=template, title=title, keywords=keywords, focus=focus,
-                      alert_on=alert_on, path_id=path_id or "", deadline=deadline or "")
+    async def goal_propose(template: str, title: str, **fields) -> str:
+        res = propose(store, clock, template=template, title=title, **fields)
         pid = res["preview_id"]
         hint = f"\n\n发 `/目标 confirm {pid}` 开始，或 `/目标 discard {pid}` 丢弃。"
         if await show_card(res["card"], res["markdown"] + hint):
@@ -348,66 +352,12 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
         tail = "" if eff == lv else f"（全局权限模式更严，实际按「{LEVELS[eff]}」执行）"
         return f"目标 {g['id']} 的自主档位改为「{LEVELS[lv]}」{tail}。"
 
-    def research_card_edit(goal_id: str, section: str, text: str) -> str:
-        from . import research
-        g = get_goal(store, goal_id)
-        if g["constraints"].get("template") != "research":
-            raise ToolError("只有科研跟踪目标有研究卡片。")
-        try:
-            res = research.edit_card(vault, store, clock, g, section, text)
-        except ValueError as e:
-            raise ToolError(str(e))
-        if res.get("written"):
-            return f"研究卡片「{res['section']}」已更新（{res['rel_path']}），下一轮跟踪按新内容对照。"
-        return (f"研究卡片被用户改过，我不能直接写（不变量 8）。请把下面这段给用户，请用户自己贴进「{res['section']}」：\n"
-                f"{res['text']}")
-
-    def _learning_goal(goal_id: str) -> dict:
-        g = get_goal(store, goal_id)
-        if g["constraints"].get("template") != "learning":
-            raise ToolError("只有学习目标能延期 / 缩范围 / 加量。")
-        return g
-
-    def goal_deadline(goal_id: str, deadline: str) -> str:
-        from .learning import extend
-        g = _learning_goal(goal_id)
-        g = extend(store, clock, g["id"], _parse_deadline(deadline, clock))
-        return f"学习目标 {g['id']} 的截止日改到 {datetime.fromtimestamp(g['deadline'], clock.now().tzinfo):%Y-%m-%d}，明天起按新日期分摊。"
-
-    def goal_cap(goal_id: str, per_day: int) -> str:
-        from .learning import set_cap
-        g = _learning_goal(goal_id)
-        try:
-            set_cap(store, clock, g["id"], int(per_day))
-        except (ValueError, TypeError) as e:
-            raise ToolError(str(e))
-        return f"学习目标 {g['id']} 每天最多排 {int(per_day)} 步。"
-
-    def goal_skip(goal_id: str, step: str) -> str:
-        from .learning import skip_step
-        g = _learning_goal(goal_id)
-        try:
-            _, title = skip_step(store, clock, g["id"], step)
-        except ValueError as e:
-            raise ToolError(str(e))
-        return f"「{title}」不再算进学习目标 {g['id']}（路径本身没改，验收也不考它）。"
-
-    def parse_goal_adjust(key: str, build):
-        def parse(arg: str) -> dict | None:
-            w = arg.split()
-            if not w or w[0] != key:
-                return None
-            if len(w) < 3:
-                raise ToolError(GOAL_USAGE)
-            return build(w)
-        return parse
-
     def parse_goal_update(arg: str) -> dict | None:
         w = arg.split()
         if not w or w[0] not in ("pause", "resume", "close", "暂停", "恢复", "关闭"):
             return None
         if len(w) != 2:
-            raise ToolError(GOAL_USAGE)
+            raise ToolError(goal_usage())
         return {"goal_id": w[1], "action": {"暂停": "pause", "恢复": "resume", "关闭": "close"}.get(w[0], w[0])}
 
     def parse_goal_level(arg: str) -> dict | None:
@@ -415,7 +365,7 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
         if not w or w[0] not in ("level", "档位"):
             return None
         if len(w) != 3:
-            raise ToolError(GOAL_USAGE)
+            raise ToolError(goal_usage())
         return {"goal_id": w[1], "level": w[2]}
 
     return [
@@ -436,38 +386,12 @@ def make_goal_actions(store, clock, *, user_turns, show_card, permission=lambda:
                decision_list, params([], goal_id="string"), "/决定", empty, read_only=True),
         Action("decision_retract", "撤回一条决定（软删除，历史还在，不再参与提醒）。只在用户明确说这条不算了时用。",
                decision_retract, params(["decision_id"], decision_id="integer"), "/决定", parse_retract),
-        Action("goal_propose",
-               "把一件需要长期跟进的事建成目标，只出草稿卡，开始由用户点。template：research（科研跟踪：持续关注某方向的论文，"
-               "要 keywords 检索词、focus 首要目的 novelty 评估创新性 / methods 找方法 / both、alert_on 什么情况打扰用户 "
-               "overlap / premise / method）或 learning（学习目标：path_id 是一条已确认的学习路径，deadline 写 YYYY-MM-DD）。"
-               "调用前先问清一两个关键问题（科研：首要目的和检索词；学习：截止日），别一次问一串。",
-               goal_propose,
-               params(["template", "title"], template="string", title="string",
-                      keywords={"type": "array", "items": {"type": "string"}}, focus="string",
-                      alert_on={"type": "array", "items": {"type": "string"}}, path_id="string", deadline="string"),
-               auto=True),
-        Action("research_card_edit",
-               "改科研目标的研究卡片某一节（problem 当前问题 / hypothesis 假设 / design 实验设计 / abandoned 已放弃的路线），"
-               "用户明确要改时才用；text 尽量用用户的原话。每周对照论文时读的就是这张卡片。", research_card_edit,
-               params(["goal_id", "section", "text"], goal_id="string", section="string", text="string"),
-               describe=lambda a: f"改研究卡片的「{a.get('section')}」：{str(a.get('text'))[:60]}"),
+        Action("goal_propose", "", goal_propose, auto=True),        # 说明和参数由 propose_spec 填，跟着登记了的目标种类变
         Action("goal_list", "列出进行中和暂停的目标（模板、自主档位、截止日、检索词）。", goal_list, params([]), "/目标", empty,
                read_only=True),
         Action("goal_update", "暂停 / 恢复 / 关闭一个目标（pause / resume / close；关闭只改状态，记录还在）。",
                goal_update, params(["goal_id", "action"], goal_id="string", action="string"), "/目标",
                parse_goal_update, auto=True),
-        Action("goal_deadline", "学习目标延期：deadline 写 YYYY-MM-DD。用户明确说要延期时用。", goal_deadline,
-               params(["goal_id", "deadline"], goal_id="string", deadline="string"), "/目标",
-               parse_goal_adjust("deadline", lambda w: {"goal_id": w[1], "deadline": w[2]}),
-               describe=lambda a: f"把学习目标 {a.get('goal_id')} 的截止日改到 {a.get('deadline')}"),
-        Action("goal_cap", "学习目标加量：每天最多排几步（1–6）。用户说每天能多学一点时用。", goal_cap,
-               params(["goal_id", "per_day"], goal_id="string", per_day="integer"), "/目标",
-               parse_goal_adjust("cap", lambda w: {"goal_id": w[1], "per_day": int(w[2]) if w[2].isdigit() else 0}),
-               describe=lambda a: f"学习目标 {a.get('goal_id')} 每天最多排 {a.get('per_day')} 步"),
-        Action("goal_skip", "学习目标缩范围：把路径里的某一步从这个目标里去掉（路径本身不改，验收也不考它）。", goal_skip,
-               params(["goal_id", "step"], goal_id="string", step="string"), "/目标",
-               parse_goal_adjust("skip", lambda w: {"goal_id": w[1], "step": " ".join(w[2:])}),
-               describe=lambda a: f"学习目标 {a.get('goal_id')} 去掉「{a.get('step')}」这一步"),
         Action("goal_level", "改一个目标的自主档位：suggest 仅建议 / confirm 确认后执行 / auto 授权内自动。"
                "实际执行取目标、工具档位和全局权限模式三者最严。", goal_level,
                params(["goal_id", "level"], goal_id="string", level="string"), "/目标", parse_goal_level),

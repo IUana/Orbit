@@ -1,0 +1,239 @@
+"""底座自己的定时任务（D83）：早报、晚间打卡、每小时的急事检查、夜间整理、每周指标，和用户自己定的任务怎么跑。
+
+到点由 scheduler 调 on_due。扩展登记的任务也从这里分派，跑的是扩展自己的函数。
+定时任务在各自的隔离会话里跑（cron/<job>.jsonl），只给只读工具（不变量 6）；有话要说才经 delivery 发出去。
+"""
+import logging
+from pathlib import Path
+
+from ..agent import Agent
+from ..session import Session
+from . import goals as goals_mod
+from .clock import fmt_time
+from .daily.brief import compose_morning
+from .daily.checkin import compose_evening
+from .ext import Section, done
+from .metrics import write_weekly_snapshot
+from .scheduler import Job
+
+log = logging.getLogger("myagent.gateway")
+DAY_FREE_HOURS = 14.0          # 没有日历时，默认 8 点到 22 点都空着
+
+HEARTBEAT_PROMPT = """现在是例行检查时间。对照 <scratch> 里的清单，结合核心记忆、知识点（kg_query）和学习目录，
+判断现在有没有值得主动告诉用户的事。"""
+
+
+class Jobs:
+    def __init__(self, gw):
+        self.gw, self.cfg, self.clock, self.store = gw, gw.cfg, gw.clock, gw.memory.store
+
+    def register(self):
+        start, end = self.cfg.quiet_hours
+        heartbeat = Job(name="heartbeat", prompt=HEARTBEAT_PROMPT, kind="every", minutes=self.cfg.heartbeat_minutes,
+                        active_hours=[end, start], idle_only=True, scratch=str(self.cfg.home / "HEARTBEAT.md"),
+                        builtin=True, id="heartbeat")
+        nightly = Job(name="nightly-maintenance", prompt="", kind="daily", at="03:30", handler="maintenance",
+                      builtin=True, id="nightly")
+        morning = Job(name="morning-brief", prompt="", kind="daily", at=self.cfg.morning_brief_at,
+                      handler="morning_brief", builtin=True, id="morning-brief")
+        evening = Job(name="evening-checkin", prompt="", kind="daily", at=self.cfg.evening_checkin_at,
+                      handler="evening_checkin", builtin=True, id="evening-checkin")
+        # 24 小时内的截止日 / 出发（第 3 条配额，不变量 5）。不调模型，安静时段不跑
+        urgent = Job(name="urgent-check", prompt="", kind="every", minutes=60, active_hours=[end, start],
+                     handler="urgent", builtin=True, id="urgent-check")
+        metrics = Job(name="metrics-weekly", prompt="", kind="weekly", at="03:50", days=[0],
+                      handler="metrics_weekly", builtin=True, id="metrics-weekly")
+        morning.enabled = self.cfg.morning_brief != "off"        # D71 ⑨：用户可以一句话关掉
+        evening.enabled = self.cfg.evening_checkin != "off"
+        for job in (heartbeat, nightly, morning, evening, metrics, urgent):
+            self.gw.add_builtin(job)
+
+    async def on_due(self, job: Job):
+        self.gw.spawn(self.run_logged(job), name=f"job:{job.id}")
+
+    async def run_logged(self, job: Job):
+        """跑任务并兜住所有异常：spawn 出去的任务异常没人 await，会被事件循环当垃圾扔掉、只在进程退出时才提示。"""
+        with self.gw.tracer.span("cron", job.name, attrs={"job_id": job.id, "handler": job.handler}) as sp:
+            try:
+                await self.run(job, sp)
+            except Exception as e:
+                sp.set_status("error", f"{type(e).__name__}: {e}")
+                log.exception("定时任务 %s（%s）执行异常", job.name, job.id)
+
+    async def run(self, job: Job, sp=None):
+        own = {"maintenance": self.nightly, "morning_brief": self.morning, "evening_checkin": self.evening, "urgent": self.hourly,
+               "metrics_weekly": self.metrics_snapshot}
+        if fn := own.get(job.handler) or self.gw.ext.job(job.id):
+            await done(fn())
+        elif job.handler == "reminder":   # 用户提醒：代码原样发送，不调模型（D56）
+            await self.gw.delivery.user_job(job, f"⏰ 提醒：{job.prompt}")
+        else:
+            await self._run_agent(job, sp)
+
+    async def nightly(self):
+        if self.gw.main is not None and not self.gw.busy() and self.gw.needs_reset(self.gw.main.session):
+            self.gw.rotate("nightly")
+        await self.gw.memory.spawn(self.gw.memory.nightly(), "nightly")
+
+    async def hourly(self):
+        await self.urgent()
+        await self._tell_stopped_extensions()
+
+    async def _run_agent(self, job: Job, sp=None):
+        """心跳和用户用自然语言定的任务：隔离会话里跑一轮只读 agent。"""
+        user_job = not job.builtin
+        rid = self.gw.reminders.begin(job, self.clock.time()) if user_job else None
+        scratch = Path(job.scratch).read_text(encoding="utf-8") if job.scratch and Path(job.scratch).is_file() else ""
+        session = self._session(job)
+        agent = Agent(self.gw.llm, self.gw.tools, session, self.gw.system_prompt(proactive=True), max_steps=12, name=f"cron:{job.id}")
+        agent.on("before_run", self.gw.memory.recall)   # 能读记忆；没有 run_end 钩子：定时任务的输出不产生记忆
+        agent.on("before_tool", self.gw.approvals.hook(agent, self.gw.policy("suggest"), lambda: None))
+        agent.on("event", self.gw.tracer.agent_event_hook())
+        start = len(session.events)
+        if sp is not None:
+            sp.set_attr("session", self.gw.rel_home(session.path))
+        prompt = (f"{job.prompt}\n\n<scratch>\n{scratch or '（无）'}\n</scratch>\n"
+                  f"<last_result>\n{job.last_result or '（无）'}\n</last_result>")
+        try:
+            out = (await agent.run(prompt, from_user=False)).strip()
+        except Exception as e:
+            log.exception("job %s failed", job.id)
+            if not user_job:
+                return
+            # 用户定的任务不能因为模型欠费 / 出错就消失：退回发送任务原文（D56 ②）
+            out = (f"⏰ {job.name}\n（定时任务的模型调用失败：{type(e).__name__}，下面是任务原文）\n{job.prompt[:800]}")
+        finally:
+            if sp is not None:
+                sp.set_attr("events", [start, len(session.events)])
+        if not out or out == "NO_REPLY" or out.endswith("\nNO_REPLY"):
+            log.info("定时任务 %s（%s）没有值得说的事（NO_REPLY）", job.name, job.id)
+            if user_job:
+                self.gw.reminders.finish(rid, job, "skipped")
+            return
+        job.last_result = f"{fmt_time(self.clock.now())}: {out[:500]}"
+        if user_job:
+            await self.gw.delivery.user_job(job, out, rid=rid)
+        else:
+            sent = await self.gw.delivery.proactive(out, job.name)
+            log.info("定时任务 %s（%s）%s", job.name, job.id,
+                     "已推送" if sent else "有输出但未推送（原因见上一条 WARNING）")
+        self.gw.scheduler.save()   # last_result 落盘：下次运行靠它避免重复提醒，也是这次的落地证据
+
+    def _session(self, job: Job) -> Session:
+        path = self.cfg.home / "cron" / f"{job.id}.jsonl"
+        # heartbeat 每 30 分钟追加一轮；长期运行会无限膨胀并触发反复 compaction 与超时，超 128KB 时轮转
+        if job.id == "heartbeat" and path.is_file() and path.stat().st_size >= 128 * 1024:
+            backup = path.with_name(path.name + ".old")
+            if backup.exists():
+                backup.unlink()
+            path.replace(backup)
+            log.info("heartbeat 会话日志超过 128KB，已轮转为 %s", backup.name)
+        return Session(path, clock=self.clock.time)
+
+    async def day(self) -> dict:
+        """今天的日程和空闲时间；没有扩展管日历（或者读不了）就当没有日程，早报照常出。"""
+        got = await self.gw.ext.gather("day")
+        return got[0] if got else {"events": [], "free_hours": DAY_FREE_HOURS, "max_block_hours": DAY_FREE_HOURS}
+
+    def _morning_own(self) -> list:
+        """底座自己的两段：目标框架攒下的周报、没送达的提醒。"""
+        store = self.store
+
+        def digests():
+            rows = goals_mod.pending_digests(store)
+            return Section("\n\n".join(r["digest"] for r in rows),
+                           sent=lambda: goals_mod.mark_digests(store, self.clock, [r["id"] for r in rows])) if rows else None
+        return [(40, digests), (1000, lambda: Section(sent=self.gw.delivery.report_missed))]
+
+    async def _brief(self, kind: str, compose, deliver: bool) -> dict | None:
+        with self.gw.tracer.span("brief", kind, attrs={"deliver": deliver}):
+            today = self.clock.now().strftime("%Y-%m-%d")
+            if deliver and self.store.get_brief(today, kind) is not None:
+                return None
+            msg = await compose()
+            if not deliver:
+                return msg
+            if not await self.gw.delivery.fixed(kind, msg["text"], msg["items"], card=msg["card"], date_str=msg["date"]):
+                return None
+            for fn in msg["sent"]:
+                try:
+                    await done(fn())
+                except Exception:
+                    log.exception("%s 发出之后的登记失败", kind)
+            return msg
+
+    async def morning(self, *, deliver: bool = True) -> dict | None:
+        async def compose():
+            return await compose_morning(self.gw.ext, self.store, self.gw.llm, self.clock, cal_info=await self.day(),
+                                         own=self._morning_own())
+        return await self._brief("morning", compose, deliver)
+
+    async def evening(self, *, deliver: bool = True) -> dict | None:
+        async def compose():
+            msg = await compose_evening(self.gw.ext, self.store, self.gw.llm, self.clock)
+            # 本机渠道一张卡只能点一次，晚间这张按钮多的就只发文字
+            return {**msg, "card": None} if getattr(self.gw.push_channel(), "one_click_cards", False) else msg
+        return await self._brief("evening", compose, deliver)
+
+    async def startup(self):
+        try:
+            await self.catch_up()
+        except Exception:
+            log.exception("catch_up failed on startup")
+        await self._tell_stopped_extensions()
+        try:   # 周一凌晨电脑没开也不丢快照：上一周的文件不存在就补写
+            self.metrics_snapshot()
+        except Exception:
+            log.exception("metrics snapshot failed on startup")
+        await self.gw.ext.gather("startup")
+
+    async def catch_up(self) -> list[str]:
+        """开机补发：仅检查今天已过预定时间且尚未发过的早报/晚间打卡，绝不补历史日期。"""
+        now = self.clock.now()
+        today = now.strftime("%Y-%m-%d")
+        hhmm = now.strftime("%H:%M")
+        sent: list[str] = []
+        if hhmm >= self.cfg.morning_brief_at and self.store.get_brief(today, "morning") is None:
+            if await self.morning(deliver=True):
+                sent.append("morning")
+        if hhmm >= self.cfg.evening_checkin_at and self.store.get_brief(today, "evening") is None:
+            if await self.evening(deliver=True):
+                sent.append("evening")
+        return sent
+
+    async def _tell_stopped_extensions(self):
+        """启用过的本地扩展被改过、这次没加载（D83）。开机时没人在线就发不出去，每小时的例行检查里接着试。"""
+        try:
+            await self.gw.ext.tell_stopped()
+        except Exception:
+            log.exception("检查停用的扩展失败")
+
+    async def urgent(self) -> int:
+        """检查 24 小时内到期的未处理截止日，占用第 3 条主动消息配额推送一次。"""
+        store = self.store
+        candidates = self.gw.ext.flat("urgent")       # 24 小时内的急事由扩展交：邮件截止日、临时加的行程、目标告警（D38 / D43 / D73 ⑧）
+        if not candidates:
+            return 0
+        now_dt = self.clock.now()
+        reason = self.gw.delivery.blocked(now_dt, urgent_deadline=True)
+        if reason:   # 配额当天不会再空出来：每天只记一条，不再每小时刷三条一样的 WARNING
+            day_key = f"urgent_blocked:{now_dt:%Y-%m-%d}"
+            if not store.kv_get(day_key):
+                store.kv_set(day_key, True)
+                log.warning("紧急提醒今天不再尝试（%d 条候选）：%s", len(candidates), reason)
+            return 0
+        sent = 0
+        for u in candidates:
+            if u.get("spare") and sent:
+                continue                    # 第 3 条已经被更急的用掉了，这条留到明天早报
+            if await self.gw.delivery.proactive(u["text"], u["source"], urgent_deadline=True):
+                await done(u["sent"]())
+                sent += 1
+        return sent
+
+    def metrics_snapshot(self):
+        """每周快照（D46）：上一个完整 ISO 周写一份，已有就跳过。只读数据库，不发消息。"""
+        path = write_weekly_snapshot(self.store.db, self.cfg.home / "metrics", self.clock.now())
+        if path:
+            log.info("每周指标快照已写入 %s", path)
+        return path

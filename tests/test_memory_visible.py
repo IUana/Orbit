@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 
 from helpers import Router, call, make_gateway, make_memory, say
+from myagent.personal import commands
 from myagent.personal.memory import denials
 from myagent.personal.metrics import compute_metrics
 
@@ -113,11 +114,11 @@ def test_memory_deny_command_and_enable_retracts():
         gw, _, memory, _, _ = make_gateway(tmp, [])
         rid, = _add(memory, "reflection", ["用户对强化学习兴趣不大"])
         fid, = _add(memory, "fact", ["用户用 conda"])
-        assert "只有推断" in asyncio.run(gw.memory_command(f"deny f{fid}"))
-        out = asyncio.run(gw.memory_command(f"deny r{rid}"))
+        assert "只有推断" in asyncio.run(commands.memory(gw, f"deny f{fid}"))
+        out = asyncio.run(commands.memory(gw, f"deny r{rid}"))
         assert "已否认" in out and memory.store.get(rid)["valid_to"] is not None
-        assert "已经否认过" in asyncio.run(gw.memory_command(f"deny {rid}"))
-        asyncio.run(gw.memory_command(f"enable {rid}"))
+        assert "已经否认过" in asyncio.run(commands.memory(gw, f"deny {rid}"))
+        asyncio.run(commands.memory(gw, f"enable {rid}"))
         assert memory.store.get(rid)["valid_to"] is None and denials.list_denials(memory.store) == []
 
 
@@ -159,23 +160,23 @@ def test_history_turns_refs_and_memory_refs_request():
         session = gw.main.session.path.name
         assert len(ch.refs) == 1 and ch.refs[0][0] == session and ch.refs[0][2] == {"count": 1, "study": 1}      # 各来自哪边（D79）
         turn = ch.refs[0][1]
-        hist = gw.history_request({"type": "history"})
+        hist = asyncio.run(gw.request({"type": "history"}))
         user, ai = [x for x in hist["items"] if x["role"] in ("user", "assistant")][:2]
         assert user["turn"] == ai["turn"] == turn and ai["refs"] == {"count": 1, "study": 1} and "refs" not in user
-        res = asyncio.run(gw.memory_request({"type": "memory_refs", "turn": turn, "req": 2}))
+        res = asyncio.run(gw.request({"type": "memory_refs", "turn": turn, "req": 2}))
         assert res["req"] == 2 and [(x["id"], x["state"], x["via"]) for x in res["items"]] == [(fid, "active", ["recall"])]
         assert res["items"][0]["text"] == "用户用 conda 管理 Python 环境"
         # 改写后显示现状并标“改写过”；忘掉后不再给文本
-        asyncio.run(gw.memory_command(f"edit {fid} 用户用 uv 管理环境"))
-        assert asyncio.run(gw.memory_request({"type": "memory_refs", "turn": turn}))["items"][0]["state"] == "superseded"
-        asyncio.run(gw.memory_command(f"forget {fid}"))
-        item = asyncio.run(gw.memory_request({"type": "memory_refs", "turn": turn}))["items"][0]
+        asyncio.run(commands.memory(gw, f"edit {fid} 用户用 uv 管理环境"))
+        assert asyncio.run(gw.request({"type": "memory_refs", "turn": turn}))["items"][0]["state"] == "superseded"
+        asyncio.run(commands.memory(gw, f"forget {fid}"))
+        item = asyncio.run(gw.request({"type": "memory_refs", "turn": turn}))["items"][0]
         assert item == {"id": fid, "state": "forgotten", "text": None, "via": ["recall"]}
-        assert asyncio.run(gw.memory_request({"type": "memory_refs", "turn": 0, "session": "../x.jsonl"}))["type"] == "error"
+        assert asyncio.run(gw.request({"type": "memory_refs", "turn": 0, "session": "../x.jsonl"}))["type"] == "error"
         # 下一轮参考的是改写后的新版本（忘掉的只是旧版本）
         asyncio.run(say(gw, "谢谢"))
         assert len(ch.refs) == 2 and ch.refs[1][1] > turn
-        items = asyncio.run(gw.memory_request({"type": "memory_refs", "turn": ch.refs[1][1]}))["items"]
+        items = asyncio.run(gw.request({"type": "memory_refs", "turn": ch.refs[1][1]}))["items"]
         assert [x["text"] for x in items] == ["用户用 uv 管理环境"]
 
 

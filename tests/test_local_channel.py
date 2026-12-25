@@ -19,7 +19,7 @@ async def boot(tmp_path, script=(), *, feishu=False, **kw):
     home = tmp_path / "home"
     channels = {"local": LocalServer(home)}
     if feishu:
-        channels = {"feishu": FakeChannel("feishu"), **channels}
+        channels = {"feishu": FakeChannel("feishu", remote=True), **channels}
     gw, llm, memory, clock, chans = make_gateway(tmp_path, list(script), channels=channels, start=EARLY, **kw)
     # FakeClock.sleep 会把假时间往前拨：调度循环空转几圈就跳过 08:00 跑起心跳。这里只测协议，不跑调度
     gw.scheduler.run_forever = lambda interval=30: asyncio.sleep(3600)
@@ -55,7 +55,7 @@ def test_handshake_token_and_shutdown(tmp_path):
         c = await connect(home, client="tui")
         cmds = {x["cmd"] for x in c.welcome["commands"]}
         assert {"/trip", "/记账", "/memory"} <= cmds
-        assert "space" not in c.welcome["status"] and c.welcome["status"]["feishu"] is False
+        assert "space" not in c.welcome["status"] and c.welcome["status"]["remote"] is None
         await c.close()
         # 任何渠道发 /exit 都不能关掉常驻网关
         reply, _ = await run_once(home, "/exit")
@@ -137,10 +137,10 @@ def test_proactive_mirrored_to_tui_and_not_counted_without_clients(tmp_path):
         gw, llm, home, task = await boot(tmp_path, feishu=True)
         gw.clock.set(datetime(2026, 12, 7, 10, 0))
         tui = await connect(home, client="tui")
-        assert await gw.deliver_proactive("报告 1 月 10 日截止", "deadline", urgent_deadline=True)
+        assert await gw.delivery.proactive("报告 1 月 10 日截止", "deadline", urgent_deadline=True)
         assert gw.channels["feishu"].sent == ["报告 1 月 10 日截止"]
         msg = await next_of(tui, "proactive")
-        assert msg["mirror"] is True and msg["source"] == "deadline"
+        assert msg["mirror"] is True and msg["via"] == "feishu" and msg["source"] == "deadline"
         await tui.close()
         await shutdown(gw, task)
 
@@ -150,11 +150,11 @@ def test_proactive_mirrored_to_tui_and_not_counted_without_clients(tmp_path):
         gw2.clock.set(datetime(2026, 12, 7, 10, 0))
         # 只有本机渠道时也要带来源，桌面端才写得出“独立判断”而不是“提醒”
         solo = await connect(home2, client="tui")
-        assert (await gw2.deliver_user("判断好了", "judgment"))[0]
+        assert (await gw2.delivery.user("判断好了", "judgment"))[0]
         assert (await next_of(solo, "proactive"))["source"] == "judgment"
         await solo.close()
         await asyncio.sleep(0.05)
-        assert await gw2.deliver_proactive("没人收", "deadline", urgent_deadline=True) is False
+        assert await gw2.delivery.proactive("没人收", "deadline", urgent_deadline=True) is False
         assert gw2.memory.store.kv_get("proactive:2026-12-07", 0) == 0
         await shutdown(gw2, task2)
     asyncio.run(main())
@@ -184,6 +184,19 @@ def test_single_instance_lock(tmp_path):
     again.close()
 
 
+def test_state_file_survives_a_reader_holding_it(tmp_path):
+    """orbit stop 正在读状态文件时网关去删它，Windows 会拒绝：重试，不能留下文件让 orbit stop 白等 20 秒。"""
+    from myagent.personal.channels.local import _persist
+    tries = []
+
+    def unlink():
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError("另一个程序正在使用此文件")
+        return "ok"
+    assert asyncio.run(_persist(unlink)) == "ok" and len(tries) == 3
+
+
 def test_startup_catch_up_does_not_block_inbox(tmp_path):
     """2026-12-08：开机补发早报要好几分钟，以前同步 await，pa 连上后发什么都卡住。"""
     async def main():
@@ -196,7 +209,7 @@ def test_startup_catch_up_does_not_block_inbox(tmp_path):
             started.set()
             await asyncio.sleep(30)
             return []
-        gw.catch_up_briefs = slow_catch_up
+        gw.jobs.catch_up = slow_catch_up
         task = asyncio.create_task(gw.run_forever())
         await asyncio.wait_for(started.wait(), 5)
         reply, _ = await asyncio.wait_for(run_once(home, "/记账 15.5 午饭"), 5)
@@ -236,7 +249,7 @@ def test_queued_command_from_closed_connection_runs_and_gateway_survives(tmp_pat
 
 def test_card_buttons_round_trip_without_exposing_values(tmp_path):
     """D64：确认卡片带按钮发给 TUI；客户端只回传卡片编号和按钮序号，值留在网关，一张卡片只能点一次。"""
-    from myagent.personal.vault.playbooks import build_playbook_preview
+    from myagent.extensions.review.playbooks import build_playbook_preview
 
     async def main():
         vault = tmp_path / "vault"

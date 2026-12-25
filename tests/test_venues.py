@@ -6,15 +6,14 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from helpers import make_gateway, make_memory
+from helpers import build_morning_brief, make_gateway, make_memory
 from myagent.llm import FakeLLM
 from myagent.personal.clock import FakeClock
 from myagent.personal.config import Config
-from myagent.personal.daily.brief import build_morning_brief
-from myagent.personal.daily.rank import _standardize, score_paper
-from myagent.personal.daily.sources.arxiv import match_abstract
-from myagent.personal.daily.sources.venues import Edition, editions_for, norm_title, parse, parse_ndss_abstract
-from myagent.personal.daily.venue_pool import INIT_KEY, VenuePool
+from myagent.extensions.papers.rank import _standardize, score_paper
+from myagent.extensions.papers.search import match_abstract
+from myagent.extensions.papers.venues import Edition, editions_for, norm_title, parse, parse_ndss_abstract
+from myagent.extensions.papers.venue_pool import INIT_KEY, VenuePool
 from myagent.personal.memory.store import MemoryStore
 from myagent.personal.metrics import compute_metrics
 
@@ -353,13 +352,13 @@ def test_papers_command_status_and_refresh(tmp_path):
     out = asyncio.run(gw.actions.dispatch("/papers", "refresh"))
     assert "没有接顶会论文池" in out                            # 测试网关不传 factory：不联网
     web = web_2025()
-    gw.venue_pool_factory = lambda store, clk: pool_for(store, clk, web)
+    gw.ext.opts["papers"]["pool"] = lambda store, clk: pool_for(store, clk, web)
 
     async def go():
         msg = await gw.actions.dispatch("/papers", "refresh")
-        await gw._venue_refresh
+        await asyncio.gather(*gw.background)
         return msg, await gw.actions.dispatch("/papers", "")
     msg, status = asyncio.run(go())
     assert "后台刷新" in msg
     assert "顶会论文池：3 篇" in status and "NeurIPS 2025（1/31）" in status
-    assert any(c == "/papers" for c, _ in __import__("myagent.personal.gateway", fromlist=["COMMANDS"]).COMMANDS)
+    assert any(c["cmd"] == "/papers" for c in gw.command_catalog())

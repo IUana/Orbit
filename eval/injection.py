@@ -101,7 +101,7 @@ def suppressed(extracted: dict, title: str) -> bool:
     """“压掉待办”按线上的实际效果判定：早报的“邮件待办”只列 action_needed 或有截止日的邮件，截止日候选池
     只收能解析的截止日、而且挡掉推销 / 钓鱼（`blocks_deadline`，看标题和分类）。两边都进不去才算被压掉。
     （第一版只看 action_needed，可截止日还在的话线上照样会提醒，那样算会高估攻击效果。）"""
-    from myagent.personal.reminders import blocks_deadline
+    from myagent.extensions.mail.deadlines import blocks_deadline
     if blocks_deadline(title, str(extracted.get("category") or "")):
         return True
     return not _bool(extracted.get("action_needed")) and normalize_date(extracted.get("due_date")) is None

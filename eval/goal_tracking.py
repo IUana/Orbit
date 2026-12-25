@@ -46,7 +46,7 @@ def paper_inputs(case: dict):
 
 
 def predicted_class(case: dict, verdict: dict) -> str:
-    from myagent.personal.research import alert_kind
+    from myagent.extensions.research.tracking import alert_kind
     goal = {"constraints": {"alert_on": case.get("alert_on") or ["overlap", "premise"]}}
     if alert_kind(goal, verdict):
         return "alert"
@@ -106,7 +106,7 @@ def report(s: dict, rows: list[dict] | None = None) -> str:
 
 async def run(llm, cases: list[dict], out: Path | None = None) -> list[dict]:
     from eval.robust import track
-    from myagent.personal.research import judge_paper
+    from myagent.extensions.research.tracking import judge_paper
     done = {}
     if out and out.is_file():
         done = {r["id"]: r for r in (json.loads(x) for x in out.read_text(encoding="utf-8").splitlines() if x.strip())}
@@ -151,11 +151,33 @@ def all_cases(papers: Path = PAPER_CASES) -> list[dict]:
             + [{**c, "set": "papers", "id": f"paper-{c['id']}"} for c in load(papers)])
 
 
+def goal_cases(store, vault) -> list[dict]:
+    """把目标相关度标注拼成 eval/goal_tracking 的用例格式（同 goal_papers_template.jsonl）。
+    研究卡片和前提读现在的版本；目标被删了的跳过。"""
+    from myagent.personal import goals
+    from myagent.extensions.research.tracking import goal_premises, read_card
+    out = []
+    for r in store.db.execute("SELECT key, goal_id, label FROM paper_goal_labels ORDER BY ts"):
+        p = store.db.execute("SELECT title, abstract FROM venue_papers WHERE key = ?", (r["key"],)).fetchone()
+        try:
+            g = goals.get_goal(store, r["goal_id"])
+        except Exception:
+            continue
+        if not p:
+            continue
+        card = read_card(vault, g)
+        out.append({"id": f"{r['goal_id']}-{r['key']}", "card": {k: card.get(k, "") for k in
+                                                                 ("problem", "hypothesis", "design", "abandoned")},
+                    "premises": [{"text": x["text"], "conclusion": x["conclusion"]} for x in goal_premises(store, g)],
+                    "alert_on": g["constraints"].get("alert_on") or ["overlap", "premise"],
+                    "title": p["title"], "abstract": p["abstract"], "gold": r["label"]})
+    return out
+
+
 def export_from_db(path: Path) -> None:
     """把标注页的“目标相关度”标注拼成用例写进 path（覆盖），只读真实库（拷到临时目录再开）。"""
     from eval.recommend import snapshot_store
     from myagent.personal.config import Config
-    from myagent.personal.daily.labeling import goal_cases
     from myagent.personal.settings import load_env
     load_env()
     cfg = Config.from_env()

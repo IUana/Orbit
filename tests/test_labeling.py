@@ -7,8 +7,8 @@ import pytest
 
 from helpers import make_gateway, make_memory
 from myagent.personal import goals
-from myagent.personal.daily import labeling
-from myagent.personal.daily.rank import score_paper
+from myagent.extensions.papers import labeling
+from myagent.extensions.papers.rank import score_paper
 from myagent.personal.memory.embed import HashEmbedder
 
 KW = ["privacy", "membership inference", "jailbreak"]
@@ -139,7 +139,7 @@ def test_evaluate_reports_auc_and_threshold(tmp_path):
 
 
 def test_goal_cases_match_goal_tracking_format(tmp_path):
-    from eval.goal_tracking import paper_inputs, predicted_class
+    from eval.goal_tracking import goal_cases, paper_inputs, predicted_class
     memory, clock = make_memory(tmp_path)
     store = memory.store
     _seed(store, 4)
@@ -148,7 +148,7 @@ def test_goal_cases_match_goal_tracking_format(tmp_path):
     asyncio.run(labeling.make_batch(store, clock, keywords=KW, size=4, rng=random.Random(0)))
     key = labeling.current(store)["item"]["key"]
     labeling.label(store, clock, key, "yes", goal_id=gid, goal_label="digest")
-    cases = labeling.goal_cases(store, tmp_path / "vault")
+    cases = goal_cases(store, tmp_path / "vault")
     assert len(cases) == 1 and cases[0]["gold"] == "digest" and cases[0]["card"]["problem"] == "隐私攻击"
     card, premises, paper = paper_inputs(cases[0])
     assert paper["abstract"] and predicted_class(cases[0], {"relation": "unrelated", "premises": []}) == "unrelated"
@@ -160,7 +160,7 @@ def test_gateway_labels_request(tmp_path):
     _seed(memory.store, 6)
 
     def req(msg):
-        return asyncio.run(gw.labels_request(msg))
+        return asyncio.run(gw.request(msg))
     ov = req({"type": "labels_overview", "req": 1})
     assert ov["req"] == 1 and ov["item"] is None and ov["pool"] == 6
     ov = req({"type": "labels_batch"})
@@ -169,7 +169,7 @@ def test_gateway_labels_request(tmp_path):
     assert ov["done"] == 1 and ov["stats"]["skip"] == 1
     assert req({"type": "labels_set", "key": "nope", "interest": "yes"})["type"] == "error"
     assert req({"type": "labels_undo"})["done"] == 0
-    gw.cfg.modules = {"ledger"}
+    gw.ext.unload("papers")
     assert req({"type": "labels_overview"})["type"] == "error"
 
 

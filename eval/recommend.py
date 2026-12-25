@@ -41,7 +41,7 @@ EMBED_MODES = {"hybrid", "vector"}
 # ---------------- 读数据（只读） ----------------
 def load_from_db(db_path: Path, tz, home: Path | None = None) -> dict:
     """把回放要用的东西一次读出来，变成纯数据（测试可以直接构造同样的结构）。"""
-    from myagent.personal.daily.sources import load_sources_config
+    from myagent.extensions.papers.config import load_sources_config
     from myagent.personal.profile import parse_proactive_prefs
     from myagent.personal.review_filter import filter_reviewable
 
@@ -118,8 +118,8 @@ def snapshot_store(db_path: Path):
 
 def run_labels(db_path: Path, home: Path, embedder, out: Path) -> str:
     """D74 A3：标注集评测。门槛和读表说明都在 labeling.report 里。"""
-    from myagent.personal.daily import labeling
-    from myagent.personal.daily.sources import load_sources_config
+    from myagent.extensions.papers import labeling
+    from myagent.extensions.papers.config import load_sources_config
     with snapshot_store(db_path) as store:
         res = asyncio.run(labeling.evaluate(store, keywords=load_sources_config(home)["keywords"], embedder=embedder))
     text = labeling.report(res)
@@ -133,7 +133,7 @@ def run_labels(db_path: Path, home: Path, embedder, out: Path) -> str:
 # ---------------- 回放 ----------------
 async def replay(data: dict, *, embedder=None, modes=MODES, positive_only: bool = False) -> list[dict]:
     """逐个早报日重排当天全部候选。返回每（日期，排序方式）一行：有标注论文的名次。"""
-    from myagent.personal.daily.rank import compute_interest_vector_scores, rank_papers_async
+    from myagent.extensions.papers.rank import compute_interest_vector_scores, rank_papers_async
     lab = labels(data["feedback"])
     tz, prof = data["tz"], data["profile"]
     pools = {day: {i for i, it in data["items"].items() if it["fetched_day"] == day} | set(pushed)

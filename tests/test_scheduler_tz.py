@@ -160,22 +160,22 @@ def test_clock_and_fmt_time_use_user_tz_not_system_tz():
 
 def test_morning_and_evening_share_the_same_user_date(tmp_path):
     """早报（北京 07:30）和晚间打卡（北京 21:30）必须落在同一个日期上，打卡才找得到当天计划。"""
-    from helpers import make_gateway
+    from helpers import feed, make_gateway
     from myagent.llm import FakeLLM
-    from myagent.personal.daily.sources.calendar import compute_free_blocks
+    from myagent.extensions.life.calendar import compute_free_blocks
 
     # 本机墙钟是 UTC-8 的 12-07 15:30，也就是北京 12-08 07:30
     gw, _, memory, clock, _ = make_gateway(tmp_path, [], start=datetime(2026, 12, 7, 15, 30, tzinfo=UTC_MINUS8))
     gw.llm = FakeLLM(completions=lambda msgs: '{"highlights": []}' if "JSON" in msgs[-1]["content"] else "按计划推进。")
-    gw.daily_fetcher = lambda cfg, clk: {"raw_items": [], "cal_info": {"free_hours": 6.0, "max_block_hours": 3.0, "events": []}}
+    feed(gw, cal_info={"free_hours": 6.0, "max_block_hours": 3.0, "events": []})
     memory.store.set_block("current_focus", "复习 Dual LLM", actor="user")
 
-    assert asyncio.run(gw.run_morning_brief()) is not None
+    assert asyncio.run(gw.jobs.morning()) is not None
     assert memory.store.get_brief("2026-12-08", "morning") is not None
     assert memory.store.get_brief("2026-12-07", "morning") is None
 
     clock.set(datetime(2026, 12, 8, 5, 30, tzinfo=UTC_MINUS8))   # 北京 12-08 21:30
-    evening = asyncio.run(gw.run_evening_checkin())
+    evening = asyncio.run(gw.jobs.evening())
     assert evening["date"] == "2026-12-08"
     assert "今日早报计划回顾" in evening["text"]
 

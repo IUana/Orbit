@@ -27,7 +27,7 @@ def test_quiz_suggestion_when_mentioned_spot_is_fading(tmp_path):
     assert chans["fake"].replies[0] == "检索增强生成就是……"                        # 回复先发，卡片在后
     asyncio.run(say(gw, "RAG 还有什么变体"))
     assert len(chans["fake"].cards) == 1                                           # 同一件事冷却期内不重复
-    assert gw.on_card_action(accept) == {"suggestion": "accepted", "command": "/测验 RAG"}
+    assert "/测验 RAG" in gw.on_card_action(accept)["text"]
     assert gw.inbox.get_nowait().text == "/测验 RAG"
 
 
@@ -42,7 +42,7 @@ def test_no_suggestion_when_fresh_off_or_busy(tmp_path):
     asyncio.run(say(off, "RAG 怎么做"))
     assert ch2["fake"].cards == []                                                 # 学习模块没开
     memory.store.kv_set("active_quiz", {"spot": "x"})
-    assert suggest.pick(memory.store, clock, text="RAG", new_events=[], lead="study") is None   # 测验进行中不打断
+    assert suggest.pick(gw.ext, memory.store, clock, text="RAG", new_events=[], lead="study") is None   # 测验进行中不打断
 
 
 def test_review_suggestion_after_task_done_and_spot_candidate(tmp_path):
@@ -65,13 +65,13 @@ def test_daily_cap_dismiss_and_command_whitelist(tmp_path):
     for i in range(suggest.DAILY_CAP):
         suggest.mark_shown(store, clock, f"k{i}")
     store.kv_set("pending_spot_candidates", ["向量数据库"])
-    assert suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study") is None
+    assert suggest.pick(gw.ext, store, clock, text="向量数据库", new_events=[], lead="study") is None
     clock.advance(days=1)
-    s = suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study")
+    s = suggest.pick(gw.ext, store, clock, text="向量数据库", new_events=[], lead="study")
     assert s and s["command"] == "/沉淀 向量数据库"
     value = _buttons(suggest.card(s, "fake"))[1]["value"]
-    assert gw.on_card_action(value) == {"suggestion": "dismissed"}
-    assert suggest.pick(store, clock, text="向量数据库", new_events=[], lead="study") is None
+    assert "不再提" in gw.on_card_action(value)["text"]
+    assert suggest.pick(gw.ext, store, clock, text="向量数据库", new_events=[], lead="study") is None
     evil = {"kind": "suggestion", "action": "accept", "key": "x", "command": "/memory forget 1", "channel": "fake"}
     assert gw.on_card_action(evil) is None and gw.inbox.empty()
 

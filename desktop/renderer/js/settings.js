@@ -1,11 +1,11 @@
-// 设置页：外观（本机偏好）、权限模式、PA_HOME/.env 的各组字段、五个 TOML 配置文件、飞书配对码。
+// 设置页：外观（本机偏好）、权限模式、功能（扩展的开关和它们自己的设置项）、PA_HOME/.env 的各组字段、TOML 配置文件。
 import { $, h, icon } from './dom.js';
+import { parts } from './extensions.js';
 import { request, state } from './gw.js';
 import { renderPermission, sys } from './chat.js';
 import { closeModal, openModal } from './modal.js';
 import { WELCOME_KEY, welcomeMode } from './welcome.js';
 
-let modules = null;               // 模块名 → 说明（来自 wizard_state）
 const edits = new Map();          // key -> 新值（只发改过的）
 
 // ---------- 外观：跟随系统 / 浅 / 深（D71 ①）。是这台电脑的偏好，存 localStorage，不进网关 ----------
@@ -57,26 +57,15 @@ function localGroup() {
 }
 
 // ---------- 字段 ----------
+function toggle(checked, onChange, label) {
+  const box = h('input', { type: 'checkbox', class: 'switch', checked, 'aria-label': label });
+  box.addEventListener('change', () => onChange(box.checked));
+  return h('label', { class: 'switch-wrap' }, box, h('span', { class: 'track' }));
+}
+
 function fieldInput(f, onChange) {
-  if (f.kind === 'modules') {
-    const enabled = new Set(String(f.value || '').split(',').map((s) => s.trim()).filter(Boolean));
-    const box = h('div', { class: 'checks' });
-    for (const [key, label] of Object.entries(modules || {})) {
-      const cb = h('input', { type: 'checkbox', checked: enabled.has(key) });
-      cb.addEventListener('change', () => {
-        if (cb.checked) enabled.add(key); else enabled.delete(key);
-        onChange([...enabled].join(',') || ',');
-      });
-      box.append(h('label', { class: 'check-label' }, cb, label));
-    }
-    if (!box.childElementCount) box.append(h('input', { value: f.value || '', oninput: (e) => onChange(e.target.value) }));
-    return box;
-  }
   if (f.kind === 'choice' && String(f.choices) === 'on,off') {
-    const cur = (f.value || f.default) !== 'off';
-    const sw = h('input', { type: 'checkbox', class: 'switch', checked: cur });
-    sw.addEventListener('change', () => onChange(sw.checked ? 'on' : 'off'));
-    return h('label', { class: 'switch-wrap' }, sw, h('span', { class: 'track' }));
+    return toggle((f.value || f.default) !== 'off', (on) => onChange(on ? 'on' : 'off'), f.label);
   }
   if (f.kind === 'choice') {
     return h('select', { onchange: (e) => onChange(e.target.value) },
@@ -90,35 +79,57 @@ function fieldInput(f, onChange) {
     oninput: (e) => onChange(e.target.value) });
 }
 
+const OVERRIDDEN = ' 当前被环境变量覆盖，这里改了不生效';
+
+function fieldRow(f) {
+  return h('div', { class: 'field' },
+    h('label', { text: `${f.label}${f.required ? ' *' : ''}`, title: f.key }),
+    fieldInput(f, (v) => edits.set(f.key, v)),
+    f.help || f.source === 'env' || f.restart
+      ? h('div', { class: 'help' }, f.help || '', f.restart ? '（改了要重启网关）' : '',
+        f.source === 'env' ? h('span', { class: 'src', text: OVERRIDDEN }) : null)
+      : null);
+}
+
+// 功能：一行一个扩展，开着的下面列它自己的设置项。关掉只是收起来，填过的值还在
+function extensionGroup(extensions, field) {
+  const on = new Set(extensions.filter((x) => x.on).map((x) => x.name));
+  const row = (x) => {
+    const own = h('div', { class: 'ext-fields', hidden: !x.on || !x.fields.length }, x.fields.map(fieldRow),
+      parts('settings').filter((p) => p.ext === x.name).map((p) => p.render()));
+    return h('div', { class: 'ext-row' },
+      h('div', { class: 'ext-text' }, h('div', { text: x.title }), h('div', { class: 'help', text: x.description }),
+        x.on && x.problem ? h('div', { class: 'help err', text: `没有加载：${x.problem}` }) : null),
+      toggle(x.on, (checked) => {
+        if (checked) on.add(x.name); else on.delete(x.name);
+        own.hidden = !checked || !x.fields.length;
+        edits.set(field.key, [...on].join(',') || ',');
+      }, x.title), own);
+  };
+  return h('div', { class: 'group' }, h('h4', { text: '功能' }),
+    h('div', { class: 'help', text: '记忆、提醒、任务、笔记是基础功能，一直开着。关掉的功能不出现在页面、命令和早报里，数据都还在。' },
+      field.source === 'env' ? h('span', { class: 'src', text: OVERRIDDEN }) : null),
+    extensions.filter((x) => x.official).map(row),
+    h('div', { class: 'ext-kind', text: '可选' }),
+    extensions.filter((x) => !x.official).map(row));
+}
+
 function flash(text, error = false) {
   const el = $('#settings-msg');
   el.replaceChildren(h('span', { class: error ? 'err' : 'ok', text }));
 }
 
 export async function loadSettings() {
-  if (!modules) {
-    const wiz = await request({ type: 'wizard_state' }).catch(() => null);
-    modules = wiz?.modules?.available || {};
-  }
   const view = await request({ type: 'settings_get' });
   edits.clear();
   $('#settings-file').textContent = view.env_file;
   $('#settings-msg').replaceChildren();
   const form = $('#settings-form');
-  form.replaceChildren(localGroup());
+  form.replaceChildren(localGroup(), extensionGroup(view.extensions, view.groups.modules.fields[0]));
   for (const [gid, g] of Object.entries(view.groups)) {
-    if (!g.fields.length) continue;
+    if (gid === 'modules') continue;
     const box = h('div', { class: `group${gid === 'developer' ? ' dev' : ''}` }, h('h4', { text: g.label }));
-    if (gid === 'feishu') box.append(feishuPairRow());
-    for (const f of g.fields) {
-      box.append(h('div', { class: 'field' },
-        h('label', { text: `${f.label}${f.required ? ' *' : ''}`, title: f.key }),
-        fieldInput(f, (v) => edits.set(f.key, v)),
-        f.help || f.source === 'env' || f.restart
-          ? h('div', { class: 'help' }, f.help || '', f.restart ? '（改了要重启网关）' : '',
-            f.source === 'env' ? h('span', { class: 'src', text: ' 当前被环境变量覆盖，这里改了不生效' }) : null)
-          : null));
-    }
+    box.append(...g.fields.map(fieldRow));
     form.append(box);
   }
   $('#files').replaceChildren(...(view.files || []).map((f) => h('div', { class: 'file-row' },
@@ -131,7 +142,8 @@ $('#settings-save').addEventListener('click', async () => {
   try {
     const res = await request({ type: 'settings_set', changes: Object.fromEntries(edits) });
     const parts = [res.changed.length ? `已保存 ${res.changed.length} 项` : '值和原来一样，没有写入'];
-    if (res.applied?.length) parts.push('早晚报等已立即生效');
+    if (res.later) parts.push('正在跑的这轮结束后生效');
+    else if (res.changed.length && !res.restart) parts.push('已生效');
     if (res.overridden?.length) parts.push(`${res.overridden.join('、')} 被环境变量覆盖，暂不生效`);
     if (res.restart) parts.push('有改动要重启网关才生效');
     await loadSettings();
@@ -164,9 +176,9 @@ async function editFile(name) {
       h('button', { class: 'btn ghost', text: '取消', onclick: closeModal }),
       h('button', { class: 'btn primary', text: '保存', onclick: async () => {
         try {
-          const res = await request({ type: 'config_file_set', name, text: ta.value });
+          await request({ type: 'config_file_set', name, text: ta.value });
           closeModal();
-          flash(`${name} 已保存${res.restart ? '，重启网关后生效' : ''}`);
+          flash(`${name} 已保存`);
           loadSettings().catch(() => {});
         } catch (e) {
           status.className = 'err';
@@ -174,24 +186,4 @@ async function editFile(name) {
         }
       } })),
   ], { wide: true });
-}
-
-function feishuPairRow() {
-  const out = h('div', { class: 'help' });
-  let timer = null;
-  const pair = async () => {
-    try {
-      const res = await request({ type: 'wizard_feishu_pair' });
-      if (!res.running) { out.textContent = res.hint || '飞书还没连上'; return; }
-      out.replaceChildren('在飞书里给机器人发这 6 位数字（10 分钟内有效）：', h('div', { class: 'pair-code', text: res.code }));
-      clearInterval(timer);
-      timer = setInterval(async () => {
-        const st = await request({ type: 'wizard_feishu_status' }).catch(() => null);
-        if (st?.bound && !st.pairing) { clearInterval(timer); out.textContent = '飞书已绑定。'; }
-        else if (st && !st.pairing) { clearInterval(timer); out.textContent = '配对码已失效，再生成一个。'; }
-      }, 3000);
-    } catch (e) { out.textContent = e.message; }
-  };
-  return h('div', { class: 'field' }, h('label', { text: '手机入口' }),
-    h('div', {}, h('button', { class: 'btn', onclick: pair }, icon('phone', 15), '生成飞书配对码')), out);
 }

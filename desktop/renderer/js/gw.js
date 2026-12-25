@@ -3,7 +3,7 @@
 let reqSeq = 0;
 const waiting = new Map();
 const handlers = new Map();
-export const state = { connected: false, status: {}, commands: [] };
+export const state = { connected: false, status: {}, commands: [], names: {} };
 
 export function request(msg, timeout = 60000) {
   const req = `r${++reqSeq}`;
@@ -40,15 +40,26 @@ window.gw.onMessage((msg) => {
       return;
     }
   }
-  if (msg.type === 'welcome') {
+  if (msg.type === 'welcome' || msg.type === 'catalog') {      // catalog：开关了扩展
     state.commands = msg.commands || [];
-    state.status = msg.status || {};
-  } else if (msg.type === 'status') {
+    state.names = msg.names || {};
+  }
+  if (msg.type === 'welcome') state.status = msg.status || {};
+  else if (msg.type === 'status') {
     state.status = { ...msg };
   }
   emit(msg.type, msg);
   emit('*', msg);
 });
+
+// ---------- 内部名字 → 中文叫法：网关连上时给的一张表（personal/names.py 和各扩展清单的 [names]） ----------
+export const label = (name) => state.names[name];
+export const sourceLabel = (source) => label(source) || (source ? '提醒' : '主动消息');
+// 工具在做什么：表里 "quiz_*" 管这个开头的全部工具，对得上几个时取最长的
+export function verb(tool) {
+  const hits = Object.keys(state.names).filter((k) => k.endsWith('*') && (tool || '').startsWith(k.slice(0, -1)));
+  return hits.length ? state.names[hits.sort((a, b) => b.length - a.length)[0]] : '调用工具';
+}
 
 window.gw.onStatus((st) => {
   state.connected = st.state === 'connected';

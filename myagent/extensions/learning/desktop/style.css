@@ -1,0 +1,73 @@
+/* 知识库页、学习路径的步骤 */
+.steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.step { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
+.step.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, var(--line)); }
+.step.today { border-color: var(--accent); color: var(--text); }
+.spot { border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
+.spot:hover { background: var(--side); }
+.spot.active { background: var(--side-active); }
+.spot-top { display: flex; gap: 8px; align-items: baseline; }
+.spot-top .title { flex: 1; min-width: 0; font-size: 14.5px; }
+.spot-top .lvl { font-size: 12px; color: var(--muted); }
+.events { margin: 0; padding-left: 1.2em; font-size: 13.5px; }
+
+/* 画像页：学习 */
+.pf-node { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); background: var(--bg); display: grid; place-items: center; flex: none; }
+.pf-node.done, .pf-path .done .pf-node { background: var(--study); border-color: var(--study); color: var(--bg); }
+.pf-node.hot, .pf-path .hot .pf-node { border-color: var(--alert); border-width: 6px; }
+.pf-node.wait, .pf-path .wait .pf-node { border-color: var(--study); border-width: 6px; }
+.pf-path { display: flex; }
+.pf-path li { flex: 1; min-width: 0; max-width: 170px; position: relative; }
+.pf-path:not(.loose) li + li::before { content: ""; position: absolute; top: 10px; right: calc(50% + 15px); width: calc(100% - 30px); height: 2px; background: var(--line); }
+.pf-path:not(.loose) .done + li::before { background: var(--study); }
+.pf-path button { width: 100%; border: 0; background: none; padding: 0 4px; display: grid; justify-items: center; text-align: center; gap: 2px; }
+.pf-path b { font-weight: 400; font-size: 13.5px; line-height: 1.45; margin-top: 7px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pf-path button:hover b { text-decoration: underline; text-underline-offset: 4px; }
+.pf-path small { color: var(--muted); font-size: 12.5px; }
+.pf-path .hot small, .pf-state.hot { color: var(--alert); }
+.pf-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; margin-bottom: 18px; }
+.pf-goal .segmented { max-width: 100%; flex-wrap: wrap; width: auto; border-radius: 18px; }
+.pf-goal .segmented button { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-explorer { display: grid; grid-template-columns: 300px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 18px; }
+.pf-spots { border-right: 1px solid var(--line); padding: 10px; max-height: 720px; overflow-y: auto; }
+.pf-spots > button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border: 0; background: none; border-radius: 11px; text-align: left; }
+.pf-spots > button + button { margin-top: 2px; }
+.pf-spots > button:hover, .pf-spots > .on { background: var(--side); }
+.pf-spots b { display: block; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; } .pf-spots small { display: block; color: var(--muted); font-size: 12.5px; }
+.pf-spots .muted.small { padding: 10px 12px; }
+.pf-state { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.pf-detail { padding: 22px 28px 26px; min-width: 0; }
+#profile-body .pf-detail h2 { font-size: 23px; line-height: 1.4; overflow-wrap: anywhere; } .pf-detail > .pf-head { align-items: center; margin-bottom: 8px; }
+#profile-body .pf-detail > h4 { margin: 20px 0 6px; }
+.pf-wrong { background: var(--alert-soft); border-radius: 12px; padding: 13px 18px 15px; margin-top: 12px; }
+#profile-body .pf-wrong ol { display: flex; margin-top: 11px; gap: 8px; }
+.pf-wrong li { flex: 1; font-size: 13px; line-height: 1.5; color: var(--muted); border-top: 3px solid color-mix(in srgb, var(--alert) 25%, transparent); padding-top: 6px; }
+.pf-wrong .past, .pf-wrong .now { border-color: var(--alert); } .pf-wrong .now { color: var(--text); font-weight: 600; }
+#profile-body .pf-maybe { margin-top: 12px; }
+.pf-measures { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; margin-top: 18px; }
+.pf-measures h4 { display: flex; align-items: center; justify-content: space-between; height: 38px; }
+.pf-ladder { display: grid; gap: 4px; margin-bottom: 8px; }
+.pf-ladder span { background: var(--side); color: var(--muted); border-radius: 7px; padding: 5px 12px; font-size: 14px; }
+.pf-ladder .on { background: var(--study-soft); color: var(--text); box-shadow: inset 3px 0 var(--study); }
+.pf-curvebox { min-height: 170px; }
+.pf-curve { width: 100%; display: block; touch-action: none; }
+.pf-curve text { fill: var(--muted); font-size: 12px; }
+.pf-curve .grid { stroke: var(--line); } .pf-curve .target { stroke: var(--alert); stroke-dasharray: 4 4; }
+.pf-curve .line { fill: none; stroke: var(--study); stroke-width: 2; stroke-linecap: round; } .pf-curve .ahead { stroke-dasharray: 1 5; }
+.pf-curve .dot { fill: var(--study); stroke: var(--bg); stroke-width: 2; } .pf-curve .cross { stroke: var(--faint); }
+.pf-events li { padding: 8px 0; } .pf-events li + li { border-top: 1px solid var(--line); }
+#profile-body .pf-events q { color: var(--text); font-size: 14.5px; }
+
+/* 为什么是这个（弹窗） */
+.pf-why, .pf-why p { margin: 0; padding: 0; }
+.pf-why { list-style: none; }
+.pf-why li { border-left: 3px solid var(--study); padding-left: 14px; margin: 14px 0; } .pf-why .life { border-color: var(--life); } .pf-why p { color: var(--muted); font-size: 14px; }
+
+@media (max-width: 1080px) {
+  .pf-explorer { grid-template-columns: 250px minmax(0, 1fr); }
+  .pf-measures { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
+@media (max-width: 900px) {
+  .pf-explorer { grid-template-columns: minmax(0, 1fr); }
+  .pf-spots { border-right: 0; border-bottom: 1px solid var(--line); max-height: 300px; }
+}

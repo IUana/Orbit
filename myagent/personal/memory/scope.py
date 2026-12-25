@@ -1,6 +1,6 @@
 """记忆的两边（D40，D79 改）：学习 / 生活 / 通用是每条记忆自己的标签，不再有“当前空间”。
 
-写入：抽取的那次模型调用顺便给每条标上哪一边（不多调模型）；某些工具说的话由代码直接定（TOOL_SPACE）。
+写入：抽取的那次模型调用顺便给每条标上哪一边（不多调模型）；用了只属于一边的工具（记账、测验……，扩展登记时标的）的那一轮由代码直接定。
 召回：每句话由代码判断以哪边为主（lead_of），主次分配名额（quota）——分主次，不隔断：判断错了，另一边最相关的几条也带得到。
 
 为什么不再手动切换：2026-12 的真实数据里 27 次手动切换都是试一下就切回来，按“当时在哪个空间”归类反而记错了大半（D79）。
@@ -13,10 +13,6 @@ LABEL = {"study": "学习", "life": "生活", "global": "通用"}
 # 差旅 / travel 是 D78 以前的第三个空间：老习惯、老数据里还会出现，一律当成生活
 ALIASES = {"学习": "study", "生活": "life", "差旅": "life", "通用": "global", "全局": "global",
            "study": "study", "life": "life", "travel": "life", "global": "global"}
-
-# 用了这些工具的那一轮，用户说的话属于哪边是确定的，不听模型的
-TOOL_SPACE = {**dict.fromkeys(("ledger_add", "ledger_budget", "ledger_summary", "travel_plan", "travel_revise"), "life"),
-              **dict.fromkeys(("learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "spot_read"), "study")}
 
 LEAD_MARGIN = 0.05        # 两边最像的那条相似度差不到这么多，就算两边都相关
 OTHER_GAP = 0.15          # 次要那边的记忆，最多比主边最像的那条差这么多才带
@@ -35,9 +31,9 @@ def label_of(value) -> str:
     return normalize(value, allow_global=True) or GLOBAL
 
 
-def space_of_tools(names) -> str | None:
+def space_of_tools(names, table: dict[str, str]) -> str | None:
     """这一轮用过的工具能定下哪一边；两边的工具都用了就不定，交给抽取时逐条判断。"""
-    found = {TOOL_SPACE[n] for n in names if n in TOOL_SPACE}
+    found = {table[n] for n in names if n in table}
     return found.pop() if len(found) == 1 else None
 
 

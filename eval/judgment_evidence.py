@@ -39,7 +39,7 @@ def load(path: Path, split: str = "all") -> list[dict]:
 
 
 def packet(case: dict) -> dict:
-    from myagent.personal.judgments import TEMPLATES
+    from myagent.extensions.judgment.judgments import TEMPLATES
     p = {"question": case["question"], "action": case["action"], "category": case["category"],
          "facts": [{"text": t, "quote": t} for t in case["facts"]], "criteria": [{"text": t, "top": False} for t in TEMPLATES[case["category"]]]}
     if case.get("sources"):
@@ -92,7 +92,7 @@ class ReadLog:
 
 async def run_search(llm, embedder, case: dict, gate: ArxivGate) -> dict:
     from myagent.personal.clock import FakeClock
-    from myagent.personal.judgment_evidence import gather
+    from myagent.extensions.judgment.evidence import gather
     from myagent.personal.memory.store import MemoryStore
     from datetime import datetime
     found, reader = [], ReadLog(llm)
@@ -228,7 +228,7 @@ def search_jobs(llm, embedder, cases: list[dict], arxiv) -> list:
 
 
 def review_jobs(judge_llm, review_llm, cases: list[dict], reps: int) -> list:
-    from myagent.personal.judgment_review import examine
+    from myagent.extensions.judgment.review import examine
 
     def job(case, which, rep):
         async def work():
@@ -242,7 +242,7 @@ def review_jobs(judge_llm, review_llm, cases: list[dict], reps: int) -> list:
 
 def vote_jobs(llm, source: Path) -> list:
     from eval.judgment import STATE, load_rows
-    from myagent.personal.judgments import judge
+    from myagent.extensions.judgment.judgments import judge
 
     def job(r):
         p = json.loads(r["reply"].partition(STATE)[2])["packet"]
@@ -270,7 +270,7 @@ def main(argv=None):
         ap.error("要跑评测请给 --out")
     from dotenv import load_dotenv
     from myagent.llm import OpenAICompatLLM
-    from myagent.personal.daily.sources.arxiv import search_arxiv
+    from myagent.personal.daily.arxiv import search_arxiv
     from myagent.personal.memory.embed import OpenAICompatEmbedder
     load_dotenv()
     llm, t0 = RobustLLM(OpenAICompatLLM()), time.time()

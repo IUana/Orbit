@@ -1,5 +1,6 @@
-// 首启向导（D70，D71 换皮）：模型 → 功能 → 关于你 → 完成（可选接飞书）→ 重启网关。
+// 首启向导（D70，D71 换皮）：模型 → 功能 → 关于你 → 完成（开着的扩展可以在这页放自己的设置步骤）→ 重启网关。
 import { $, h, icon } from './dom.js';
+import { parts } from './extensions.js';
 import { request } from './gw.js';
 import { sys } from './chat.js';
 import { restartGateway } from './settings.js';
@@ -136,17 +137,19 @@ function models() {
 }
 
 function modulesStep() {
-  const enabled = new Set(wiz.modules.enabled || []);
-  const boxes = Object.entries(wiz.modules.available || {}).map(([key, label]) => {
-    const cb = h('input', { type: 'checkbox', checked: enabled.has(key) });
-    cb.addEventListener('change', () => (cb.checked ? enabled.add(key) : enabled.delete(key)));
-    return h('label', { class: 'module-card' }, cb, h('span', { text: label }));
-  });
+  const enabled = new Set(wiz.extensions.filter((x) => x.on).map((x) => x.name));
+  const cards = (official) => h('div', { class: 'module-grid' }, wiz.extensions.filter((x) => x.official === official).map((x) => {
+    const cb = h('input', { type: 'checkbox', checked: x.on });
+    cb.addEventListener('change', () => (cb.checked ? enabled.add(x.name) : enabled.delete(x.name)));
+    return h('label', { class: 'module-card' }, cb, h('span', {}, x.title, h('span', { class: 'help', text: x.description })));
+  }));
   const out = h('span', { class: 'err' });
   frame('modules',
     h('h2', { class: 'serif', text: '想用哪些功能？' }),
     h('p', { class: 'muted', text: '记忆、提醒、任务、笔记是基础功能，一直开着。下面这些随时可以在设置里改，也可以直接跟我说。' }),
-    h('div', { class: 'module-grid' }, boxes),
+    cards(true),
+    h('div', { class: 'ext-kind', text: '可选，用得上再勾' }),
+    cards(false),
     h('div', { class: 'row-end' }, out, h('button', { class: 'btn primary', text: '下一步', onclick: async () => {
       try {
         await request({ type: 'wizard_modules', modules: [...enabled] });
@@ -160,11 +163,10 @@ const BLOCK_NAMES = { user_profile: '关于你', study_profile: '学习画像', 
 
 function profile() {
   const areas = (wiz.questions || []).map((q) => ({ q, ta: h('textarea', { rows: 2, placeholder: q.example ? `例：${q.example}` : '' }) }));
-  const papers = (wiz.modules.enabled || []).includes('papers');
-  const kw = h('input', { placeholder: '比如：大模型安全, agent 记忆（逗号分隔，可不填）' });
+  const extra = (wiz.extra_questions || []).map((q) => ({ q, input: h('input', { placeholder: `例：${q.example}` }) }));     // 开着的扩展多问的
   const out = h('div');
   const answers = () => Object.fromEntries(areas.map(({ q, ta }) => [q.key, ta.value]));
-  const keywords = () => kw.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  const extras = () => Object.fromEntries(extra.map(({ q, input }) => [q.key, input.value]));
 
   async function preview() {
     try {
@@ -178,7 +180,7 @@ function profile() {
   }
   async function commit() {
     try {
-      await request({ type: 'wizard_profile', answers: answers(), confirm: true, keywords: papers ? keywords() : undefined });
+      await request({ type: 'wizard_profile', answers: answers(), confirm: true, extra: extras() });
       await refreshWizard();
       finish();
     } catch (e) { out.replaceChildren(h('p', { class: 'err', text: e.message })); }
@@ -188,7 +190,7 @@ function profile() {
     h('h2', { class: 'serif', text: '简单说说你自己' }),
     h('p', { class: 'muted', text: '这些只用来让回答更贴近你。原话保存，不会被改写；都可以留空。' }),
     ...areas.map(({ q, ta }) => field(q.title, ta, h('div', { class: 'help', text: q.prompt }))),
-    papers ? field('论文关键词', kw) : null,
+    ...extra.map(({ q, input }) => field(q.label, input)),
     out,
     h('div', { class: 'row-end' },
       h('button', { class: 'btn ghost', text: '跳过', onclick: finish }),
@@ -197,36 +199,10 @@ function profile() {
 
 function finish() {
   const out = h('span', { class: 'muted' });
-  const appId = h('input', { placeholder: 'cli_…' });
-  const secret = h('input', { type: 'password', autocomplete: 'off' });
-  const fsOut = h('div', { class: 'help' });
-  const feishu = h('details', { class: 'group' },
-    h('summary', {}, icon('phone', 15), wiz.feishu_configured ? '飞书已配置（可在设置页生成配对码）' : '想在手机上用？接上飞书（可选）'),
-    h('ol', { class: 'muted small' },
-      h('li', { text: '打开飞书开放平台，创建“企业自建应用”，添加“机器人”能力。' }),
-      h('li', { text: '在“事件与回调”里选“使用长连接接收事件”，订阅“接收消息”。' }),
-      h('li', { text: '在“权限管理”里开通收发单聊消息的权限，发布版本。' }),
-      h('li', { text: '把“凭证与基础信息”里的 App ID 和 App Secret 填到下面。' })),
-    field('App ID', appId), field('App Secret', secret),
-    field('', h('div', { class: 'btn-row' },
-      h('button', { class: 'btn', text: '测试', onclick: async () => {
-        fsOut.textContent = '测试中…';
-        const r = await request({ type: 'wizard_test_feishu', app_id: appId.value.trim(), app_secret: secret.value.trim() }, 30000)
-          .catch((e) => ({ ok: false, error: e.message }));
-        fsOut.className = r.ok ? 'help ok' : 'help err';
-        fsOut.textContent = r.ok ? '凭证可用' : r.error;
-      } }),
-      h('button', { class: 'btn', text: '保存', onclick: async () => {
-        const r = await request({ type: 'wizard_save_feishu', app_id: appId.value.trim(), app_secret: secret.value.trim() })
-          .catch((e) => ({ error: e.message }));
-        fsOut.className = r.error ? 'help err' : 'help ok';
-        fsOut.textContent = r.error || '已保存。完成向导重启后，到“设置 → 飞书”生成配对码绑定手机。';
-      } })), fsOut));
-
   frame('finish',
     h('h2', { class: 'serif', text: '差不多了' }),
-    h('p', { class: 'muted', text: '点“开始使用”后会重启一次网关，让模型和功能设置生效。' }),
-    feishu,
+    h('p', { class: 'muted', text: '点“开始使用”后会重启一次网关，让模型设置生效。' }),
+    ...parts('wizard').map((p) => p.render()),
     h('div', { class: 'row-end' }, out, h('button', { class: 'btn primary', text: '开始使用', onclick: async () => {
       try {
         out.textContent = '正在重启网关…';

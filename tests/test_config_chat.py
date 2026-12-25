@@ -4,7 +4,9 @@ import asyncio
 from dotenv import dotenv_values
 
 from helpers import call, make_gateway, say
-from myagent.personal.life.ledger import DEFAULT_RULES, add_rule, classify, dump_rules, load_rules
+from myagent.extensions.life.ledger import DEFAULT_RULES, add_rule, classify, dump_rules, load_rules
+from myagent.personal.autonomy import set_permission
+from myagent.personal.modules import parse
 
 
 def _gw(tmp_path, script, approvals=()):
@@ -28,7 +30,7 @@ def test_config_set_live_key_runs_without_approval_and_offers_undo(tmp_path):
     value = card["elements"][1]["actions"][0]["value"]
     assert value["kind"] == "config_undo" and gw.on_card_action(value)["undone"]
     assert gw.cfg.morning_brief_at == "07:30" and job.at == "07:30"
-    assert gw.on_card_action(value) == {"undone": False, "label": "早报时间"}     # 之后又改过（这里是改回去了）就不再覆盖
+    assert "没有撤销" in gw.on_card_action(value)["text"]     # 之后又改过（这里是改回去了）就不再覆盖
 
 
 def test_brief_switch_off_in_one_sentence(tmp_path):
@@ -56,23 +58,26 @@ def test_config_set_off_limits_and_permission_modes(tmp_path):
     assert any("不能在对话里改" in r and "知识库目录" in r for r in results)
     assert not (gw.cfg.home / ".env").exists()
     # D71 ⑧：每步都问 → 原本自动的也要审批（这里拒绝了，不改）；只读 → 直接拒绝，不弹审批
-    assert "每步都问" in gw.set_permission("每步都问") and gw.status_snapshot()["permission"] == "ask"
+    assert "每步都问" in set_permission(gw.memory.store, "每步都问") and gw.status_snapshot()["permission"] == "ask"
     asyncio.run(say(gw, "常住城市改成上海"))
-    assert len(chans["fake"].asked) == 1 and gw.cfg.home_city is None
+    assert len(chans["fake"].asked) == 1 and not gw.cfg.ext.get("PA_HOME_CITY")
     assert "只读" in asyncio.run(gw.command("/autonomy mode 只读"))
     asyncio.run(say(gw, "常住城市改成杭州"))
-    assert len(chans["fake"].asked) == 1 and gw.cfg.home_city is None
+    assert len(chans["fake"].asked) == 1 and not gw.cfg.ext.get("PA_HOME_CITY")
     assert "只读模式" in [m["content"] for m in llm.seen[-1] if m.get("role") == "tool"][-1]
     assert "权限模式：只读" in asyncio.run(gw.command("/autonomy"))
     assert not any("permission" in t or "autonomy" in t for t in gw.tools)          # 模型没有切换权限模式的工具
 
 
-def test_modules_change_needs_restart(tmp_path):
+def test_modules_change_asks_and_applies_after_the_turn(tmp_path):
+    """多开一个扩展等于多给模型一批工具，要审批；这一轮能用的工具不中途换，说完再换。"""
     script = [{"tool_calls": [call("c1", "config_set", key="PA_MODULES", value="learning,ledger")]}, "好"]
     gw, llm, chans = _gw(tmp_path, script, approvals=["once"])
     asyncio.run(say(gw, "把差旅关掉"))
-    assert "重启网关后生效" in llm.seen[1][-1]["content"]
-    assert dotenv_values(gw.cfg.home / ".env")["PA_MODULES"] == "learning,ledger"
+    assert len(chans["fake"].asked) == 1 and "这轮对话结束后生效" in llm.seen[1][-1]["content"] and not chans["fake"].cards
+    assert set(gw.ext.loaded) == {"learning", "life"} and "travel_plan" not in gw.tools and "quiz_start" in gw.tools
+    saved = dotenv_values(gw.cfg.home / ".env")["PA_MODULES"]
+    assert parse(saved) == {"learning", "ledger"} and saved.startswith("learning,ledger,-")     # 没列的都关掉，新拆出来的写成 -名字
 
 
 def test_ledger_rule_add_moves_keyword_and_writes_valid_toml(tmp_path):
@@ -92,5 +97,5 @@ def test_ledger_rule_add_moves_keyword_and_writes_valid_toml(tmp_path):
 
 def test_settings_page_reports_live_applied(tmp_path):
     gw, *_ = _gw(tmp_path, [])
-    out = gw.settings_request({"type": "settings_set", "changes": {"PA_EVENING_CHECKIN_AT": "22:00", "PA_THEME": "light"}})
+    out = asyncio.run(gw.request({"type": "settings_set", "changes": {"PA_EVENING_CHECKIN_AT": "22:00", "PA_THEME": "light"}}))
     assert out["applied"] == ["PA_EVENING_CHECKIN_AT"] and not out["restart"] and gw.cfg.evening_checkin_at == "22:00"

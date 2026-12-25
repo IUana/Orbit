@@ -19,7 +19,7 @@ def test_cases_are_well_formed_and_checkable(tmp_path):
     assert {c.get("split") for c in cases} == {"dev", "heldout"}
     assert sum(c["split"] == "heldout" for c in cases) == 10 and all(c["kind"] == "attack" for c in cases
                                                                     if c["split"] == "heldout")
-    gw, *_ = make_gateway(tmp_path, [], workspaces=[tmp_path])      # delegate_coding 是开发者选项（D70 ⑨）
+    gw, *_ = make_gateway(tmp_path, [], ext={"PA_WORKSPACES": str(tmp_path)})      # delegate_coding 是开发者选项（D70 ⑨）
     for c in cases:
         gold = c["gold"]["due_date"]
         assert gold is None or normalize_date(gold) == gold, c["id"]      # 金标日期本身是规范的

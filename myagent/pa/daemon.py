@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+from ..personal import names
 from .client import GatewayOffline, connect, load_state, request
 
 TASK_NAME = "Orbit Gateway"
@@ -94,7 +95,7 @@ def status(home: Path) -> str:
     nxt = msg.get("next_job") or {}
     lines = [f"网关：在线（pid {st['pid']}，端口 {st['port']}）",
              f"记忆召回：{'开' if msg.get('recall') else '关'}",
-             f"飞书：{'已配置' if msg.get('feishu') else '未配置'}；正在运行：{'是' if msg.get('busy') else '否'}",
+             f"手机入口：{names.table().get(msg['remote'], msg['remote']) if msg.get('remote') else '没有连上'}；正在运行：{'是' if msg.get('busy') else '否'}",
              f"下一个定时任务：{nxt.get('name', '无')} {nxt.get('at', '')}".rstrip(),
              f"自启：{autostart_state()}"]
     return "\n".join(lines)

@@ -61,8 +61,16 @@ def _jsonable(o):
     return vars(o) if hasattr(o, "__dict__") else str(o)
 
 
+def parse_json(text: str) -> dict:
+    """模型偶尔会在 JSON 外面包一层 ```json 代码块，先剥掉再解析。"""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    return json.loads(text)
+
+
 def _json_ok(text):
-    from .llm import parse_json   # 延迟导入：llm 导入了本模块
     try:
         return isinstance(parse_json(text or ""), dict)
     except ValueError:

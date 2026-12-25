@@ -8,6 +8,7 @@ from dotenv import dotenv_values
 from helpers import make_gateway
 from myagent.personal import settings as st
 from myagent.personal.config import Config
+from myagent.personal.modules import MODULES
 from myagent.personal.settings import BY_KEY, MASK, Settings, SettingsError
 
 
@@ -17,7 +18,7 @@ def _settings(tmp_path, environ=None, external=None):
 
 
 def _field(view, key):
-    return next(f for g in view["groups"].values() for f in g["fields"] if f["key"] == key)
+    return next(f for g in (*view["groups"].values(), *view["extensions"]) for f in g["fields"] if f["key"] == key)
 
 
 def test_view_defaults_sources_masking_and_missing(tmp_path):
@@ -132,19 +133,21 @@ def test_config_files_validated_and_whitelisted(tmp_path):
     for name in ("../evil.toml", ".env", "memory.db"):
         with pytest.raises(SettingsError, match="不认识"):
             s.write_file(name, "")
+    assert {f["name"] for f in s.files()} == {"autonomy.toml", "ledger_rules.toml"}            # 没开的扩展，它的配置文件不列
+    s.update({"PA_MODULES": ",".join(MODULES)})
     assert {f["name"] for f in s.files()} == set(st.CONFIG_FILES)
 
 
 def test_gateway_settings_requests(tmp_path):
     gw, *_ = make_gateway(tmp_path, [])
     gw.settings.environ, gw.settings.external = {}, set()
-    out = gw.settings_request({"type": "settings_set", "req": 7, "changes": {"FEISHU_APP_SECRET": "secret-value-9876"}})
+    out = asyncio.run(gw.request({"type": "settings_set", "req": 7, "changes": {"FEISHU_APP_SECRET": "secret-value-9876"}}))
     assert out["type"] == "settings_result" and out["req"] == 7 and out["changed"] == ["FEISHU_APP_SECRET"]
-    got = gw.settings_request({"type": "settings_get"})
-    assert got["type"] == "settings" and "secret-value" not in str(got) and len(got["files"]) == len(st.CONFIG_FILES)
-    err = gw.settings_request({"type": "settings_set", "changes": {"PA_MORNING_BRIEF_AT": "7点"}})
+    got = asyncio.run(gw.request({"type": "settings_get"}))
+    assert got["type"] == "settings" and "secret-value" not in str(got) and {x["name"] for x in got["extensions"]} == set(MODULES)
+    err = asyncio.run(gw.request({"type": "settings_set", "changes": {"PA_MORNING_BRIEF_AT": "7点"}}))
     assert err["type"] == "error" and "HH:MM" in err["text"]
-    res = gw.settings_request({"type": "config_file_set", "name": "autonomy.toml", "text": '[tools]\nmemory_search = "confirm"\n'})
+    res = asyncio.run(gw.request({"type": "config_file_set", "name": "autonomy.toml", "text": '[tools]\nmemory_search = "confirm"\n'}))
     assert res["type"] == "config_file_result"
     assert gw.autonomy.overrides.get("memory_search") == "confirm"
 
@@ -159,7 +162,7 @@ def test_gateway_starts_in_setup_mode_without_model_keys(tmp_path):
     gw, llm, memory, clock, chans = make_gateway(tmp_path, [])
     gw.setup_missing, gw.llm = missing, Unconfigured(missing)
     started = []
-    gw._startup_catch_up = lambda: started.append("catch-up")
+    gw.jobs.startup = lambda: started.append("catch-up")
     gw.scheduler.run_forever = lambda: started.append("ticker")
 
     async def scenario():

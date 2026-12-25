@@ -1,0 +1,27 @@
+/* 画像页：生活 */
+.pf-evenings { display: flex; gap: 6px; margin-bottom: 10px; }
+.pf-evenings > div { flex: 1; min-width: 0; display: grid; justify-items: center; gap: 5px; font-size: 12.5px; white-space: nowrap; }
+.pf-evenings .track { height: 46px; width: 22px; display: flex; align-items: flex-end; border-bottom: 1px solid var(--line); }
+.pf-evenings .track i { width: 100%; background: var(--life); border-radius: 4px 4px 0 0; }
+.pf-evenings .today .muted { color: var(--text); font-weight: 600; }
+.pf-week { padding-top: 22px; margin: 10px 0 28px; position: relative; }
+.pf-week .hours { position: absolute; top: 0; left: 78px; right: 0; }
+.pf-week .hours span { position: absolute; font-size: 12px; color: var(--muted); transform: translateX(-50%); }
+.pf-week .hours span:last-child { transform: translateX(-100%); }
+.pf-week .day { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: center; height: 36px; }
+.pf-week .name { font-size: 14px; } .pf-week .name small { color: var(--muted); margin-left: 7px; } .pf-week .today .name { font-weight: 600; }
+.pf-week .lane { position: relative; height: 24px; background: var(--side); border-radius: 7px; }
+.pf-week .blk { position: absolute; top: 0; bottom: 0; border-radius: 6px; }
+.blk.busy, .sw.busy { background: var(--faint); opacity: .55; }
+.blk.free, .sw.free { background: var(--life-soft); box-shadow: inset 0 0 0 1.5px var(--life); }
+.blk.quiet, .sw.quiet { background: repeating-linear-gradient(135deg, var(--faint) 0 1px, transparent 1px 6px); }
+.pf-week .pin { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--life); box-shadow: 0 0 0 2px var(--side); }
+.pf-week .now { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--text); border-radius: 2px; }
+.pf-week .allday { position: absolute; left: 10px; top: 2px; font-size: 12px; color: var(--muted); }
+.pf-legend .sw { width: 13px; height: 13px; border-radius: 4px; } .pf-legend .sw.pin { border-radius: 50%; background: var(--life); }
+.pf-facts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 14px; padding: 10px 0; } .pf-facts li + li, .pf-reminders li + li { border-top: 1px solid var(--line); }
+.pf-facts button { border: 0; background: none; padding: 0; text-align: left; overflow-wrap: anywhere; } .pf-facts button:hover { text-decoration: underline; text-underline-offset: 4px; }
+.pf-facts q { grid-column: 1; } .pf-facts small { grid-column: 2; grid-row: 1; }
+.pf-meter { height: 8px; border-radius: 4px; background: var(--side-active); margin: 9px 0 10px; overflow: hidden; } .pf-meter i { display: block; height: 100%; border-radius: 4px; background: var(--life); }
+.pf-meter.over i { background: var(--bad); }
+.pf-reminders li { display: flex; justify-content: space-between; gap: 14px; padding: 8px 0; font-size: 14px; } .pf-reminders span { overflow-wrap: anywhere; } .pf-reminders small { white-space: nowrap; }

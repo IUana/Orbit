@@ -5,7 +5,7 @@
 // 再经 preload 暴露的最小接口和页面互传消息。页面里没有 Node 能力（contextIsolation + sandbox）。
 //
 // 页面走自定义的 app:// 协议而不是 file://：ES modules 在 file:// 下是 null origin，加载不稳；
-// app:// 注册成 standard + secure，CSP 的 'self' 就是它，且只映射 renderer/ 目录，越界路径一律 404。
+// app:// 注册成 standard + secure，CSP 的 'self' 就是它。哪个路径对应哪个文件见 files.js，越界一律 404。
 //
 // 开发时这样跑（General 环境）：
 //   set MYAGENT_PYTHON=<你的 Python 环境>\python.exe
@@ -16,10 +16,10 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { RENDERER, resolveFile } = require('./files.js');
 const { pathToFileURL } = require('url');
 
 const REPO = path.resolve(__dirname, '..');
-const RENDERER = path.join(__dirname, 'renderer');
 const PYTHON = process.env.MYAGENT_PYTHON || 'python';
 const TITLEBAR_H = 44;
 // 标题栏叠加按钮的底色要和页面一致（页面 CSS 里 --bg 同值）
@@ -146,9 +146,8 @@ nativeTheme.on('updated', applyOverlay);
 function serveRenderer() {
   protocol.handle('app', (req) => {
     const url = new URL(req.url);
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
-    const file = path.resolve(RENDERER, rel);
-    if (url.host !== 'local' || !file.startsWith(RENDERER + path.sep)) return new Response('not found', { status: 404 });
+    const file = url.host === 'local' ? resolveFile(url.pathname) : null;
+    if (!file) return new Response('not found', { status: 404 });
     return enet.fetch(pathToFileURL(file).toString());
   });
 }

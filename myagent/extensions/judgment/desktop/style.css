@@ -1,0 +1,42 @@
+/* 判断页（D81 ⑭）：结论最大，正反两栏对着看；出处前面的小标签说明这句话有没有根据 */
+.jd { border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
+.jd:hover { background: var(--side); }
+.jd.active { background: var(--side-active); }
+.jd .title { font-size: 14.5px; overflow-wrap: anywhere; }
+.jd .spot-meta { flex-wrap: wrap; align-items: center; }
+.jd-card { border: 1px dashed var(--hair); border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; font-size: 14px; }
+.jd-card summary { cursor: pointer; color: var(--muted); font-size: 12.5px; margin: 4px 0; }
+.jd-card ul { margin: 2px 0 6px; padding-left: 1.2em; font-size: 13px; }
+.jd-due > div { margin-top: 8px; }
+#judgments-record:not(:empty) { margin: -6px 0 14px; }
+.jd-record { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13.5px; color: var(--muted); }
+.jd-old { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--side); border-radius: 10px; padding: 6px 12px; margin-bottom: 14px; font-size: 13.5px; }
+.jd-verdict { margin: 2px 0 14px; }
+.jd-verdict .word { font: 300 34px/1.3 var(--display); }
+.jd-verdict .what { color: var(--muted); font-size: 14px; }
+.jd-verdict p { margin: 6px 0 0; font-size: 15.5px; max-width: 46em; }
+.jd-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+.jd-sides > section + section { border-left: 1px solid var(--line); padding-left: 28px; }
+.jd-reason { margin: 0 0 16px; font-size: 14.5px; overflow-wrap: anywhere; }
+.jd-src { display: flex; gap: 8px; margin-top: 6px; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.jd-src .tag { flex: none; width: 4.6em; font-size: 12px; line-height: 1.75; }
+.jd-src.said .tag, .jd-src.quote .tag, .jd-src.record .tag { color: var(--good); }
+.jd-src.impression .tag { color: var(--warn); }
+.jd-src .body { flex: 1; min-width: 0; border: 0; padding: 0; background: none; text-align: left; font: inherit; line-height: inherit; color: inherit; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jd-src .body[aria-expanded="true"] { display: block; }
+.jd-crit { display: grid; grid-template-columns: 4.6em 1fr; gap: 10px 8px; font-size: 14px; }
+.jd-crit .f-ok { color: var(--good); } .jd-crit .f-bad { color: var(--bad); } .jd-crit .f-unclear { color: var(--warn); }
+.jd-list { margin: 0; padding-left: 1.2em; font-size: 14px; overflow-wrap: anywhere; }
+.jd-list li + li { margin-top: 4px; }
+.jd-time { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.jd-time li { position: relative; padding: 0 0 14px 20px; border-left: 1px solid var(--line); margin-left: 5px; overflow-wrap: anywhere; }
+.jd-time li:last-child { border-left-color: transparent; padding-bottom: 2px; }
+.jd-time li::before { content: ""; position: absolute; left: -5px; top: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--bg); border: 1.5px solid var(--faint); }
+.jd-time li.changed::before { background: var(--accent); border-color: var(--accent); }
+.jd-time .link { border: 0; background: none; padding: 0; color: var(--accent); font-size: 12.5px; }
+
+@media (max-width: 900px) {
+  .jd-sides { grid-template-columns: 1fr; }
+  .jd-sides > section + section { border-left: none; padding-left: 0; }
+}

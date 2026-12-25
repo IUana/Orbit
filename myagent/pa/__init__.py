@@ -17,11 +17,11 @@ import os
 import sys
 from pathlib import Path
 
-# 别名 → 网关里的斜杠命令（D55 ⑥）。其余命令用 orbit cmd 透传
-ALIASES = {
-    "brief": "/brief", "checkin": "/checkin", "ledger": "/记账", "trip": "/trip",
-    "search": "/memory search", "task": "/task", "inspect": "/inspect",
-}
+from ..personal.manifest import bundled
+
+# 短命令 → 网关里的斜杠命令（D55 ⑥）：底座的几条 + 自带扩展清单里 [cli] 的。没开的扩展由网关回答怎么开。其余命令用 orbit cmd 透传
+ALIASES = {"brief": "/brief", "checkin": "/checkin", "search": "/memory search", "inspect": "/inspect",
+           **{word: cmd for m in bundled().values() for word, cmd in m.cli.items()}}
 
 
 def _home() -> Path:

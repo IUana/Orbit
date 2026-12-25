@@ -7,7 +7,7 @@
     ──────────────────────────────  上边框
     学习 › 输入框（多行；Enter 发送，Ctrl+J / Esc Enter 换行）
     ──────────────────────────────  下边框
-    学习 · 召回开 · 飞书在线 · 下一个 …          127.0.0.1:端口
+    召回开 · 飞书在线 · 下一个 …                127.0.0.1:端口
     运行中 12s · Esc 中断                          （只在运行 / 审批 / 翻看历史时出现）
 
 为什么是全屏（D60，12-09 两轮实机反馈）：
@@ -73,8 +73,6 @@ LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运
 TEXTS_LIMIT = 400
 BUSY_CHOICES = (("interrupt", "打断当前任务，马上处理这条"), ("queue", "排到下一轮，等当前任务结束再处理"))
 QUEUE = 1                 # 默认选中的一项：排队不会丢掉正在做的事
-PROACTIVE_TITLE = {"morning": "早报", "evening": "晚间打卡", "deadline": "截止提醒", "trip": "出发提醒",
-                   "missed-reminders": "错过的提醒", "judgment": "独立判断"}
 
 
 class SlashCompleter(Completer):
@@ -105,6 +103,7 @@ class View:
 
     def __init__(self, theme: dict, clock=time.monotonic):
         self.theme, self.clock = theme, clock
+        self.names: dict[str, str] = {}     # 消息来源等内部名字的中文叫法，网关给
         self.buf: list[str] = []            # 正在流式输出的正文
         self.thinking: list[str] = []
         self.pending: list[dict] = []       # 运行中的工具
@@ -160,6 +159,10 @@ class View:
         if text:
             self.texts.append((who, text))
             del self.texts[:-TEXTS_LIMIT]
+
+    def where(self, channel) -> str:
+        """别的渠道叫什么：飞书……"""
+        return self.names.get(channel, channel or "手机")
 
     def handle(self, msg: dict) -> list:
         th = self.theme
@@ -225,16 +228,14 @@ class View:
             return self._commit()
         if t == "proactive":
             source = msg.get("source")
-            title = PROACTIVE_TITLE.get(source, "提醒" if source else "主动消息")
-            tag = "（飞书已发，这里是副本）" if msg.get("mirror") else ""
+            title = self.names.get(source, "提醒" if source else "主动消息")
+            tag = f"（{self.where(msg.get('via'))}已发，这里是副本）" if msg.get("mirror") else ""
             self.remember(title, msg.get("text") or "")
             return [proactive_panel(msg.get("text") or "", f"{title}{tag}", th)]
-        if t == "notice":
-            return [Text(f"· {msg.get('text')}", style=th["muted"])]
-        if t == "relay":       # D71：飞书上的对话。TUI 和以前一样只提示开始了一轮，不镜像内容
+        if t == "relay":       # D71：手机上的对话。TUI 和以前一样只提示开始了一轮，不镜像内容
             if msg.get("role") != "user":
                 return []
-            return [Text(f"· 飞书上开始了一轮对话：{str(msg.get('text') or '')[:40]}", style=th["muted"])]
+            return [Text(f"· {self.where(msg.get('via'))}上开始了一轮对话：{str(msg.get('text') or '')[:40]}", style=th["muted"])]
         if t == "error":
             out = self._commit() + self._flush_pending("（没有结果：出错了）")
             out.append(Text(msg.get("text") or "出错了", style=th["error"]))
@@ -583,19 +584,20 @@ class Tui:
         return Dimension(min=rows, max=rows)
 
     def footer(self):
-        """状态栏：左边召回、飞书、下一个任务，右边网关地址；运行 / 审批 / 翻看历史时多一行提示。"""
+        """状态栏：左边召回、手机入口、下一个任务，右边网关地址；运行 / 审批 / 翻看历史时多一行提示。"""
         width, _ = self._size()
         s = self.view.status
         if self.view.closed:
             left = "网关已断开 · orbit start 后重新进入（Ctrl+D 退出）"
         else:
             nxt = s.get("next_job") or {}
-            parts = [f"召回{'开' if s.get('recall') else '关'}",
-                     f"飞书{'在线' if s.get('feishu') else '未配置'}"]
+            parts = [f"召回{'开' if s.get('recall') else '关'}"]
+            if s.get("remote"):
+                parts.append(f"{self.view.where(s['remote'])}在线")
             if nxt:
                 parts.append(f"下一个：{nxt.get('name')} {nxt.get('at')}")
             if s.get("busy") and s.get("busy_origin") and not str(s.get("busy_origin")).startswith("local"):
-                parts.append("飞书上有任务在跑")
+                parts.append(f"{self.view.where(s['busy_origin'])}上有任务在跑")
             left = " · ".join(parts)
         right = f"127.0.0.1:{self.port}" if self.port else ""
         pad = max(1, width - 1 - cell_len(left) - cell_len(right))
@@ -915,6 +917,9 @@ class Tui:
                 msg = {"type": "_closed"}
             if msg.get("type") in ("reply", "error"):
                 self.notice = ""
+            if msg.get("type") == "catalog":           # 开关了扩展：补全跟着变
+                self.view.names, self.buffer.completer = msg.get("names") or {}, SlashCompleter(msg.get("commands") or [])
+                continue
             if msg.get("type") == "input_returned":
                 self.restore_input([str(t) for t in msg.get("texts") or []])
             await self.emit(self.view.handle(msg))
@@ -947,6 +952,7 @@ class Tui:
         self.port = self.client.state.get("port")
         self.home.mkdir(parents=True, exist_ok=True)
         app = self.build(welcome.get("commands") or [])
+        self.view.names = welcome.get("names") or {}
         await self.emit(self._header())
         reader = asyncio.create_task(self.reader())
         try:

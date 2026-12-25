@@ -182,11 +182,13 @@ def test_ctrl_c_clears_then_stops_then_exits(tmp_path):
 
 def test_errors_proactive_notice_and_disconnect(tmp_path):
     tui = _tui(tmp_path)
+    tui.view.names = {"feishu": "飞书"}
     _feed(tui, [{"type": "error", "text": "飞书上有任务在运行"},
-                {"type": "proactive", "text": "⏰ 提醒：继续优化 PA", "source": "继续优化", "mirror": True},
-                {"type": "notice", "text": "飞书上开始了一轮对话"},
-                {"type": "status", "recall": True, "feishu": True},
-                {"type": "_closed"}])
+                {"type": "proactive", "text": "⏰ 提醒：继续优化 PA", "source": "继续优化", "mirror": True, "via": "feishu"},
+                {"type": "relay", "role": "user", "text": "在吗", "via": "feishu"},
+                {"type": "status", "recall": True, "remote": "feishu"}])
+    assert "飞书在线" in "".join(x[1] for x in tui.footer())
+    _feed(tui, [{"type": "_closed"}])
     out = _text(tui.emitted)
     assert "飞书上有任务在运行" in out and "提醒（飞书已发，这里是副本）" in out and "飞书上开始了一轮对话" in out
     assert "网关断开" in out and tui.view.closed and tui.view.status["recall"]

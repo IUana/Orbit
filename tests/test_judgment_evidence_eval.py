@@ -4,9 +4,9 @@ import json
 
 from eval import judgment_evidence as ev
 from myagent.llm import FakeLLM
-from myagent.personal import judgments as jm
+from myagent.extensions.judgment import judgments as jm
 from myagent.personal.memory.embed import HashEmbedder
-from myagent.personal.research import evidence_ok
+from myagent.personal.memory.text import evidence_ok
 
 
 def test_cases_are_balanced_and_well_formed():

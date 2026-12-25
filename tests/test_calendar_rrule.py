@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from myagent.personal.daily.sources.calendar import compute_free_blocks, parse_ics
+from myagent.extensions.life.calendar import compute_free_blocks, parse_ics
 
 
 def _tz():

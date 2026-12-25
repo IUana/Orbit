@@ -32,8 +32,16 @@ def test_lead_and_quota_rules():
     assert quota(BOTH, 8) == quota(None, 8) == {"study": 4, "life": 4, "global": 2}
     assert label_of("差旅") == "life" and label_of("学习") == "study"
     assert label_of(None) == label_of("不知道") == "global"             # 认不出就算通用：两边都带得到
-    assert space_of_tools({"travel_plan", "web_search"}) == "life" and space_of_tools({"quiz_grade"}) == "study"
-    assert space_of_tools({"travel_plan", "quiz_grade"}) is None and space_of_tools(set()) is None
+
+
+def test_extension_tools_bring_their_own_side(tmp_path):
+    """D83：哪个工具属于哪边由扩展登记，不写死在底座的表里。"""
+    gw, _, memory, *_ = make_gateway(tmp_path, [])
+    space = memory.tool_space
+    assert space_of_tools({"ledger_add", "web_search"}, space) == "life" and space_of_tools({"quiz_grade"}, space) == "study"
+    assert space_of_tools({"ledger_add", "quiz_grade"}, space) is None and space_of_tools(set(), space) is None
+    assert space_of_tools({"travel_plan", "web_search"}, memory.tool_space) == "life"
+    assert space_of_tools({"travel_plan", "quiz_grade"}, memory.tool_space) is None
 
 
 def test_recall_picks_the_main_side_and_groups_by_side(tmp_path):

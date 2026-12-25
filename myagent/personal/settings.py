@@ -1,8 +1,9 @@
 """设置（D70 ⑥）：所有用户可调的配置集中在一张字段表里，给首启向导、设置页和自然语言改配置共用。
+底座自己的写在这里；各扩展的写在它清单的 [settings] 里，合并进同一张表（D83）。
 
 为什么要有这一层：以前配置散在 `.env` 的十几个环境变量和 PA_HOME 下的五个 TOML 里，默认值写在 config.py，
 只有作者本人知道该填什么。现在：
-- 标量配置（模型、飞书、路径、时间……）存 `PA_HOME/.env`，向导和设置页写这里；
+- 标量配置（模型、路径、时间……）存 `PA_HOME/.env`，向导和设置页写这里；
 - 进程环境变量和仓库 `.env`（开发用）优先级更高。被覆盖的字段在设置页标出来，免得用户改了却“没生效”；
 - 五个 TOML 仍是各模块的真源，这里只做整份读写：写之前用 tomllib 校验、旧版本留 `.bak`；
 - 密钥（`secret=True`）读出来只给末四位，写入时收到的还是那个掩码就当没改。
@@ -14,7 +15,10 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
+from . import modules
+from .manifest import bundled
 from .modules import DEFAULT as MODULES_DEFAULT
 from .modules import MODULES as MODULE_NAMES
 
@@ -31,7 +35,7 @@ def default_kb_root() -> Path:
 @dataclass(frozen=True)
 class Field:
     key: str                 # 环境变量名，也是 PA_HOME/.env 里的键
-    group: str
+    group: str               # 设置页里的哪一组；扩展的设置项写的是扩展名
     label: str
     default: str = ""
     kind: str = "str"        # str / secret / path / paths / time / int / choice / urls / keywords / url
@@ -39,18 +43,24 @@ class Field:
     choices: tuple = ()
     restart: bool = True     # 改了要重启网关才生效（模型客户端、渠道都在启动时建好）
     required: bool = False   # 没有它网关不能对话（首启向导必须填）
+    module: str = ""         # 扩展的设置项：PA_MODULES 里的这个名字开着才显示
+    chat: tuple = ()         # 扩展的设置项：能在对话里改，用户可能怎么叫它
 
 
 ON_OFF = ("on", "off")
 
 GROUPS = {
-    "modules": "功能模块", "model": "模型", "feishu": "飞书（手机入口）", "paths": "笔记与知识库", "schedule": "早报与晚间",
-    "sources": "邮件与日历", "life": "生活与差旅", "memory": "记忆与隐私", "ui": "界面", "developer": "开发者选项",
+    "modules": "功能模块", "model": "模型", "paths": "笔记与知识库", "schedule": "早报与晚间",
+    "memory": "记忆与隐私", "ui": "界面", "developer": "开发者选项",
 }
 
+# 扩展的设置项都不用重启：用的时候才取（orbit.setting），改了网关还会把那个扩展重新加载一遍
+EXT_FIELDS = tuple(Field(key, m.name, restart=False, **{"module": m.name, **{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}})
+                   for m in bundled().values() for key, d in m.settings.items())
+
 FIELDS: tuple[Field, ...] = (
-    Field("PA_MODULES", "modules", "开启的功能模块", default=MODULES_DEFAULT, kind="modules",
-          choices=tuple(MODULE_NAMES), help="逗号分隔；没开的模块不出现在工具、命令和早报里"),
+    Field("PA_MODULES", "modules", "开启的功能模块", default=MODULES_DEFAULT, kind="modules", restart=False,
+          choices=tuple(MODULE_NAMES), help="逗号分隔；没开的模块不出现在工具、命令、页面和早报里"),
     # 主模型：前台对话。BG_LLM_* / QUARANTINE_LLM_* 留空就沿用它（llm.py 的回退规则）
     Field("LLM_BASE_URL", "model", "对话模型 · 接口地址", kind="url", required=True),
     Field("LLM_MODEL_ID", "model", "对话模型 · 模型名", required=True),
@@ -62,67 +72,54 @@ FIELDS: tuple[Field, ...] = (
           help="读邮件、论文原文的无工具模型；留空沿用后台模型"),
     Field("QUARANTINE_LLM_MODEL_ID", "model", "隔离分读模型 · 模型名", help="留空沿用后台模型"),
     Field("QUARANTINE_LLM_API_KEY", "model", "隔离分读模型 · API Key", kind="secret", help="留空沿用后台模型"),
-    Field("REVIEW_LLM_BASE_URL", "model", "审阅模型 · 接口地址", kind="url", help="审阅 Orbit 的判断用，建议换一家厂商；留空沿用对话模型的接口"),
-    Field("REVIEW_LLM_MODEL_ID", "model", "审阅模型 · 模型名", help="留空就用对话模型自己审，结果会标明“同模型审阅”"),
-    Field("REVIEW_LLM_API_KEY", "model", "审阅模型 · API Key", kind="secret", help="留空沿用对话模型"),
     Field("EMB_BASE_URL", "model", "向量模型 · 接口地址", kind="url", required=True, help="记忆检索用的 embedding 接口"),
     Field("EMB_MODEL_ID", "model", "向量模型 · 模型名", required=True),
     Field("EMB_API_KEY", "model", "向量模型 · API Key", kind="secret", required=True),
-
-    Field("FEISHU_APP_ID", "feishu", "App ID", help="飞书开放平台自建应用的 App ID；不用飞书就留空"),
-    Field("FEISHU_APP_SECRET", "feishu", "App Secret", kind="secret"),
-    Field("FEISHU_OWNER_OPEN_ID", "feishu", "绑定的飞书用户", help="只接受这个人的消息；一期会改成配对码自动绑定"),
 
     Field("PA_VAULT", "paths", "知识库目录", default=str(default_kb_root()), kind="path",
           help="知识点、论文笔记、Playbook 写在这里；格式兼容 Obsidian，已有 Vault 就指过去"),
     Field("PA_NOTES_ROOTS", "paths", "可读的学习目录", kind="paths", restart=True,
           help=f"agent 能读的目录，多个用 {os.pathsep} 分隔；留空 = 只读知识库"),
-    Field("PA_NOTES_WRITE_DIR", "paths", "笔记写入目录", kind="path", help="write_note 只能写这里；目录外的文件改副本"),
+    Field("PA_NOTES_WRITE_DIR", "paths", "笔记写入目录", kind="path", help="agent 记的笔记只能写在这里；目录外的文件它只改副本"),
 
     Field("PA_MORNING_BRIEF", "schedule", "早报", default="on", kind="choice", choices=ON_OFF, restart=False,
-          help="off = 不发早报（D71：用户说“不用给我发简报”就关掉）"),
+          help="也可以直接跟我说“不用给我发早报了”"),
     Field("PA_MORNING_BRIEF_AT", "schedule", "早报时间", default="07:30", kind="time", restart=False),
     Field("PA_EVENING_CHECKIN", "schedule", "晚间消息", default="on", kind="choice", choices=ON_OFF, restart=False),
     Field("PA_EVENING_CHECKIN_AT", "schedule", "晚间消息时间", default="21:30", kind="time", restart=False),
     Field("PA_SUGGESTIONS", "schedule", "顺带建议", default="on", kind="choice", choices=ON_OFF, restart=False,
-          help="回复后偶尔建议复盘 / 测一题；off = 不再建议"),
-
-    Field("MAIL_IMAP_HOST", "sources", "邮箱 IMAP 服务器", help="个人或学校邮箱，只读；严禁填公司邮箱"),
-    Field("MAIL_USER", "sources", "邮箱账号"),
-    Field("MAIL_PASS", "sources", "邮箱授权码", kind="secret"),
-    Field("CAL_ICS_URLS", "sources", "日历订阅链接（ICS）", kind="secret",
-          help="只读订阅链接，多个用 ; 分隔；私密链接等同密码，所以按密钥处理"),
-
-    Field("PA_HOME_CITY", "life", "常住城市", help="差旅默认出发城市", restart=False),
+          help="回复后偶尔提一句可以接着做的事"),
 
     Field("PA_BLOCKED_KEYWORDS", "memory", "禁止写进记忆的词", kind="keywords", help="公司名、内部代号等，逗号分隔"),
     Field("PA_FACTS_MODE", "memory", "事实抽取方式", default="update", kind="choice", choices=("update", "add_only")),
 
     Field("PA_THEME", "ui", "终端配色", default="dark", kind="choice", choices=("dark", "light"), restart=False,
-          help="pa TUI 下次启动生效"),
+          help="终端界面下次启动时生效"),
 
-    Field("PA_WORKSPACES", "developer", "coding sub-agent 工作区", kind="paths",
-          help="留空 = 关闭 delegate_coding（D70 ⑨）"),
     Field("PA_LOCAL_PORT", "developer", "本机渠道端口", default="0", kind="int", help="0 = 每次随机"),
+    *EXT_FIELDS,
 )
 BY_KEY = {f.key: f for f in FIELDS}
-# 改了立即生效的字段 → Config 上的属性（网关的 apply_settings 负责同步，定时任务顺带重排）
+# 底座里改了立即生效的字段 → Config 上的属性（网关的 apply_settings 负责同步，定时任务顺带重排）
 LIVE = {"PA_MORNING_BRIEF_AT": "morning_brief_at", "PA_EVENING_CHECKIN_AT": "evening_checkin_at",
-        "PA_HOME_CITY": "home_city", "PA_MORNING_BRIEF": "morning_brief", "PA_EVENING_CHECKIN": "evening_checkin",
-        "PA_SUGGESTIONS": "suggestions"}
+        "PA_MORNING_BRIEF": "morning_brief", "PA_EVENING_CHECKIN": "evening_checkin", "PA_SUGGESTIONS": "suggestions"}
 # 能在对话里让 agent 改的字段（D70 ⑥）。密钥、路径、开发者选项不在里面：对话内容会进会话日志，
 # 而路径和工作区一旦能被对话改，被注入的外部内容就可能诱导 agent 扩大自己的文件访问范围。
-# D71 ⑨：其中 LIVE 的（不用重启、改错了一键撤销）自动执行，模块这种要重启的仍要审批（autonomy.builtin_level）
+# D71 ⑨：改错了一键撤销的自动执行，功能模块仍要审批（config_actions.is_auto_key）
 CHAT_SETTABLE = ("PA_MORNING_BRIEF", "PA_MORNING_BRIEF_AT", "PA_EVENING_CHECKIN", "PA_EVENING_CHECKIN_AT",
-                 "PA_SUGGESTIONS", "PA_HOME_CITY", "PA_MODULES", "PA_THEME")
+                 "PA_SUGGESTIONS", *(f.key for f in EXT_FIELDS if f.chat), "PA_MODULES", "PA_THEME")
 
-# 整份读写的配置文件：(说明, 改了要不要重启)。autonomy.toml 写完由网关重新加载，不用重启
+
+class ConfigFile(NamedTuple):
+    label: str
+    owner: str = ""          # 哪个扩展的；空的是底座的
+    reload: bool = False     # 改了要重新加载这个扩展（它在 register 里就读了）
+
+
+# 整份读写的配置文件。都不用重启：autonomy.toml 写完由网关重新读，扩展的要么每次用都重新读、要么重新加载扩展
 CONFIG_FILES = {
-    "sources.toml": ("论文与资讯来源、关键词", False),
-    "ledger_rules.toml": ("记账分类规则（中文键要加引号）", False),
-    "autonomy.toml": ("工具自主权：只能把单个工具调严", False),
-    "travel.toml": ("差旅：酒店参考价档次", True),
-    "mcp.toml": ("只读 MCP 数据源（默认只有 12306）", True),
+    "autonomy.toml": ConfigFile("工具自主权：只能把单个工具调严"),
+    **{f: ConfigFile(label, m.name, reload) for m in bundled().values() for f, (label, reload) in m.files.items()},
 }
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -146,7 +143,7 @@ def load_env(home: Path | None = None, *, dev_env: bool = True) -> Path:
     """先读仓库 / 当前目录的 .env（开发用），再读 PA_HOME/.env（向导和设置页写的）。都不覆盖已有的环境变量，
     所以优先级是：进程环境变量 > 仓库 .env > PA_HOME/.env > 字段默认值。返回 PA_HOME。
     dev_env=False 跳过仓库 .env（测试用：测试不能读真实密钥）。环境变量 PA_DEV_ENV=0 效果相同：
-    桌面壳冒烟测试、演示新用户首启时用临时 PA_HOME，不能让仓库 .env 里的真实密钥和飞书凭证混进来。"""
+    桌面壳冒烟测试、演示新用户首启时用临时 PA_HOME，不能让仓库 .env 里的真实密钥混进来。"""
     global _external, _from_home
     try:
         from dotenv import load_dotenv
@@ -220,11 +217,10 @@ def validate(f: Field, value: str) -> str:
             raise SettingsError(f"{f.label}：端口在 0–65535 之间")
         value = str(n)
     if f.kind == "modules":
-        names = [m.strip() for m in value.replace("，", ",").split(",") if m.strip()]
-        bad = [m for m in names if m not in f.choices]
-        if bad:
-            raise SettingsError(f"{f.label}：不认识 {'、'.join(bad)}，只能是 {' / '.join(f.choices)}")
-        value = ",".join(dict.fromkeys(names)) or ","      # 一个都不勾也要能存下来（与“没设置 = 全开”区分）
+        try:
+            value = modules.complete(value)
+        except ValueError as e:
+            raise SettingsError(f"{f.label}：{e}") from None
     if f.kind == "choice" and value not in f.choices:
         raise SettingsError(f"{f.label}：只能是 {' / '.join(f.choices)}")
     if f.kind == "url" and not re.match(r"^https?://\S+$", value):
@@ -253,19 +249,27 @@ class Settings:
             return "file", file_vals[f.key]
         return "default", f.default
 
+    def enabled(self, file_vals: dict | None = None) -> set[str]:
+        """按现在的设置，哪些功能模块开着。"""
+        return modules.parse(self._source(BY_KEY["PA_MODULES"], read_env_file(env_path(self.home)) if file_vals is None else file_vals)[1])
+
     def view(self) -> dict:
-        """给设置页 / 向导：按分组列出每个字段的当前值、来源和说明；密钥只给末四位。"""
+        """给设置页 / 向导：底座的字段按分组列，扩展的跟着扩展列；每个字段带当前值、来源和说明，密钥只给末四位。"""
         file_vals = read_env_file(env_path(self.home))
+        on = self.enabled(file_vals)
         groups = {g: {"label": label, "fields": []} for g, label in GROUPS.items()}
+        extensions = {x["name"]: {**x, "on": x["name"] in on, "fields": []} for x in modules.LISTING}
         for f in FIELDS:
             source, value = self._source(f, file_vals)
+            value = modules.shown(value) if f.kind == "modules" else value
             item = {"key": f.key, "label": f.label, "kind": f.kind, "help": f.help, "default": f.default,
                     "source": source, "set": bool(value), "required": f.required, "restart": f.restart,
                     "value": mask(value) if f.kind == "secret" else value}
             if f.choices:
                 item["choices"] = list(f.choices)
-            groups[f.group]["fields"].append(item)
-        return {"env_file": str(env_path(self.home)), "groups": groups, "missing": self.missing(file_vals)}
+            (extensions[f.module] if f.module else groups[f.group])["fields"].append(item)
+        return {"env_file": str(env_path(self.home)), "groups": groups, "extensions": list(extensions.values()),
+                "missing": self.missing(file_vals)}
 
     def missing(self, file_vals: dict | None = None) -> list[str]:
         """必填但还没填的字段（首启向导据此判断要不要弹出来）。"""
@@ -317,18 +321,18 @@ class Settings:
         for key, value in updates.items():
             if key not in seen and value:
                 out.append(f"{key}={_quote(value)}")
-        _atomic_write(path, "\n".join(out) + "\n")
+        atomic_write(path, "\n".join(out) + "\n")
 
     # ---------- TOML 配置文件 ----------
     def files(self) -> list[dict]:
-        return [{"name": n, "label": label, "restart": restart, "exists": (self.home / n).is_file()}
-                for n, (label, restart) in CONFIG_FILES.items()]
+        """没开的扩展的配置文件不列。"""
+        off = set(modules.MODULES) - self.enabled()
+        return [{"name": n, "label": f.label, "exists": (self.home / n).is_file()} for n, f in CONFIG_FILES.items() if f.owner not in off]
 
     def read_file(self, name: str) -> dict:
         path = self._file(name)
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        return {"name": name, "exists": path.is_file(), "text": text,
-                "label": CONFIG_FILES[name][0], "restart": CONFIG_FILES[name][1]}
+        return {"name": name, "exists": path.is_file(), "text": text, "label": CONFIG_FILES[name].label}
 
     def write_file(self, name: str, text: str) -> dict:
         """整份替换。TOML 写错就拒绝（模块读到坏文件会回退默认值，用户会以为改了却没生效）。"""
@@ -337,8 +341,8 @@ class Settings:
             tomllib.loads(text)
         except tomllib.TOMLDecodeError as e:
             raise SettingsError(f"{name} 不是合法的 TOML：{e}") from None
-        _atomic_write(path, text if text.endswith("\n") or not text else text + "\n")
-        return {"name": name, "restart": CONFIG_FILES[name][1]}
+        atomic_write(path, text if text.endswith("\n") or not text else text + "\n")
+        return {"name": name}
 
     def _file(self, name: str) -> Path:
         if name not in CONFIG_FILES:            # 只认白名单里的文件名，防止借这个接口写别的路径
@@ -346,7 +350,7 @@ class Settings:
         return self.home / name
 
 
-def _atomic_write(path: Path, text: str):
+def atomic_write(path: Path, text: str):
     """先写临时文件再替换；原文件留一份 .bak，写坏了能找回。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file():

@@ -1,10 +1,10 @@
 """三档自主权（D47）：把原来散在 approval.py 里的策略显式化成“自动 / 确认 / 只读建议”。
 
-- 自动（auto）：直接执行。只读工具；没接触外部内容时写记忆；记账（ledger_add）；生成 / 修改行程预览（travel_plan / travel_revise）。
+- 自动（auto）：直接执行。只读工具；没接触外部内容时写记忆；扩展登记的可撤销操作（记账、提醒、只出预览的，D83）。
 - 确认（confirm）：发审批卡片。其他写操作、delegate_coding；这个 run 读过外部内容
   （tainted）之后写记忆。
 - 只读建议（suggest）：不是某个工具的档位，而是 cron / heartbeat / 早晚报这类无人值守 run 的模式——
-  只放行只读工具，其余一律拒绝，半夜没人点卡片。skill 执行期的白名单在这之上再收窄一层（skills.py）。
+  只放行只读工具，其余一律拒绝，半夜没人点卡片。skill 执行期的白名单在这之上再收窄一层（扩展的 guard 事件）。
 
 PA_HOME/autonomy.toml 可以对单个工具调高档位，但只能更严，不能更松：
     [tools]
@@ -27,16 +27,9 @@ LABEL = {AUTO: "自动", CONFIRM: "确认", DENY: "禁止"}
 DECISION = {AUTO: "allow", CONFIRM: "ask", DENY: "deny"}
 
 MEMORY_WRITES = {"core_memory_append", "core_memory_replace"}
-# 可撤销的写操作（D47 / D56 / D57）：记账、预算、任务状态（软操作）、早报反馈；
-# 行程只生成预览；提醒只发给用户自己。actions.py 里 auto=True 的操作必须都在这里（测试保证）
-AUTO_WRITES = {"ledger_add", "ledger_budget", "travel_plan", "travel_revise", "reminder_add", "task_update",
-               "brief_feedback", "review_start", "playbook_preview", "playbook_cancel",
-               # D66 / D67：路径只出预览（确认由用户做）；测验状态和掌握度事件都能被下一次测验修正
-               "learn_path", "quiz_start", "quiz_next", "quiz_hint", "quiz_grade", "quiz_cancel",
-               # D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
-               "decision_propose", "goal_propose", "goal_update",
-               # D81：判断只出卡片（开不开始由用户点）；重判和记异议都留版本，用户能整条删
-               "judgment_propose", "judgment_update", "judgment_object"}
+# 可撤销的写操作（D47 / D57）。actions.py 里 auto=True 的操作必须都在这里（测试保证）；扩展的由自带扩展自己登记（ext.py）
+AUTO_WRITES = {# D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
+               "decision_propose", "goal_propose", "goal_update"}
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
 MODES = ("main", "coder", "suggest")
 STANDARD, ASK_ALL, READONLY = "standard", "ask", "readonly"
@@ -52,7 +45,20 @@ def parse_permission(text: str) -> str | None:
     return {"默认": STANDARD, "都问": ASK_ALL, "每次都问": ASK_ALL, "全部确认": ASK_ALL}.get(t)
 
 
-def builtin_level(tool, agent, mode: str, args=None) -> tuple[str, str]:
+def set_permission(store, text: str) -> str:
+    """全局权限模式（D71 ⑧）：只能由用户切换（桌面端“+”菜单、/autonomy mode），没有对应的模型工具，
+    这样被注入的内容也没法把只读模式改回去。"""
+    mode = parse_permission(text)
+    if mode is None:
+        raise ValueError("权限模式只有：标准 / 每步都问 / 只读")
+    store.kv_set(PERMISSION_KV, mode)
+    tail = {STANDARD: "只读工具和可撤销的写操作自动执行，其他写操作要你确认。",
+            ASK_ALL: "所有写操作（记账、设提醒、改设置也算）都要你确认。",
+            READONLY: "所有写操作一律不执行，只读查询照常。"}[mode]
+    return f"权限模式已切换为「{PERMISSION_MODES[mode]}」：{tail}"
+
+
+def builtin_level(tool, agent, mode: str, args=None, ext_auto=frozenset()) -> tuple[str, str]:
     """内置档位和理由。理由会出现在拒绝信息和 /autonomy 里，所以写给人看。"""
     if mode == "suggest":
         return (AUTO, "只读工具") if tool.read_only else (DENY, "只读建议档：定时任务和心跳只能使用只读工具")
@@ -63,8 +69,8 @@ def builtin_level(tool, agent, mode: str, args=None) -> tuple[str, str]:
     if tool.name in MEMORY_WRITES:
         tainted = bool(agent is not None and agent.run_state.get("tainted"))
         return (CONFIRM, "这个 run 读过外部内容，写记忆要确认") if tainted else (AUTO, "写记忆（未接触外部内容）")
-    if tool.name in AUTO_WRITES:
-        return AUTO, "可撤销的写操作（记账 / 提醒 / 行程预览）"
+    if tool.name in AUTO_WRITES or tool.name in ext_auto:
+        return AUTO, "可撤销的写操作（记账 / 提醒 / 只出预览的操作）"
     if tool.name == "config_set":
         from .config_actions import is_auto_key      # 延迟导入：config_actions → settings 链较长，避免循环
         key = (args or {}).get("key")
@@ -78,6 +84,7 @@ class Autonomy:
     def __init__(self, overrides: dict | None = None, *, path: Path | None = None):
         self.path = Path(path) if path else None
         self.mode_getter = None             # Gateway 挂上：全局权限模式（D71 ⑧），返回 PERMISSION_MODES 的键
+        self.ext_auto = frozenset()         # Gateway 挂上：自带扩展登记的可撤销写操作（D83）
         self.overrides: dict[str, str] = {}
         self.ignored: list[str] = []        # 配错或往松了调的项，/autonomy 里提示
         for name, level in (overrides or {}).items():
@@ -103,9 +110,12 @@ class Autonomy:
         tools = data.get("tools", {})
         return cls(tools if isinstance(tools, dict) else {}, path=path)
 
+    def builtin(self, tool, agent, mode: str, args=None) -> tuple[str, str]:
+        return builtin_level(tool, agent, mode, args, self.ext_auto)
+
     def level(self, tool, agent, mode: str, args=None) -> tuple[str, str]:
         """取内置档位和覆盖档位里更严的一个：覆盖只能收紧。"""
-        base, reason = builtin_level(tool, agent, mode, args)
+        base, reason = self.builtin(tool, agent, mode, args)
         override = self.overrides.get(tool.name)
         if override and RANK[override] > RANK[base]:
             base, reason = override, f"autonomy.toml 把 {tool.name} 调到了「{LABEL[override]}」"
@@ -138,7 +148,7 @@ class Autonomy:
         for name in sorted(tools):
             tool = tools[name]
             lvl, _ = self.level(tool, None, "main")
-            groups[lvl].append(name + ("*" if name in self.overrides and RANK[self.overrides[name]] > RANK[builtin_level(tool, None, 'main')[0]] else ""))
+            groups[lvl].append(name + ("*" if name in self.overrides and RANK[self.overrides[name]] > RANK[self.builtin(tool, None, 'main')[0]] else ""))
             if name in MEMORY_WRITES and lvl == AUTO:
                 tainted_flip.append(name)
         lines = [f"权限模式：{PERMISSION_MODES[self.permission()]}（/autonomy mode 标准|每步都问|只读）", "自主权（主会话）："]
@@ -151,7 +161,7 @@ class Autonomy:
                      "skill 执行期间再按白名单收窄。")
         lines.append("coding sub-agent：工作区内读写文件自动，shell 等其他操作要确认，可授权到任务结束。")
         loosen = [n for n, lv in self.overrides.items() if n in tools
-                  and RANK[lv] < RANK[builtin_level(tools[n], None, "main")[0]]]
+                  and RANK[lv] < RANK[self.builtin(tools[n], None, "main")[0]]]
         notes = [f"{n} = {self.overrides[n]}（只能调严，不能调松，已忽略）" for n in loosen] + self.ignored
         where = f"配置文件：{self.path}" if self.path else "没有配置文件"
         lines.append(f"{where}（* 表示被配置调严；改完发 /autonomy reload）")

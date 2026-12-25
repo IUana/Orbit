@@ -2,8 +2,12 @@
 import asyncio
 
 from myagent.personal.channels import Inbound
-from myagent.personal.profile import has_active_profile_init, is_profile_empty
+from myagent.personal.profile import PROFILE_BLOCKS, has_active_profile_init
 from helpers import make_gateway, say
+
+
+def is_profile_empty(store) -> bool:
+    return all(not (store.block(label) or {}).get("value", "").strip() for label in PROFILE_BLOCKS)
 
 
 def test_profile_crud_commands_and_guard(tmp_path):

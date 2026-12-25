@@ -25,5 +25,8 @@ test = ["pytest"]
 [project.scripts]
 orbit = "myagent.pa:main"
 
+[tool.setuptools.package-data]
+"*" = ["extension.toml"]
+
 [tool.setuptools.packages.find]
 include = ["myagent*"]

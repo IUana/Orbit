@@ -8,7 +8,7 @@ from myagent.personal.config import Config
 from myagent.personal.memory.episodes import build_episodes
 from myagent.personal.memory.facts import extract_facts
 from myagent.personal.memory.reflect import reflect
-from myagent.personal.memory.write_filter import is_allowed_memory, redact_for_log, rejection_reason
+from myagent.personal.memory.write_filter import redact_for_log, rejection_reason
 from myagent.tools import ToolError
 from helpers import Router, make_gateway, make_memory
 
@@ -41,7 +41,7 @@ def test_filter_rules_and_low_false_positives():
         "单词 abstract 和 cabc 不应命中短词边界",
     ]
     for text in benign:
-        assert is_allowed_memory(text, blocked_keywords=["abc"]), f"误拦截了正常文本: {text}"
+        assert not rejection_reason(text, blocked_keywords=["abc"]), f"误拦截了正常文本: {text}"
 
 
 def test_store_blocks_and_redacts_audit_log(tmp_path):

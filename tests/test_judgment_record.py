@@ -4,20 +4,16 @@ import json
 
 import pytest
 
+from helpers import ask_page as ask
 from helpers import call, say
-from myagent.personal import judgment_record as rec
-from myagent.personal import judgments as jm
+from myagent.extensions.judgment import record as rec
+from myagent.extensions.judgment import judgments as jm
 from myagent.personal.autonomy import builtin_level
 from myagent.personal.memory import decisions as dec
-from myagent.personal.memory.export import export_memories
 from myagent.tools import ToolError
 from test_judgments import ASK, FIRST, PROPOSE, body, card_value, judged, met, settle, setup
 
 TEXT = "两周后还没有跑通一次训练"
-
-
-def ask(gw, type_, **kw):
-    return gw.judgments_request({"type": type_, "req": 7, **kw})
 
 
 def packet(question="要不要做？", category="research"):
@@ -50,15 +46,15 @@ def test_due_prediction_is_asked_in_the_evening_and_marked(tmp_path):
     gw, _, memory, clock, ch, _ = setup(tmp_path, FIRST, [body()])
     asyncio.run(judged(gw, ch))
     store = memory.store
-    assert rec.due(store, clock) == [] and "预测" not in asyncio.run(gw.run_evening_checkin(deliver=False))["text"]
+    assert rec.due(store, clock) == [] and "预测" not in asyncio.run(gw.jobs.evening(deliver=False))["text"]
     pid = store.db.execute("SELECT id FROM judgment_predictions").fetchone()["id"]
     with pytest.raises(ToolError, match="才到期"):
         rec.mark(store, clock, pid, "对")
     clock.advance(days=14)
-    preview = asyncio.run(gw.run_evening_checkin(deliver=False))["text"]
+    preview = asyncio.run(gw.jobs.evening(deliver=False))["text"]
     assert TEXT in preview and f"/判断 mark {pid} 对" in preview and "照着做了才成立" in preview
     assert store.db.execute("SELECT asked FROM judgment_predictions").fetchone()["asked"] == 0      # 只是预览，不算问过
-    assert asyncio.run(gw.run_evening_checkin(deliver=True))
+    assert asyncio.run(gw.jobs.evening(deliver=True))
     assert store.db.execute("SELECT asked FROM judgment_predictions").fetchone()["asked"] == 1
     out = asyncio.run(gw.command(f"/判断 mark {pid} 错"))
     assert "已标「错」" in out and rec.due(store, clock) == []
@@ -186,8 +182,8 @@ def test_decision_card_asks_whether_it_followed_the_judgment(tmp_path):
     asyncio.run(judged(gw, ch))
     store = memory.store
     question = jm.current(store, 1)["question"]
-    link = asyncio.run(gw._judged_for(question))
-    assert link["topic"] == 1 and asyncio.run(gw._judged_for("晚饭吃面")) is None
+    link = asyncio.run(gw.ext.first("judged", question))
+    assert link["topic"] == 1 and asyncio.run(gw.ext.first("judged", "晚饭吃面")) is None
 
     def propose(judgment):
         return dec.propose(store, memory.clock, conclusion="不训 7B 了", reasons=["显存不够"], judgment=judgment)
@@ -211,9 +207,8 @@ def test_decision_card_asks_whether_it_followed_the_judgment(tmp_path):
 def test_feishu_card_buttons_and_page_buttons_mark(tmp_path):
     gw, store, clock, _ = store_with(tmp_path, topics=2)
     items = rec.evening_items(store, clock)
-    card = rec.evening_card("晚间", items)
-    values = [b["value"] for e in card["elements"] if e["tag"] == "action" for b in e["actions"]]
-    assert len(values) == 9 and rec.evening_card("晚间", {"predictions": [], "relax": []}) is None
+    values = [b["value"] for e in rec.evening_buttons(items) if e["tag"] == "action" for b in e["actions"]]
+    assert len(values) == 9 and rec.evening_buttons({"predictions": [], "relax": []}) == []
     assert gw.on_card_action(values[0]) == {"text": rec.marked_text({"row": items["predictions"][0], "result": "right", "tightened": False}), "tell": False}
     assert gw.on_card_action({"kind": "judgment_mark", "prediction_id": 99, "action": "right"})["tell"]
     out = ask(gw, "judgment_action", action="mark", prediction=2, result="wrong")
@@ -228,5 +223,4 @@ def test_backfill_and_export(tmp_path):
     rec.backfill(store, clock), rec.backfill(store, clock)
     assert len(rec.due(store, clock)) == 2
     rec.mark(store, clock, rec.due(store, clock)[0]["id"], "right")
-    path = next(p for p in export_memories(store, tmp_path / "out", fmt="json", clock=clock) if "study" in p.name)
-    assert [p["result"] for p in json.loads(path.read_text(encoding="utf-8"))["judgments"][0]["predictions"]] == ["right", None]
+    assert [p["result"] for p in jm.export(store)["rows"][0]["predictions"]] == ["right", None]

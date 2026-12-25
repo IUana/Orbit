@@ -7,21 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from helpers import Router, call, make_gateway, make_memory, say
+from helpers import Router, call, compose_evening_checkin, make_gateway, make_memory, say, select_daily_plan
 from myagent.llm import FakeLLM
-from myagent.personal.daily.checkin import compose_evening_checkin
-from myagent.personal.daily.planner import select_daily_plan
 from myagent.personal.memory.store import MemoryStore
 from myagent.personal.tasks import create_task
-from myagent.personal.vault import misconceptions as mc
-from myagent.personal.vault import paths as paths_mod
-from myagent.personal.vault import quiz as quiz_mod
-from myagent.personal.vault.index import parse_frontmatter, safe_write_vault_file, scan_vault
-from myagent.personal.vault.mastery import (compute_spot_importances, extract_spot_evidence_from_turns, grade_answer,
+from myagent.extensions.learning import misconceptions as mc
+from myagent.extensions.learning import paths as paths_mod
+from myagent.extensions.learning import quiz as quiz_mod
+from helpers import safe_write_vault_file
+from myagent.extensions.learning.index import scan_vault
+from myagent.personal.vault import parse_frontmatter
+from myagent.extensions.learning.mastery import (compute_spot_importances, extract_spot_evidence_from_turns, grade_answer,
                                             record_mastery_event)
-from myagent.personal.vault.questions import add_question
-from myagent.personal.vault.prereqs import cycle_edges, order_steps, parse_requires, unmet_prereqs
-from myagent.personal.vault.spots import commit_spot_preview, propose_spot, recall_spots_block
+from myagent.extensions.learning.questions import add_question
+from myagent.extensions.learning.prereqs import cycle_edges, order_steps, parse_requires, unmet_prereqs
+from myagent.extensions.learning.spots import commit_spot_preview, propose_spot, recall_spots_block
 
 START = datetime(2026, 12, 12, 20, 0)
 

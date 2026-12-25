@@ -2,18 +2,13 @@
 
 和 coding agent 一样：审批是给人确认用的，不是安全边界。真正的边界是路径护栏（文件工具出不了工作区）、
 只读工具，以及“定时任务和心跳只能用只读工具”这条硬规则。
-档位怎么定见 autonomy.py（D47）；这里的 *_policy 是不带 autonomy.toml 覆盖的内置档位，保留给旧调用方。
+档位怎么定见 autonomy.py（D47）。
 """
 import asyncio
 import itertools
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass
-
-from .autonomy import MEMORY_WRITES, Autonomy  # noqa: F401  MEMORY_WRITES 保留旧的导入路径
-
-ASK_ALWAYS = {"write_note", "note_copy_back", "cron_add", "cron_remove", "reminder_cancel", "delegate_coding"}
-_BUILTIN = Autonomy()
 
 
 @dataclass
@@ -24,11 +19,6 @@ class ApprovalRequest:
     summary: str
     allow_task_grant: bool   # 卡片上是否出现“本任务内总是允许”
     preface: str = ""        # 模型发起调用前说的那句话：不显示流式输出的渠道（飞书）要写进卡片，不然用户看不到
-
-
-main_policy = _BUILTIN.policy("main")          # 只读自动；写记忆未 tainted 自动；其余确认
-coder_policy = _BUILTIN.policy("coder")        # 工作区内读写文件自动，shell 确认，可授权到任务结束
-proactive_policy = _BUILTIN.policy("suggest")  # cron / heartbeat：只读建议档
 
 
 def summarize(name: str, args: dict, describe=None) -> str:
