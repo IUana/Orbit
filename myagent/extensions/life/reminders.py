@@ -1,7 +1,8 @@
 """提醒与定时任务的操作（D56 / D57）：/remind、/cron 和模型工具共用。排期、投递和记录归底座（personal/reminders.py）。"""
 from ...personal.actions import Action, empty, sub
-from ...personal.clock import fmt_time
-from ...personal.reminders import ReminderBook
+from ...personal.clock import WEEKDAYS, fmt_time
+from ...personal.memory.text import flat
+from ...personal.reminders import HANDLER_LABEL, ReminderBook
 from ...personal.scheduler import Job
 from ...tools import ToolError, params
 
@@ -16,6 +17,17 @@ def _job_from_args(name, text, kind, at, days, minutes, handler) -> Job:
 
 KIND_DOC = ("kind: daily（at=HH:MM）/ weekly（at=HH:MM，days=0..6 逗号分隔，0 是周一）/ every（minutes）/ "
             "once（at=YYYY-MM-DDTHH:MM，按用户时区）")
+
+
+def when_of(job: Job) -> str:
+    """什么时候发，写成人能看懂的话：每周一、三、五 19:30。"""
+    if job.kind == "daily":
+        return f"每天 {job.at}"
+    if job.kind == "weekly":
+        return f"每周{'、'.join(WEEKDAYS[d] for d in sorted(job.days or []))} {job.at}"
+    if job.kind == "every":
+        return f"每 {job.minutes} 分钟"
+    return fmt_time(job.next_run) if job.next_run else str(job.at or "")
 
 
 def make_reminder_actions(book: ReminderBook):
@@ -44,6 +56,17 @@ def make_reminder_actions(book: ReminderBook):
     def reminder_cancel(job_id: str) -> str:
         return "已取消。" if book.remove(job_id) else f"没有 id 为 {job_id} 的提醒或定时任务。"
 
+    def describe_cancel(args: dict) -> str:
+        """审批卡片上写清楚取消的是哪一条：参数里只有编号，用户对不上。"""
+        job_id = str(args.get("job_id") or "")
+        job = scheduler.jobs.get(job_id)
+        if job is None:
+            return f"没有编号为 {flat(job_id, 20)} 的提醒，允许了也不会取消任何东西"
+        what = f"{HANDLER_LABEL.get(job.handler, '任务')}「{flat(job.prompt if job.handler == 'reminder' else job.name, 60)}」"
+        if job.builtin:
+            return f"{what}是系统内置的，取消不了"
+        return f"取消{what}（{when_of(job)}），之后不会再{'发' if job.handler == 'reminder' else '运行'}"
+
     def cron_list() -> str:
         return scheduler.describe()
 
@@ -61,11 +84,13 @@ def make_reminder_actions(book: ReminderBook):
                "用户问“怎么没提醒我”“我设过哪些提醒”时用它。", reminder_list, params([], limit="integer"),
                "/remind", empty, read_only=True),
         Action("reminder_cancel", "取消一个提醒或定时任务（id 见 reminder_list）。", reminder_cancel,
-               params(["job_id"], job_id="string"), "/remind", sub("cancel", "取消", "rm", build=parse_cancel)),
+               params(["job_id"], job_id="string"), "/remind", sub("cancel", "取消", "rm", build=parse_cancel),
+               describe=describe_cancel),
         Action("cron_list", "列出调度器里所有任务（含内置任务）。", cron_list, params([]), "/cron", empty, read_only=True),
         Action("cron_add", "创建定时任务：到点让 agent 在独立会话里跑一次 prompt（可读笔记、查记忆）再把结果发给用户。"
                "只是到点提醒一句话的，用 reminder_add。" + KIND_DOC, cron_add,
                params(["name", "prompt", "kind"], name="string", prompt="string", kind="string", at="string",
                       days="string", minutes="integer")),
-        Action("cron_remove", "删除一个定时任务（等同 reminder_cancel）。", reminder_cancel, params(["job_id"], job_id="string")),
+        Action("cron_remove", "删除一个定时任务（等同 reminder_cancel）。", reminder_cancel, params(["job_id"], job_id="string"),
+               describe=describe_cancel),
     ], {"/remind": "取消：/remind cancel <id>"}

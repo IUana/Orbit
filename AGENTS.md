@@ -130,7 +130,7 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D84 第 3 步之后 713 个测试（另有 `desktop/` 下 `npm test` 30 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D84 第 3 步之后 714 个测试（另有 `desktop/` 下 `npm test` 30 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

@@ -4,6 +4,8 @@
 
 <p align="center"><i>Keep your focus. I’ll keep the orbit.</i></p>
 
+<p align="center"><img src="docs/orbit-demo.gif" width="880" alt="Orbit 桌面端演示：记忆图、学习路径、行程规划、独立判断"></p>
+
 Orbit 是一个本地优先、单用户的个人助理：把需要长期跟进的研究或生活事务交给它，它在授权范围内安静运转、沉淀脉络，只在真正需要你做取舍的时候提醒你。它建在一个自己实现的 coding agent 内核（`myagent/`）之上，外面加了常驻网关、长期记忆、定时早报、知识库和桌面应用。
 
 > 这是个人项目，主要在 Windows 10 + Python 3.11 下开发和测试。文中的 D 编号是内部设计决策的编号。

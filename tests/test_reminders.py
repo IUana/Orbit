@@ -5,6 +5,7 @@ import re
 import tempfile
 from datetime import datetime
 
+from myagent.personal.approval import summarize
 from myagent.personal.autonomy import AUTO
 from myagent.personal.channels import FakeChannel
 from myagent.extensions.mail.deadlines import is_promotional
@@ -163,6 +164,28 @@ def test_reminder_tools_autonomy_and_cancel():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, _, _, clock, _ = make_gateway(tmp, [])
         asyncio.run(scenario(gw, clock))
+
+
+def test_cancel_card_says_which_reminder():
+    """12-25 录演示视频时发现：取消提醒的确认卡片只有内部编号，看不出取消的是哪一条。"""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        gw, *_ = make_gateway(tmp, [])
+
+        def card(tool="reminder_cancel", **args):         # 卡片只把第一行当标题，说明必须在这一行里说完
+            return summarize(tool, args, gw.tools[tool].describe).split("\n")[0]
+
+        def add(tool, **args):
+            return re.search(r"(?:已设提醒|已创建定时任务) (\w+)", _tool(gw, tool, **args)).group(1)
+        run = add("reminder_add", text="换鞋\n出门跑步", kind="weekly", at="19:30", days="4,0,2")
+        assert card(job_id=run) == "取消提醒「换鞋 出门跑步」（每周一、三、五 19:30），之后不会再发"
+        assert "（每天 21:00）" in card(job_id=add("reminder_add", text="复盘", kind="daily", at="21:00"))
+        assert "（每 45 分钟）" in card(job_id=add("reminder_add", text="喝水", kind="every", minutes=45))
+        assert "10-26 09:00" in card(job_id=add("reminder_add", text="取快递", kind="once", at="2026-10-26T09:00"))
+        report = add("cron_add", name="周报", prompt="把这周的笔记整理成一段话", kind="weekly", at="20:00", days="6")
+        for tool in ("reminder_cancel", "cron_remove"):
+            assert card(tool, job_id=report) == "取消定时任务「周报」（每周日 20:00），之后不会再运行"
+        assert "取消不了" in card(job_id="heartbeat")
+        assert "没有编号为 nope 的提醒" in card(job_id="nope") and "没有编号" in card()
 
 
 def test_existing_jobs_get_logged_on_startup():
