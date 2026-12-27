@@ -297,7 +297,8 @@ def test_dependencies_decide_order_and_block_unload(tmp_path):
 # ---------------- 自带扩展的开关 ----------------
 def test_bundled_extension_toggles_live_and_persists(tmp_path):
     gw, *_ = make_gateway(tmp_path, [], start=START)
-    assert "已关闭" in asyncio.run(gw.command("/ext disable travel"))
+    assert "还有扩展在用它：invites" in asyncio.run(gw.command("/ext disable travel")) and "travel" in gw.cfg.modules      # 邀约要查车次
+    assert "已关闭" in asyncio.run(gw.command("/ext disable invites")) and "已关闭" in asyncio.run(gw.command("/ext disable travel"))
     assert not {"travel_plan", "travel_revise", "trip_show"} & set(gw.tools) and "travel_plan" not in gw.ext.auto
     assert "travel" not in gw.cfg.modules and "travel" not in gw.settings.environ["PA_MODULES"]
     assert "「差旅规划」扩展没有开启" in asyncio.run(gw.command("/trip")) and "/ext enable travel" in asyncio.run(gw.command("/trip"))

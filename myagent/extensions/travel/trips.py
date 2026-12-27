@@ -324,6 +324,31 @@ def render_markdown(p: dict, conflicts: list[dict], overlaps: list[dict], body: 
     return "\n".join(head + ["", UNVERIFIED, "", body.strip(), ""])
 
 
+_CONFLICT_RE = re.compile(r"(?m)^(  - \d\d-\d\d (?:全天|\d\d:\d\d–\d\d:\d\d)) .*$")
+
+
+def hide_titles(markdown: str) -> str:
+    """给主模型的那一份：冲突列表里只留时间，日历标题只有用户自己看得到（不变量 7）。"""
+    return _CONFLICT_RE.sub(r"\1 有安排", markdown)
+
+
+def of_plan(store, plan_ids) -> dict | None:
+    """这几次规划里哪一次已经确认成了行程（取消了的不算）。改过行程也认得：plan_id 跟着差旅会话走，不变。"""
+    return next((t for t in trips_in(store, "active", "done") if t["constraints"].get("plan_id") in plan_ids), None)
+
+
+def pending_of(store, plan_ids) -> dict | None:
+    """这几次规划里还等着用户确认的那份预览，最新的一份。"""
+    rows = [json.loads(r["value"]) for r in store.db.execute("SELECT value FROM kv WHERE key LIKE 'trip_preview:%' ORDER BY rowid DESC")]
+    return next((r for r in rows if r.get("status") == "pending" and r["params"].get("plan_id") in plan_ids), None)
+
+
+def preview_card(payload: dict) -> dict:
+    p = payload["params"]
+    dates = _fmt_dates(date.fromisoformat(p["start"]), date.fromisoformat(p["end"]))
+    return cards.preview(f"行程预览：{p['place']} {dates}", payload["markdown"][:CARD_CHARS], "trip_preview", payload["preview_id"], "确认，存为行程")
+
+
 def _serialize(p: dict) -> dict:
     return {**p, "start": p["start"].isoformat(), "end": p["end"].isoformat(), "depart": p["depart"].strftime("%H:%M")}
 
@@ -338,8 +363,7 @@ def save_preview(store, p: dict, markdown: str, *, pid: str | None = None, repla
     payload = {"preview_id": pid, "params": _serialize(p), "markdown": markdown, "status": "pending",
                **({"replaces": replaces} if replaces else {})}
     store.kv_set(f"trip_preview:{pid}", payload)
-    return {**payload, "card": cards.preview(f"行程预览：{p['place']} {_fmt_dates(p['start'], p['end'])}", markdown[:CARD_CHARS],
-                                             "trip_preview", pid, "确认，存为行程")}
+    return {**payload, "card": preview_card(payload)}
 
 
 def commit_preview(store, clock, home: Path, pid: str) -> dict:

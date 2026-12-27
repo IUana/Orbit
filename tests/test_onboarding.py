@@ -75,7 +75,7 @@ def test_disabled_modules_hide_tools_commands_and_sources(tmp_path, monkeypatch)
 def test_old_module_list_keeps_features_that_got_their_own_switch(tmp_path):
     """D83：coding、复盘这些以前不能单独关。旧的 PA_MODULES 里没写到，是因为那时还没有这个开关，不是用户关掉的。"""
     old = "learning,papers,ledger,travel,mail,calendar"
-    assert parse(old) == set(MODULES)
+    assert parse(old) == set(MODULES) - {"invites"}                                # 后来才有的新功能不替用户打开
     assert "review" in parse("learning") and "review" not in parse("ledger")       # 复盘以前跟着学习模块走
     s = _settings(tmp_path)
     s.update({"PA_MODULES": "learning,papers"})                                    # 设置页、向导、对话交回来的都是整份名单

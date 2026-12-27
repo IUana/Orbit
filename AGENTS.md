@@ -16,7 +16,7 @@
 
 1. **内核** `myagent/`：`agent.py llm.py tools.py progress.py prompt.py session.py compaction.py`，加上 `cli.py __main__.py`（启动入口）和 `shadow.py`（影子流量，默认关）。
 2. **底座** `myagent/personal/`：网关、渠道、记忆（含决定）、调度和主动消息配额、审批、外部内容隔离、早晚报骨架、任务表和目标框架、设置。不含任何具体业务。
-3. **扩展** `myagent/extensions/<名字>/`：`learning`、`life` 是官方扩展；`papers feed mail travel research judgment review skills coding feishu` 是可选扩展。用户自己写的放 `PA_HOME/extensions/`。
+3. **扩展** `myagent/extensions/<名字>/`：`learning`、`life` 是官方扩展；`papers feed mail travel invites research judgment review skills coding feishu` 是可选扩展。用户自己写的放 `PA_HOME/extensions/`。
 
 依赖方向：内核不 import 底座；底座不 import 扩展，也不写死它的名字；扩展之间只能在清单 `requires` 里声明、只能 import 对方的 `api` 模块；全部模块之间没有循环引用。两个以上扩展都要用的东西放进底座。这些由 `tests/test_extensions.py` 用 AST 检查；拿掉任一自带扩展的目录都要能跑，也由它测。
 
@@ -24,10 +24,10 @@
 
 - 一个扩展 = `extension.toml`（标题、说明、`requires`、`[commands]`、`[files]` 改了会重新加载这个扩展、`[live_files]` 每次用都重新读；自带的还能写 `official` / `always`、`[settings.环境变量名]`、`[switches]`、`[cli]`、`[names]`，字段说明在 `manifest.py`；没启用时只读它）+ `__init__.py` 的 `register(orbit)`。登记的方法有 `action / tool / command / card / on / job / request / goal_template / setup_question / channel`（`setup_question` 是首启向导里多问一句，`channel` 登记一个渠道、只限自带扩展：渠道收到的话就当是用户说的），方法和事件的说明就在 `ext.py`（`ExtensionAPI`、`EVENTS`），写法见 `examples/extensions/README.md`。事件只有 `EVENTS` 里那些，确实需要时再加。
 - 网关只经 `gw.ext`（`collect / gather / first / flat / command / card / request / job / page`）向扩展要东西。一个扩展出错只少它那一份；例外是 `guard`：检查出错当作不放行。
-- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 30 论文 · 40 目标周报 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
+- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 25 邀约 · 30 论文 · 40 目标周报 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 72 邀约 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 见面出发 110 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
 - 开关是 `PA_MODULES`（`modules.py`，名字从清单里合并；`learning` 也能关，只有 `life` 带 `always`）。值里只写开着的名字；清单里有 `unlisted` 的是后来才拆出来的功能，关掉时写成 `-名字`，这样老用户的旧设置不会少功能。没设置过 = 只开官方的；用过旧版又没设置过的人，由 `onboarding.keep_old_modules` 在升级后第一次启动时把“全开”写下来。关掉只是工具、命令、页面和早晚报里那一段消失，数据不删。
 - 扩展自己的设置项写在清单的 `[settings.*]` 里，用的时候调 `orbit.setting(键)` 现取，要由代码写回就用 `orbit.save_setting`（只能写自己的键），**底座不要出现它们的键名**（有测试）。开关和改设置都经 `ext.follow` 当场生效：有任务在跑就记着，这轮结束时 `settle` 再换；扩展因此可能随时被卸掉重装，状态放 `orbit.store`，不要只放在内存里。
-- 工具的自动档（`auto=`）、学习 / 生活归属（`space=`）、那一轮不抽记忆（`not_memory=`）都在登记时给。`autonomy.AUTO_WRITES` 只放底座自己的操作（`tests/test_actions.py` 核对）。
+- 工具的自动档（`auto=`）、学习 / 生活归属（`space=`）、那一轮不进记忆（`not_memory=`，不抽取事实，整理经历时也跳过）都在登记时给。`autonomy.AUTO_WRITES` 只放底座自己的操作（`tests/test_actions.py` 核对）。
 - 本地扩展的代码和用户同权限，所以只有用户能用 `/ext enable <名字> <确认码>` 启用，**不要给模型加启用扩展的工具**。内容指纹存在 kv `ext_trust`，文件变了就不加载、通知用户；它登记的 `auto` 不算数，写操作一律审批；`order` 不能排到 100 之前。
 
 ### 底座 `myagent/personal/`
@@ -44,6 +44,7 @@
   - 画像块 `study_profile / life_profile` 只经 `core.render_side_profile` 进 `<context>`，不要放进 system prompt（不变量 2）。
   - `facts.py`：事实抽取带 `quote`，在这批用户原话里核对过才存（`source.qv=1`）。`denials.py`：`/memory deny` 否认的归纳，之后同义改写由 `denials.check` 挡掉；新增产出推断的地方也要过它。`store.forget` 是唯一的物理删除，连召回日志里的快照一起抹掉。
   - `decisions.py`（D73）：决定 = 结论 + 理由 + 前提，和 `memories` 分开。`decision_propose` 的 quote 由 `tool_guard` 核对；用户确认才写库；取代和撤回都不物理删。和独立判断的关系存在 `source.judgment`，经 `judged` 事件问扩展。
+  - `personal/dates.py`：从一句话里认“下周五”“1 月 3 日”，学习路径的期限和邀约共用；模型不换算日期。
   - `text.py`：`check_verbatim`（用户原话核对）、`evidence_ok`（外部原文摘录核对）、`flat`。
 - **目标框架** `goals.py`（D73）：目标 = `tasks(kind='goal')`，模板由扩展用 `goal_template` 登记（`TEMPLATES`）。`goal_propose` 只出草稿卡，确认才建；上限在草稿和确认时各查一次。实际执行一律经 `goals.effective_level(目标, 工具档位, 全局权限模式)` 取最严。
 - **任务表** `tasks.py`、**提醒** `reminders.py`（D56）：表和增删在底座，命令和工具在 `extensions/life/`。用户任务的增删都走 `ReminderBook`；任务 TTL 到期在晚间询问，不自动删除。`tasks.kind` 在数据库里限定为 trip / path / goal，加新种类要迁移表。
@@ -82,7 +83,18 @@
   - 挑选和“为什么给你看”由代码定，模型只写标题、正文和话题词。新来源转成 `Item`，`quality` 换算到 0–3 分；判重阈值 `SAME` 换向量模型要重量。
   - 原文地址只从来源数据取，不要用模型写的。AI HOT 的数据只能个人非商业使用：不转发、不长期存（`KEEP_DAYS`）。
 - **mail**：只读收取过去 24 小时的未读邮件；`deadlines.py` 存 `reminders` 候选池。
-- **travel**（D38 / D54 / D58）：只做规划。`trips.py` 日期、预览与确认、出发提醒（日历标题不进模型 prompt）；`travel.py` + `travel_sources.py` 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON，代码校验后渲染，确认由用户做；酒店只有参考价区间，不接绕反爬的抓取。`mcp_client.py`：只做只读查询，子进程在空目录里启动、只继承最小环境变量；拿不到数据抛 `SourceError` 写成“未查询”，不要让模型编。
+- **travel**（D38 / D54 / D58）：只做规划。`trips.py` 日期、预览与确认、出发提醒（日历标题不进模型：给主模型的预览先过 `hide_titles`）；`travel.py` + `travel_sources.py` 差旅 agent：代码查 12306 / Open-Meteo / OSM，agent 出 JSON，代码校验后渲染，确认由用户做；酒店只有参考价区间，不接绕反爬的抓取。`mcp_client.py`：只做只读查询，子进程在空目录里启动、只继承最小环境变量；拿不到数据抛 `SourceError` 写成“未查询”，不要让模型编。
+- **invites**（D85，社交邀约，依赖 life 和 travel）：用户转述一句或 `/邀约 <原文>` → `intake.py` 读成字段 → `way.py` 路上时间 → `compare.py` 对照和出方案 → `view.py` 卡片 → `book.py` 存（表 `invites`）→ `follow.py` 选完以后的事：`reply.py` 拟回复、对方答应后排行程、`todo.py` 逐件处理撞上的安排 → `before.py` 出发前重新核对。
+  - **冲突、代价、选择、建议全由 `compare.py` 算，不调模型**，也不要让模型改建议。每条影响有两种说法：`text` 给用户，`model` 给主模型（没有日历标题和邮件内容），新加一种影响两边都要写。
+  - 字段只收原话里逐字有的（`verbatim`）；日期、钟点由代码认；认不出就问，不猜。推出来的都进 `assumed`，卡片上标“假设”。存的 `ask` 只有用户说过的，`eff` 才是带假设的那份。
+  - 朋友的原文只进隔离分读器，存在 `raw`，办完 30 天清空；出错时不要把它写进日志。用到邀约工具的那一轮不进记忆，只由 `_remember` 记“谁在哪个学校、哪个城市”。
+  - 会进会话的话（工具结果、`orbit.tell`、晚间消息）不带日历标题；带标题的只写在卡片和斜杠命令的回复里。
+  - “对方答应了”只认用户原话（`guard_agreed`）；答应之前不排行程，省一次差旅 agent 的费用。行程照样只出预览。
+  - 回复和通知都是模板，用户自己复制；退票费只列时间点。规则写在 `todo.RULES`，改之前先查 12306 官网，并更新 `CHECKED`。
+  - `before.py`：早晚报之前对照一遍日历和行程，新撞上的加进 `todos`（带 `late`），日历上没了的不再问（票没退的照旧）；天气只在前一晚查、值得提才写。**有变化才写，不另外发消息**；出发提醒只有早晚报都没赶上才占第 3 条配额，存成行程的归差旅提醒。用户自己记进日历的那一笔由 `compare.same_thing` 认出来，不算撞上自己。
+  - 成绩（`/邀约 成绩`）从 `data.asks`（要用户拿主意几次）、`data.missed`（用户说漏了的）、`rec / chosen` 算；新增要用户拿主意的地方要加 `asks`。任务页的按钮只有“办完”和“取消”，去不去、怎么处理在卡片上选。
+  - 按钮接着要发卡片的，用 `value["channel"]`（从哪个渠道点的）发回原处。
+  - 别的扩展要查车次、已有行程、两地距离，或者围着一次见面排行程（`plan_visit`），用 `travel/api.py`；都不订票。
 - **research**（D73，科研跟踪）`tracking.py`：研究卡片 `Research/<课题>.md` 归用户，agent 只写骨架；`文献对照.md` 由 `goal_papers` 表整份重写。每周一轮：代码粗筛（其中 `COUNTER_SLOTS` 个名额留给反例）→ `judge_paper`（隔离分读器，只给前提、**不给它所属的决定**，依据必须是摘要原文）→ 按 `alert_on` 定告警。告警占第 3 条配额，没抢到的进第二天早报。真的 arXiv 只在 `orbit.online` 且论文扩展开着时查。新数据源转成 `{key, source, title, url, abstract, published}`。
 - **judgment**（D81，独立判断）：只管科研选题和项目取舍。
   - `judgments.py` 账本；`judgment_propose` 只出卡片 → 用户点开始 → 后台检索（`evidence.py`）、单独判断、审阅（`review.py`）→ `validate` 核对 → 存库发出。
@@ -125,12 +137,13 @@
 | `goal_tracking.py` | 前提变化判断（D73），`--from-db` 取标注页的标注 |
 | `denials.py` | 否认后复发（D74），只调向量模型 |
 | `judgment.py` `judgment_evidence.py` | 独立判断（D81），归类用 `--label` 盲标校准，`--part search` 会真的查 arXiv，成绩在 `judgment_report.md` |
+| `invites.py` | 社交邀约（D85），默认离线、不花钱；`--live --only <id>` 才用真模型，每条约 2 次调用 |
 | `metrics.py` | 只读指标 |
 
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-25 的基线：D84 第 3 步之后 714 个测试（另有 `desktop/` 下 `npm test` 30 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D85 第 3 步之后 828 个测试（另有 `desktop/` 下 `npm test` 32 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

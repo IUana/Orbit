@@ -389,7 +389,7 @@ class LocalServer:
                 text = "这张卡片已经处理过了（或者网关重启过）。可以改用卡片里提示的 confirm / discard 命令。"
             else:
                 try:
-                    text = describe(gw.on_card_action(value))
+                    text = describe(gw.on_card_action(value, conn.name))
                 except Exception as e:      # 比如草稿已被清理：告诉用户，连接不断
                     log.exception("处理卡片按钮失败：%s", value)
                     text = f"处理失败：{e}"

@@ -315,6 +315,22 @@ def _check_return_window(back_leg, day: str, ctx: dict) -> list[str]:
 
 
 # ---------------- 校验 ----------------
+def _check_meet(days: list, out_leg, meet: dict, known: dict) -> list[str]:
+    """约好的见面要真的排进去，去程要赶得上。查到的车都赶不上就不拦（不然怎么修都过不了），预览里看得出来。"""
+    errs, start, end, lo, by = [], _hm(meet["start"]), _hm(meet.get("end")), _hm(meet["leave_after"]), _hm(meet["arrive_by"])
+    items = [it for d in days if isinstance(d, dict) and d.get("date") == meet["date"] for it in d.get("items") or [] if isinstance(it, dict)]
+    if not any(it.get("kind") not in ("transport", "busy") and _hm(it.get("start")) == start and (end is None or _hm(it.get("end")) == end) for it in items):
+        errs.append(f"{meet['date']} 要有一条 {meet['start']}{'–' + meet['end'] if end else ' 开始'} 的见面条目（kind=activity）")
+
+    def in_time(t):
+        a, b = _hm(t.get("depart")), _hm(t.get("arrive"))
+        return a is not None and b is not None and lo <= a < b <= by
+    if isinstance(out_leg, dict) and not in_time(out_leg) and any(in_time(t) for t in (known.get(meet["date"]) or {}).values() if t.get("leg") != "返程"):
+        errs.append(f"去程 {out_leg.get('train')} {out_leg.get('depart')}→{out_leg.get('arrive')} 不合适：{meet['start']} 见面，要选 {meet['leave_after']} 之后发车、"
+                    f"{meet['arrive_by']} 之前到站的")
+    return errs
+
+
 def expected_dates(p: dict) -> list[str]:
     return [(p["start"] + timedelta(days=i)).isoformat() for i in range(p["days"])]
 
@@ -341,6 +357,8 @@ def _check_train(leg: dict | None, which: str, day: str, known: dict) -> list[st
     if not trains:
         return [f"{which}：{day} 没有查到车次数据，不能写具体车次（{code}），应填 null 并在 notes 里说明需自行查询"]
     t = trains.get(code)
+    if t is not None and t.get("leg") not in (None, "去程" if which == "outbound" else "返程"):
+        return [f"{which}：{code} 是{t['leg']}的车，方向反了"]
     if t is None:
         return [f"{which}：车次 {code} 不在 {day} 的查询结果里，只能从查询结果里选"]
     errs = []
@@ -368,6 +386,8 @@ def check_plan(plan, ctx: dict) -> list[str]:
     if p["days"] > 1 or back_leg is not None:
         errs += _check_train(back_leg, "return", want[-1], ctx["trains"])
         errs += _check_return_window(back_leg, want[-1], ctx)
+    if p.get("meet"):
+        errs += _check_meet(days, out_leg, p["meet"], ctx["trains"])
     busy_by_day: dict[str, list] = {}
     for b in ctx.get("busy") or []:
         busy_by_day.setdefault(b["date"], []).append((_hm(b["start"]), _hm(b["end"])))
@@ -444,7 +464,7 @@ def _wd(day: str) -> str:
     return f"{d:%m-%d} 周{WEEKDAYS[d.weekday()]}"
 
 
-SOURCE_TAG = {"12306": "12306", "osm": "OSM", "calendar": "日历", "建议": "建议，未核实"}
+SOURCE_TAG = {"12306": "12306", "osm": "OSM", "calendar": "日历", "约好的": "和朋友约好的", "建议": "建议，未核实"}
 
 
 def _leg(leg: dict | None, which: str, day: str, data: dict) -> str:
@@ -572,7 +592,12 @@ class TravelPlanner:
         origin = p.get("origin")
         depart = p.get("depart")
         after = f"{max(depart.hour - 1, 0):02d}:00" if depart else "06:00"
-        jobs = {"train_out": trains("train_out", origin, p["place"], start, after)}
+        meet = p.get("meet")                             # 约好了几点见（社交邀约）：只查赶得上的车，均匀取几趟
+        jobs = {"train_out": trains("train_out", origin, p["place"], start, meet["leave_after"], before=meet["arrive_by"], spread=True) if meet
+                else trains("train_out", origin, p["place"], start, after)}
+        if p["days"] == 1 and meet:                      # 当天往返去见人：回程也要查，不找酒店
+            lo, hi = self.return_range(p, busy)
+            jobs["train_back"] = trains("train_back", p["place"], origin, end, lo, before=hi, spread=True)
         if p["days"] > 1:
             # 返程（12-12）：以前固定从 12:00 起取最早的 10 趟。现在按用户说的时段查；没说就从最后一天日历上
             # 最晚那件事结束后查到 24:00，车次太多就均匀抽样，晚上的车也能进候选
@@ -602,7 +627,8 @@ class TravelPlanner:
                 continue
             if key.startswith("train"):
                 day = (start if key == "train_out" else end).isoformat()
-                data["trains"].setdefault(day, {}).update({t["code"]: t for t in res})
+                same = {"leg": "去程" if key == "train_out" else "返程"} if p["days"] == 1 else {}      # 同一天两个方向混在一起，标明白
+                data["trains"].setdefault(day, {}).update({t["code"]: {**t, **same} for t in res})
             elif key == "hotel_price":
                 data["hotel_prices"] = res
             else:
@@ -699,9 +725,13 @@ class TravelPlanner:
                 "purpose": p.get("purpose") or "未说明",
                 "budget": p.get("budget") or DEFAULT_BUDGET_NOTE,
                 "preferences": prefs or ["未说明"], "busy": busy}
+        if p.get("return_window"):
+            trip["return_window"] = list(p["return_window"])
+        if p.get("meet"):
+            trip["meet"] = {**p["meet"], "note": "和朋友约好的时间，这次去就是为了它：写成一条 kind=activity、source=约好的 的条目，从 start 写到 end"
+                                                 "（没给 end 就自己定），中间不排别的；去程要在 leave_after 之后发车、arrive_by 之前到站。"
+                                                 "几点出门、几点回来用户已经定了，不要为了多逛提早去或者推迟回"}
         if p["days"] > 1:
-            if p.get("return_window"):
-                trip["return_window"] = list(p["return_window"])
             tier = p.get("hotel_tier") or DEFAULT_TIER
             lo, hi = self.hotel_bands[tier]
             trip["hotel_reference"] = {"tier": tier, "per_night": [lo, hi], "nights": p["days"] - 1,

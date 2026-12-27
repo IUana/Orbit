@@ -10,7 +10,7 @@ import pytest
 
 from myagent import shadow
 from myagent.llm import OpenAICompatLLM
-from myagent.personal.memory.facts import EXTRACT_PROMPT
+from myagent.personal.memory.facts import EXTRACT_PROMPT, UPDATE_PROMPT
 
 
 @pytest.fixture
@@ -61,7 +61,8 @@ def _records(tmp_path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
-MESSAGES = [{"role": "system", "content": EXTRACT_PROMPT.format(today="2026-12-19 10:30")},
+_STAMP_FIRST_PROMPT = '你是个人助理的记忆抽取器。今天是 2026-12-19 10:30。\n\n<new_messages> 示例。\n只输出 JSON：{"facts": []}。'
+MESSAGES = [{"role": "system", "content": _STAMP_FIRST_PROMPT},
             {"role": "user", "content": "<new_messages>\n我下周三要交开题报告\n</new_messages>"}]
 
 
@@ -80,6 +81,13 @@ def test_stamp_last_moves_timestamp_like_the_prompt_patch():
     assert MESSAGES[0]["content"].startswith("你是个人助理的记忆抽取器。今天是 2026-12-19 10:30。")  # 不改调用方的
     plain = [{"role": "user", "content": "没有时间戳"}]
     assert shadow.stamp_last(plain) == plain
+
+
+def test_memory_prompts_keep_timestamp_at_end_for_prefix_cache():
+    for prompt in (EXTRACT_PROMPT, UPDATE_PROMPT):
+        rendered = prompt.format(today="2026-12-19 10:30")
+        assert rendered.endswith("今天是 2026-12-19 10:30。")
+        assert "2026-12-19 10:30" not in rendered.splitlines()[0]
 
 
 def test_off_without_env(monkeypatch):

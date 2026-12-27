@@ -50,12 +50,12 @@ class Session:
                 for e in self.events[start:end]
                 if e["type"] == "message" and e["message"]["role"] == "user" and "raw" in e]
 
-    def transcript(self, start: int = 0, end: int | None = None) -> list[dict]:
-        """原始对话（user 原话 + assistant 文本），不经过压缩投影。生成 episode 用。
+    def transcript(self, start: int = 0, end: int | None = None, *, skip=()) -> list[dict]:
+        """原始对话（user 原话 + assistant 文本），不经过压缩投影。生成 episode 用。skip：[(从哪个事件, 到哪个事件)]，这几段不要。
         接触过外部内容之后的 assistant 回复（tainted）只留一个占位，外部内容不经由摘要进入长期记忆。"""
         out = []
-        for e in self.events[start:end]:
-            if e["type"] != "message":
+        for i, e in enumerate(self.events[start:end], start):
+            if e["type"] != "message" or any(a <= i < b for a, b in skip):
                 continue
             m = e["message"]
             if m["role"] == "user" and "raw" in e:

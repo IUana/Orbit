@@ -167,8 +167,8 @@ def safe_write_vault_file(root, store, rel_path, content, *, note_id, kind, titl
 
 
 def feed_calendar(gw, fetch):
-    """日历订阅的假下载：fetch(url) → ICS 原文。生活扩展和差旅扩展都读日历。"""
-    for name in ("life", "travel"):
+    """日历订阅的假下载：fetch(url) → ICS 原文。生活、差旅、邀约三个扩展都读日历。"""
+    for name in ("life", "travel", "invites"):
         gw.ext.opts.setdefault(name, {})["cal_fetcher"] = fetch
 
 
@@ -188,8 +188,9 @@ def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start
     cfg.home.mkdir(parents=True, exist_ok=True)
     channels = channels or {"fake": FakeChannel("fake", approvals)}
     llm = FakeLLM(script)
+    sources, planner = travel_sources or OfflineSources(), travel_llm or FakeLLM(script=plan_for)
     gw = Gateway(cfg, llm, memory, clock, channels,
-                 ext_opts={"travel": {"llm": travel_llm or FakeLLM(script=plan_for), "sources": travel_sources or OfflineSources()}})
+                 ext_opts={"travel": {"llm": planner, "sources": sources}, "invites": {"llm": planner, "sources": sources}})
     for ch in channels.values():
         ch.gateway = gw
     return gw, llm, memory, clock, channels

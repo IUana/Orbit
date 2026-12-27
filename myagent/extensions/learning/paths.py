@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ...llm import parse_json
 from ...personal.cards import button, card
+from ...personal.dates import day_named
 from ...personal.goals import live_goals
 from ...personal.tasks import create_task, get_task, list_tasks, set_status
 from . import placeholders
@@ -50,10 +51,6 @@ _DONE = r"(?:学完|学会|搞定|搞懂|弄懂|弄完|看完|掌握|速成|过�
 _DAYS = re.compile(_NOT + _NUM + r"\s*(?:天|日)(?!前)" + _PAST + _PER_DAY)
 _WEEKS = re.compile(_NOT + _NUM + r"\s*(?:个)?\s*(?:周|星期|礼拜)" + _PAST)
 _MONTHS = re.compile(_NOT + _NUM + r"\s*个月" + _PAST)
-# 没写年份时只认“3 月 5 日”和“3/5 前”：“3-5 天”“1/2”不是日期
-_ABS = re.compile(r"(?<!\d)(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})(?!\d)|()(\d{1,2})\s*月\s*(\d{1,2})(?!\d)"
-                  r"|()(\d{1,2})[-/](\d{1,2})(?=\s*[日号]?\s*(?:之前|以前|前|截止)))")
-_WEEKDAY = re.compile(r"(?<![每个上\d一二两三四五六七八九十])(下下|下|这|本)?个?(?:周|星期|礼拜)([一二三四五六日天末])")
 _WEEK = re.compile(r"(下|这|本)个?(?:周|星期|礼拜)(前|之前)?")
 _NEAR = re.compile(r"(今天|今晚|明天|后天)(?=(?:之|以)?[内前]|.{0,16}?" + _DONE + ")")
 
@@ -75,28 +72,6 @@ _BEGIN = re.compile(r"(?<!不)(?<!不是)从?((?:\d{4}\s*年\s*)?\d{1,2}\s*月\s
                     r"|今天|明天|后天)\s*(?:再|才|就)?\s*(?:开始|起)")
 
 
-def _day_named(s: str, today: date) -> date | None:
-    """句子里点名的某一天：几月几日、周几。"""
-    for m in _ABS.finditer(s):
-        y, mo, d = (g for g in m.groups() if g is not None)
-        try:
-            day = date(int(y or today.year), int(mo), int(d))
-            if day < today and not y:
-                day = date(today.year + 1, int(mo), int(d))
-        except ValueError:
-            continue
-        if day >= today:
-            return day
-    monday = today - timedelta(days=today.weekday())
-    m = _WEEKDAY.search(s)
-    if m:
-        idx = "一二三四五六日".find(m.group(2).replace("天", "日").replace("末", "日"))
-        weeks = {"下下": 2, "下": 1}.get(m.group(1), 0)
-        day = monday + timedelta(days=idx + 7 * weeks)
-        return day if day >= today else day + timedelta(days=7)
-    return None
-
-
 def parse_schedule(text: str, now: datetime, *, no_deadline: bool = False) -> tuple[date | None, int | None]:
     """从一句话里认（哪天学完, 学几天），认不出的给 None。“N 天”从今天算第一天（LATE_HOUR 以后从明天算）；
     说了“不是今天学 / 以后再学”时只有学几天，没有期限。"""
@@ -105,11 +80,11 @@ def parse_schedule(text: str, now: datetime, *, no_deadline: bool = False) -> tu
     begin = _BEGIN.search(s)
     if begin:
         near = {"今天": 0, "明天": 1, "后天": 2}.get(begin.group(1))
-        start = today + timedelta(days=near) if near is not None else _day_named(begin.group(1), today) or start
+        start = today + timedelta(days=near) if near is not None else day_named(begin.group(1), today) or start
         s = s[:begin.start()] + " " + s[begin.end():]
     n = next((v for rx, unit in ((_DAYS, 1), (_WEEKS, 7), (_MONTHS, 30))
               if (m := rx.search(s)) and (v := _num(m.group(1)) * unit) > 0), None) or (1 if re.search(_NOT + "半天", s) else None)
-    end = _day_named(s, today)
+    end = day_named(s, today)
     if end is None and not begin and _LATER.search(s):
         no_deadline = True
     if end is None and not no_deadline:

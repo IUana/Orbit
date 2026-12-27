@@ -1,0 +1,10 @@
+/* 任务页：邀约 */
+.invite.done .title { color: var(--muted); }
+.invite .body > .more { margin-top: 6px; }
+.invite-todos { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.invite-todos li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 1px 8px; align-items: start; font-size: 13px; overflow-wrap: anywhere; }
+.invite-todos small { grid-column: 2; font-size: 12px; color: var(--muted); }
+.invite-todos .check, .invite-todos .dot { width: 16px; height: 16px; margin-top: 2px; }
+.invite-todos .dot { display: inline-flex; align-items: center; justify-content: center; color: var(--good); }
+.invite-todos li:not(.ok) .dot::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.invite-todos li.ok > span:not(.dot) { color: var(--muted); }

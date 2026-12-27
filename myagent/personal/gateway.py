@@ -736,9 +736,11 @@ class Gateway:
         for x in own + self.ext.collect("occupied", skip=skip):
             raise ToolError(f"当前正在{x['what']}，请先完成或发送 `{x['cancel']}` 取消后再{then}。")
 
-    def on_card_action(self, value: dict):
-        """用户点了卡片上的按钮：底座自己的在 card_actions.py，其余是扩展登记的。返回结果，或者 None（草稿不在了）。"""
+    def on_card_action(self, value: dict, channel: str | None = None):
+        """用户点了卡片上的按钮：底座自己的在 card_actions.py，其余是扩展登记的。返回结果，或者 None（草稿不在了）。
+        channel：从哪个渠道点的，写进 value，接着还要发卡片的就发回那里。"""
         kind = value.get("kind")
+        value = {"channel": channel, **value}
         with self.tracer.span("card", str(kind or "unknown"), attrs={"action": value.get("action")}):
             fn = CARDS.get(kind)
             handler = partial(fn, self) if fn else self.ext.card(kind)

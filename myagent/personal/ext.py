@@ -193,6 +193,7 @@ class ExtensionAPI:
 
     def card(self, kind: str, handler, *, toasts: dict | None = None):
         """卡片按钮：handler(value) → {"text": 给用户看的一句话} / {"discarded": bool} / None（草稿不在了）。
+        value 里的 channel 是从哪个渠道点的，还要接着发卡片就传给 show_card。
         toasts：{action: 一句话}，结果点下去就知道的，飞书弹这一句就够了，不再补发消息；
         个别时候还得多说一句的，返回值里带上 "tell": True。"""
         self.cards[kind], self.toasts[kind] = handler, toasts or {}

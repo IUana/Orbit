@@ -144,7 +144,7 @@ class FeishuChannel:
     def _run_card(self, value: dict, quiet: bool = False):
         """弹 toast 时还不知道结果的，办完补一句。quiet：toast 已经说清楚了，除非结果里说还要多讲一句（tell）。"""
         try:
-            res = self.gateway.on_card_action(value)
+            res = self.gateway.on_card_action(value, self.name)
             if quiet and not (isinstance(res, dict) and res.get("tell")):
                 return
             text = card_actions.describe(res)

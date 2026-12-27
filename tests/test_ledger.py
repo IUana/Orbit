@@ -88,6 +88,8 @@ def test_natural_language_ledger_run_is_not_extracted(tmp_path):
     tool_msg = llm.seen[1][-1]["content"]
     assert "已记账" in tool_msg and "餐饮" in tool_msg
     assert router.calls["extract"] == []                     # 账目不是记忆
+    asyncio.run(gw.memory.archive(gw.main_agent().session))
+    assert router.calls["episode"] == []                     # 整理经历时也跳过这一轮，不然换个样子又进来了
     row = memory.store.db.execute("SELECT * FROM ledger").fetchone()
     assert row["space"] == "life" and row["amount"] == 35
 

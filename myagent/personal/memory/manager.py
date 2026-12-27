@@ -152,6 +152,9 @@ class MemoryManager:
         """run_end 钩子（同步）：只登记任务。这一轮调过记账工具的话，这一轮的用户原话不做抽取。"""
         used = _called_tools(agent.session.events[start:])
         skip = start if used & self.not_memory else None
+        if skip is not None:                       # 整理经历时也跳过这一轮（archive）：不然抽取没记的，换个样子又进来了
+            key = f"not_memory:{agent.session.path.name}"
+            self.store.kv_set(key, self.store.kv_get(key, []) + [[start, len(agent.session.events)]])
         self.spawn(self.extract(agent.session, skip_from=skip, since=start, space=space_of_tools(used, self.tool_space),
                                 lead=self.last_lead), "facts")
 
@@ -188,7 +191,7 @@ class MemoryManager:
     async def archive(self, session):
         """会话重置时调用：先补完最后一段 facts，再生成 episodes。"""
         await self.extract(session)
-        transcript = session.transcript()
+        transcript = session.transcript(skip=self.store.kv_get(f"not_memory:{session.path.name}", []))
         if not transcript or "episode" not in self.layers:
             return
         ids = await build_episodes(self.llm, self.store, self.embedder, transcript=transcript,

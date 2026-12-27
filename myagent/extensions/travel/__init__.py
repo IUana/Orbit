@@ -21,8 +21,7 @@ def register(orbit):
     t = Travel(orbit)
     orbit.action(Action("trip_show", "查看行程：不给 trip_id 列出进行中的行程；给了就显示那份行程草稿和已关联的账。",
                         t.trip_show, params([], trip_id="string"), "/trip",
-                        lambda arg: empty(arg) if not arg.strip() else
-                        sub("show", "list", build=lambda r: {"trip_id": r[0] if r else ""})(arg), read_only=True))
+                        lambda arg: empty(arg) if not arg.strip() else sub("list", build=lambda r: {})(arg), read_only=True))
     # 主 agent 只拿到这两个工具，差旅 agent 和它的查询工具不直接暴露（D58）。只出预览，存不存由用户点，所以不用审批
     orbit.tool(Tool("travel_plan", "用户说要出差 / 出行（什么时候去哪里待多久，可带出发地、预算、偏好）时，交给差旅 agent 查车次、"
                     "天气、景点、酒店后排逐日行程，返回预览。只做规划，不订票、不付款。request 传用户的原话。",
@@ -68,7 +67,7 @@ class Travel:
         return conflicts, busy
 
     async def plan_trip(self, text: str) -> dict:
-        """/trip 和 travel_plan 工具共用：解析 → （补参数）→ 日历冲突 → 差旅 agent（D58）→ 预览。不落任务。"""
+        """/trip 和 travel_plan 工具共用：解析 → （补参数）→ 出预览。"""
         today = self.clock.now().date()
         p = trips.parse_request(text, today)
         if p["missing"]:
@@ -76,9 +75,14 @@ class Travel:
         p = trips.validate(p, today)
         p["origin"] = p.get("origin") or self.orbit.setting("PA_HOME_CITY") or None
         p["hotel_tier"] = tier_from_text(text)          # 住宿档次只决定参考价区间，没提就用默认档（D58 ⑬）
+        return await self.draft(p, extract_prefs(text))
+
+    async def draft(self, p: dict, prefs: list[str], *, replaces: str | None = None) -> dict:
+        """参数齐了：日历冲突 → 差旅 agent（D58）→ 预览。不落任务。社交邀约也走这里（api.plan_visit）。"""
         conflicts, busy = await self._context(p)
-        overlaps = trips.overlapping_trips(self.store, p["start"], p["end"])
-        prefs = extract_prefs(text)
+        if meet := p.get("meet"):       # 撞上的安排用户已经决定让路了：见面结束之前的都不算忙，不然返程车也排不进去
+            busy = [b for b in busy if p["days"] > 1 and (b["date"], b["start"]) >= (meet["date"], meet["end"] or meet["start"])]
+        overlaps = trips.overlapping_trips(self.store, p["start"], p["end"], exclude=replaces)
         try:   # 只看生活和通用里的偏好（D40 / D78）
             hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
                                                       spaces=("life", "global"), touch=False, log=False,
@@ -90,7 +94,7 @@ class Travel:
         p["plan_id"] = pid          # 差旅会话 PA_HOME/trips/<plan_id>.jsonl，后面修改都接着它
         res = await self.planner.plan(p, pid, busy=busy, prefs=prefs)
         markdown = trips.render_markdown(p, conflicts, overlaps, res["body"])
-        return trips.save_preview(self.store, p, markdown, pid=pid)
+        return trips.save_preview(self.store, p, markdown, pid=pid, replaces=replaces)
 
     async def revise_trip(self, trip_id: str, feedback: str) -> dict:
         """改行程：trip_id 可以是待确认的预览，也可以是已确认的行程。日期 / 天数变了先由代码重新解析。"""
@@ -110,6 +114,7 @@ class Travel:
              "depart": datetime.strptime(params_.get("depart") or "08:00", "%H:%M").time(), "notes": []}
         p = trips.validate(trips.revise_params(p, feedback, today), today)
         p["hotel_tier"] = tier_from_text(feedback) or p.get("hotel_tier")
+        p.pop("meet", None)             # 改行程时以用户这次说的为准，不再拿原来约好的时间卡它
         conflicts, busy = await self._context(p)
         overlaps = trips.overlapping_trips(store, p["start"], p["end"], exclude=replaces)
         res = await self.planner.revise(p["plan_id"], p, feedback, busy=busy)
@@ -123,7 +128,7 @@ class Travel:
         if not trip_id:
             return trips.list_trips_text(self.store)
         try:
-            return trips.format_trip(self.store, self.orbit.home, trips.get_trip(self.store, trip_id))
+            return trips.hide_titles(trips.format_trip(self.store, self.orbit.home, trips.get_trip(self.store, trip_id)))
         except ValueError as e:
             raise ToolError(f"{e}。")
 
@@ -141,21 +146,24 @@ class Travel:
             raise ToolError(str(e))
         tail = (f"[预览 {res['preview_id']}：请用户发 `/trip confirm {res['preview_id']}` 确认存为行程，"
                 "或 `/trip discard` 丢弃；想改就用 travel_revise。不要替用户确认。]")
-        if await self.show_card(res):
-            return (res["markdown"][:1500] + "\n…\n\n[完整行程预览卡会跟在这条回复后面发给用户，回复里只需概括要点、提醒没查到的信息，"
+        shown, text = await self.show_card(res), trips.hide_titles(res["markdown"])
+        if shown:
+            return (text[:1500] + "\n…\n\n[完整行程预览卡会跟在这条回复后面发给用户，回复里只需概括要点、提醒没查到的信息，"
                     "不要重复全文。]\n" + tail)
-        return res["markdown"][:6000] + "\n\n" + tail
+        return text[:6000] + "\n\n" + tail
 
     # ---------------- 命令与卡片 ----------------
     async def show_card(self, res: dict, channel: str | None = None) -> bool:
         return await self.orbit.show_card(res["card"], res["markdown"] + _hint(res["preview_id"]), channel=channel)
 
     async def command(self, arg: str, channel: str | None = None) -> str:
-        """/trip 里要改东西的部分；列表和 show 是 trip_show 那个 Action，在它前面就处理掉了。"""
+        """/trip 里除了列表以外的部分（列表是 trip_show 那个 Action）。show 也在这里：用户自己看，带日历标题。"""
         store = self.store
         verb, _, rest = arg.partition(" ")
         rest = rest.strip()
         try:
+            if verb == "show" and rest:
+                return trips.format_trip(store, self.orbit.home, trips.get_trip(store, rest))
             if verb == "confirm" and rest:
                 t = trips.commit_preview(store, self.clock, self.orbit.home, rest)
                 return (f"已存为行程 `{t['id']}`：{t['goal']}。出发前一天早报会提醒；"
