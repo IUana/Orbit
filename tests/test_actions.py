@@ -36,8 +36,8 @@ def test_slash_and_tool_share_the_same_function(tmp_path):
     gw, _, memory, clock, _ = make_gateway(tmp_path, [], start=datetime(2026, 12, 9, 12, 0))
 
     async def scenario():
-        assert "已记账" in await gw.command("/记账 18.98 中饭")
-        await gw.tools["ledger_add"].call(amount=66.77, note="晚饭", date="昨天")
+        assert "已记账" in await gw.command("/记账 23.4 中饭")
+        await gw.tools["ledger_add"].call(amount=41.6, note="晚饭", date="昨天")
         slash = await gw.command("/记账 列表")
         tool = await gw.tools["ledger_list"].call()
         assert slash == tool and "总共 2 笔" in tool and "中饭" in tool and "晚饭" in tool
@@ -54,7 +54,7 @@ def test_slash_and_tool_share_the_same_function(tmp_path):
 
 
 def test_natural_language_ledger_count_and_undo(tmp_path):
-    """“到现在我记录了几笔账单？”“撤销刚才那笔”——12-08 真实会话里答不上来的两句。"""
+    """“账本里一共有多少笔了？”“撤销刚才那笔”——以前只有斜杠命令，自然语言答不上来。"""
     script = [
         {"content": None, "tool_calls": [call("1", "ledger_list")]},
         "你一共记了 2 笔。",
@@ -63,9 +63,9 @@ def test_natural_language_ledger_count_and_undo(tmp_path):
     ]
     gw, llm, memory, clock, channels = make_gateway(tmp_path, script, approvals=["once"],
                                                     start=datetime(2026, 12, 9, 12, 0))
-    asyncio.run(gw.command("/记账 18.98 中饭"))
-    asyncio.run(gw.command("/记账 66.77 晚饭"))
-    asyncio.run(say(gw, "到现在我记录了几笔账单？"))
+    asyncio.run(gw.command("/记账 23.4 中饭"))
+    asyncio.run(gw.command("/记账 41.6 晚饭"))
+    asyncio.run(say(gw, "账本里一共有多少笔了？"))
     tool_msg = [m for m in gw.main_agent().session.messages() if m.get("role") == "tool"][0]
     assert "总共 2 笔" in tool_msg["content"]
     asyncio.run(say(gw, "刚才那笔记错了，撤销掉"))

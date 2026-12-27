@@ -16,9 +16,9 @@ from myagent.extensions.learning.prereqs import order_by_teaching
 from myagent.extensions.learning.spots import commit_spot_preview, list_spot_candidates, propose_spot
 
 START = datetime(2026, 12, 23, 10, 0)          # 周三
-ASK = "规划一条学习Redis的路径，一天时间学完，达到实习面试的程度"
+ASK = "帮我排一条Redis的学习路线，一天学完，够做课程设计就行"
 NAMES = ["Redis 数据结构", "RDB 与 AOF 持久化", "过期与淘汰策略", "缓存穿透与雪崩", "主从与哨兵", "分布式锁"]
-REPLY = {"topic": "Redis 基础", "outcome": "实习面试", "steps": [{"name": n, "focus": f"讲清 {n}", "requires": []} for n in NAMES],
+REPLY = {"topic": "Redis 基础", "outcome": "课程设计", "steps": [{"name": n, "focus": f"讲清 {n}", "requires": []} for n in NAMES],
          "dropped": ["Redis Cluster"]}
 
 
@@ -39,7 +39,7 @@ def _sid(store, title):
     ("我想学 RLHF", None), ("每天 1 小时学 Redis", None), ("一天学两小时 Redis", None), ("学两周了还没懂 Raft", None),
     ("每周三学 Redis", None), ("前两天学了 PPO，想接着学 RLHF", None), ("第一周学什么", None), ("HTTP 1/2 的区别", None),
     ("今天听说了 Raft，想学", None),
-    ("一天时间学完基础知识，但我不是今天学，想学的时候再花一天时间学", None), ("需要一天学完。现在不开始，不设截止日期", None),
+    ("一天学完基础，不过不是今天开始，想学的时候再拿一天来学", None), ("需要一天学完。现在不开始，不设截止日期", None),
     ("以后再学，大概两周", None), ("明天开始，三天学完", (12, 26)), ("下周一开始，三天学完", (12, 30)), ("不是今天学，下周五前学完", (1, 1)),
     ("今天学完 Redis，先不学 Cluster", (12, 23)),
 ])
@@ -67,7 +67,7 @@ def test_empty_library_gets_real_steps_and_placeholders(tmp_path):
     assert p["dropped"] == ["事务与 Lua 脚本", "Redis Cluster"]
     assert p["goal"] == "Redis 基础" and p["deadline"] == "2026-12-23"
     md = p["markdown"]
-    assert "学到：实习面试" in md and "12-23（今天）" in md and "没排进去" in md and "讲清 分布式锁" in md
+    assert "学到：课程设计" in md and "12-23（今天）" in md and "没排进去" in md and "讲清 分布式锁" in md
     assert [a["value"]["action"] for a in p["card"]["elements"][1]["actions"]] == ["accept", "accept_plain", "discard"]
     assert store.db.execute("SELECT COUNT(*) FROM spots").fetchone()[0] == 0
 
@@ -92,7 +92,7 @@ def test_empty_library_gets_real_steps_and_placeholders(tmp_path):
     assert len(paths.path_states(store, clock, task)) == 6               # 路径在用，夜间不清
 
 
-LATER = "规划一条学习Redis的路径，一天时间学完基础知识，达到实习面试程度，但我不是今天学，想学的时候再花一天时间学"
+LATER = "帮我排一条Redis的学习路线，一天学完基础，够做课程设计就行，不过不是今天开始，想学的时候再拿一天来学"
 
 
 def test_later_keeps_the_amount_but_sets_no_deadline(tmp_path):

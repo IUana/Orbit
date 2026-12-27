@@ -162,7 +162,7 @@ def test_expiry_problem_does_not_break_the_conversation(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("text, plain", [
     ("记账 20 中饭", True), ("记帐 8 中饭", True), ("记账 11.5 中饭，18.2 晚饭", True), ("记账买伞60元，修车25.5元", True), ("记一笔账 20 打车", True),
-    ("我这个月记了多少账？", False), ("记账 45 买课本，归到学习", False), ("记账 30 礼物，邻居生日是哪天", False), ("记账", False),
+    ("这个月的账记全了吗？", False), ("记账 45 买课本，归到学习", False), ("记账 30 礼物，邻居生日是哪天", False), ("记账", False),
     ("明天提醒我记账 20", False), ("记账 5 早饭\n再帮我看看 Redis 学到哪了", False), ("用户 20 中饭", False)])
 def test_what_counts_as_just_an_entry(text, plain):
     assert is_entry(text) is plain

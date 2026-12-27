@@ -155,30 +155,30 @@ def test_read_note_handles_spaces_in_names_and_points_to_the_right_file(tmp_path
     from myagent.personal.ptools import make_note_tools
     from myagent.tools import ToolError
     learn, vault = tmp_path / "Learn", tmp_path / "Obsidian Vault"
-    name = "Personal Agent 的定义、成熟标准与改进方向.md"
+    name = "Photo Album 的整理、备份与命名办法.md"
     (learn / "周 报").mkdir(parents=True)
     vault.mkdir()
-    (learn / name).write_text("五个层次", encoding="utf-8")
+    (learn / name).write_text("先按年份分", encoding="utf-8")
     (learn / "周 报" / "12 月、第 4 周.md").write_text("周报", encoding="utf-8")
     (learn / "无关的笔记.md").write_text("x", encoding="utf-8")
     (vault / "Tool use.canvas").write_text("{}", encoding="utf-8")
     tools = {t.name: t for t in make_note_tools([learn, vault], learn / "agent-notes")}
     read = tools["read_note"].run
     for path in (str(learn / name), name):
-        assert read(path=path) == "五个层次"
+        assert read(path=path) == "先按年份分"
     assert read(path="周 报/12 月、第 4 周.md") == "周报"
 
     def hint(path):
         with pytest.raises(ToolError) as e:
             read(path=path)
         return str(e.value)
-    for path in (str(learn / "Personal Agent" / "定义、成熟标准与改进方向.md"), "Personal Agent/的定义、成熟标准与改进方向.md",
+    for path in (str(learn / "Photo Album" / "整理、备份与命名办法.md"), "Photo Album/的整理、备份与命名办法.md",
                  str(tmp_path / "别处" / name)):                       # 抄成子目录、漏字、目录写错
         said = hint(path)
         assert str(learn / name) in said and "不是目录分隔符" in said and "无关" not in said
     assert "Tool use.canvas" in hint("Tool_use.canvas")
     assert "名字相近" not in hint("完全没有这回事.md")
-    out = tools["write_note"].run(path="agent-notes/Personal Agent 的定义.md", content="新的一篇")       # 写新文件不受影响
+    out = tools["write_note"].run(path="agent-notes/Photo Album 的整理.md", content="新的一篇")       # 写新文件不受影响
     assert "已追加到" in out
 
 

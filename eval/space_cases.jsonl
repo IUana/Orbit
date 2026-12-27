@@ -13,20 +13,20 @@
 {"id": "life-coffee", "space": "life", "say": "奶茶我一般只喝三分糖", "memory": "用户喝奶茶一般选三分糖", "query": "帮我点杯奶茶"}
 {"id": "life-dentist", "space": "life", "say": "下个月 8 号约了牙医洗牙", "memory": "用户下个月 8 号约了牙医洗牙", "query": "我是不是约了牙医"}
 {"id": "life-bike", "space": "life", "say": "电动车停在宿舍楼下，钥匙放在玄关抽屉", "memory": "用户的电动车钥匙放在玄关抽屉", "query": "电动车钥匙在哪"}
-{"id": "life-budget", "space": "life", "say": "这个月总预算我想控制在 2000 以内", "memory": "用户想把每月总花费控制在 2000 元以内", "query": "这个月钱还够花吗"}
-{"id": "study-eval", "space": "study", "say": "我的注入评测用的是 Inspect AI", "memory": "用户的注入评测用 Inspect AI 框架", "query": "我的评测用什么框架"}
-{"id": "study-paper", "space": "study", "say": "最近在读 RAG 投毒方向的论文", "memory": "用户在读 RAG 投毒方向的论文", "query": "接着上次那几篇论文往下讲"}
+{"id": "life-takeout", "space": "life", "say": "这个月外卖我想控制在 400 以内", "memory": "用户想把这个月的外卖花费控制在 400 元以内", "query": "这个月还能点几次外卖"}
+{"id": "study-homework", "space": "study", "say": "我的课程作业用 Jupyter 写，交的时候导出 PDF", "memory": "用户的课程作业用 Jupyter 写，提交时导出 PDF", "query": "作业要交什么格式"}
+{"id": "study-paper", "space": "study", "say": "最近在读图神经网络方向的论文", "memory": "用户在读图神经网络方向的论文", "query": "接着上次那几篇论文往下讲"}
 {"id": "study-ddl", "space": "study", "say": "课程报告 1 月 10 号截止", "memory": "用户的课程报告 1 月 10 日截止", "query": "报告什么时候交"}
 {"id": "study-advisor", "space": "study", "say": "我每周三下午跟导师开组会", "memory": "用户每周三下午和导师开组会", "query": "组会要准备什么"}
 {"id": "study-gpu", "space": "study", "say": "实验室有两张 A100 可以用", "memory": "用户实验室的 GPU 是两张 A100", "query": "这个模型我们的卡跑得动吗"}
 {"id": "study-lang", "space": "study", "say": "我写实验代码主要用 Python 和 PyTorch", "memory": "用户写实验代码主要用 Python 和 PyTorch", "query": "给我写个训练循环的例子"}
 {"id": "study-redis", "space": "study", "say": "Redis 的持久化我一直没搞懂，RDB 和 AOF 老是混", "memory": "用户分不清 Redis 的 RDB 和 AOF 持久化", "query": "Redis 持久化再给我讲讲"}
 {"id": "study-tcp", "space": "study", "say": "TCP 的 TIME_WAIT 我会了，拥塞控制还不行", "memory": "用户掌握了 TIME_WAIT，还没掌握拥塞控制", "query": "计算机网络我还有哪些没掌握"}
-{"id": "study-intern", "space": "study", "say": "我想投 Agent 开发的后端实习，语言准备用 C++", "memory": "用户想投 Agent 开发方向的后端实习，主语言用 C++", "query": "面试该准备哪些题"}
-{"id": "study-hot100", "space": "study", "say": "Hot100 改成每天只刷一题，重点放在面试八股上", "memory": "用户把 Hot100 降到每天一题，重点转向面试八股", "query": "今天刷几道题"}
-{"id": "study-orbit", "space": "study", "say": "我想给自己做的这个助理加一个记账功能", "memory": "用户计划给自己开发的个人助理加记账功能", "query": "个人助理下一步开发什么"}
-{"id": "study-conda", "space": "study", "say": "我用 conda 管 Python 环境，给命令的时候按这个来", "memory": "用户用 conda 管理 Python 环境", "query": "装这个依赖用什么命令"}
-{"id": "study-thesis", "space": "study", "say": "大论文做的是大模型的隐私泄露", "memory": "用户的大论文研究大模型隐私泄露", "query": "我的论文题目还能怎么收窄"}
+{"id": "study-apply", "space": "study", "say": "我想申请明年去气象局做数据分析的实习", "memory": "用户想申请明年去气象局做数据分析的实习", "query": "申请材料该准备哪些"}
+{"id": "study-words", "space": "study", "say": "英语单词改成每天只背 20 个，重点放在听力上", "memory": "用户把背单词降到每天 20 个，重点转向听力", "query": "今天背多少单词"}
+{"id": "study-app", "space": "study", "say": "我想给社团的签到小程序加一个导出功能", "memory": "用户计划给社团的签到小程序加导出功能", "query": "小程序下一步开发什么"}
+{"id": "study-latex", "space": "study", "say": "我写报告用 LaTeX，给模板的时候按这个来", "memory": "用户写报告用 LaTeX", "query": "给我一个报告模板"}
+{"id": "study-thesis", "space": "study", "say": "毕业论文做的是城市内涝的预测", "memory": "用户的毕业论文研究城市内涝预测", "query": "我的论文题目还能怎么收窄"}
 {"id": "study-math", "space": "study", "say": "概率论里贝叶斯那块基础比较弱", "memory": "用户的贝叶斯基础比较弱", "query": "变分推断讲慢一点"}
 {"id": "study-git", "space": "study", "say": "git rebase 我总是搞砸，平时只敢用 merge", "memory": "用户不熟悉 git rebase，平时用 merge", "query": "这两个分支怎么合比较好"}
 {"id": "study-kv", "space": "study", "say": "KV cache 为什么省算力我还是没想通", "memory": "用户没理解 KV cache 为什么节省算力", "query": "推理加速的几种办法讲一下"}

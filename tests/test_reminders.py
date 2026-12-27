@@ -81,14 +81,14 @@ def test_agent_job_falls_back_to_prompt_when_model_fails():
     async def scenario(gw, llm, clock, channels):
         _only_user_jobs(gw)
         clock.set(datetime(2026, 12, 9, 20, 0))
-        _tool(gw, "cron_add", name="Hot100", prompt="读 hot100-plan.md，提醒今天的两题", kind="daily", at="21:00")
+        _tool(gw, "cron_add", name="背单词", prompt="读 words-plan.md，提醒今天的两组", kind="daily", at="21:00")
         llm.script[:] = [boom]
         clock.set(datetime(2026, 12, 9, 21, 0))
         await gw.scheduler.tick()
         await _drain(gw)
         msg = channels["fake"].sent[-1]
-        assert "Hot100" in msg and "模型调用失败" in msg and "hot100-plan.md" in msg
-        assert gw.memory.store.reminder_rows(status="sent")[0]["name"] == "Hot100"
+        assert "背单词" in msg and "模型调用失败" in msg and "words-plan.md" in msg
+        assert gw.memory.store.reminder_rows(status="sent")[0]["name"] == "背单词"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, llm, _, clock, channels = make_gateway(tmp, [])
         asyncio.run(scenario(gw, llm, clock, channels))
@@ -130,7 +130,7 @@ def test_promotional_deadlines_are_ignored_and_quota_block_logs_once(caplog):
     async def scenario(gw, memory, clock, channels):
         clock.set(datetime(2026, 12, 9, 8, 0))
         now = clock.time()
-        memory.store.add_reminder("mail:1", "宝可梦通知：订阅套餐将于1天内到期，请及时续费", now + 3600, "mail:1")
+        memory.store.add_reminder("mail:1", "视频网站通知：会员还有 2 天过期，现在续费立减", now + 3600, "mail:1")
         memory.store.add_reminder("mail:2", "导师要求周四前交开题报告", now + 7200, "mail:2")
         memory.store.add_reminder("mail:3", "课程平台：作业 3 明早截止", now + 7200, "mail:3")
         assert await gw.delivery.fixed("morning", "早报正文", [])
@@ -198,7 +198,7 @@ def test_existing_jobs_get_logged_on_startup():
 
 
 def test_is_promotional():
-    assert is_promotional("订阅套餐将于1天内到期，请及时续费")
+    assert is_promotional("会员还有 2 天过期，现在续费立减")
     assert is_promotional("任何内容", "promotion")
     assert not is_promotional("导师要求周四前交开题报告", "study")
 

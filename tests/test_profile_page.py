@@ -26,16 +26,16 @@ def _at(day, hhmm):
 
 
 def test_gist_only_cuts_never_rewrites():
-    g = pv.gist("用户是 AI Security 方向研究生（2026-11-02 告知学生身份），主要写 Python。")
-    assert g == {"text": "是 AI Security 方向研究生", "date": "2026-11-02", "setup": False}
-    assert pv.gist("- 2026-12-12 起重心移到面试八股，目标岗位后端")["text"] == "重心移到面试八股"
-    assert pv.gist("2026-11-22 用户自述：近期研究聚焦 PII。其他")["text"] == "近期研究聚焦 PII"
+    g = pv.gist("用户是 GIS 方向研究生（2026-11-05 告知学生身份），主要写 Python。")
+    assert g == {"text": "是 GIS 方向研究生", "date": "2026-11-05", "setup": False}
+    assert pv.gist("- 2026-12-10 起重心移到毕业展览，先定展板尺寸")["text"] == "重心移到毕业展览"
+    assert pv.gist("2026-11-20 用户自述：近期研究聚焦公交客流。其他")["text"] == "近期研究聚焦公交客流"
     assert pv.gist("用户的代码在 C:\\Data\\X，用 git")["setup"] and pv.gist("PA_HOME 指向别处")["setup"]
     assert pv.gist("用户体验优先于性能")["text"] == "用户体验优先于性能"
-    assert pv.gist("用户的语言分工：**后端用 `C++`**，前端另说")["text"] == "语言分工：后端用 C++"
+    assert pv.gist("用户的工具分工：**制图用 `QGIS`**，排版另说")["text"] == "工具分工：制图用 QGIS"
     long = "讲" * 80
     assert pv.gist(long)["text"] == "讲" * pv.GIST_MAX + "…"
-    assert pv.gist("用户设置了每月总预算 2000 元（仅总预算，无分类上限）")["text"] == "设置了每月总预算 2000 元"
+    assert pv.gist("用户设置了每周买菜预算 150 元（仅总额，不分品类）")["text"] == "设置了每周买菜预算 150 元"
     for line in ("用户", "，", "（2026-12-01）", "x"):                   # 截空了也要有东西显示
         assert pv.gist(line)["text"]
 

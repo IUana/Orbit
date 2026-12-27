@@ -20,21 +20,21 @@ def test_profile_crud_commands_and_guard(tmp_path):
     assert "（空）" in out
 
     # 追加（自动附日期 + 支持简写 p / f）
-    r1 = asyncio.run(gw.command("/profile add p 身份：AI Security 方向研究生"))
+    r1 = asyncio.run(gw.command("/profile add p 身份：城市规划方向研究生"))
     assert "user_profile 第 1 条" in r1
     r2 = asyncio.run(gw.command("/profile add f 推进 Personal Agent 联调"))
     assert "current_focus 第 1 条" in r2
     assert not is_profile_empty(memory.store)
 
     shown = asyncio.run(gw.command("/profile show"))
-    assert "1. 身份：AI Security 方向研究生（2026-10-25）" in shown
+    assert "1. 身份：城市规划方向研究生（2026-10-25）" in shown
     assert "1. 推进 Personal Agent 联调（2026-10-25）" in shown
 
     # 按行号原地替换
     r_edit = asyncio.run(gw.command("/profile edit p 1 偏好：结论先行，中文交流保留英文术语"))
     assert "已更新 user_profile 第 1 条" in r_edit
     assert "偏好：结论先行" in memory.store.block("user_profile")["value"]
-    assert "AI Security" not in memory.store.block("user_profile")["value"]
+    assert "城市规划" not in memory.store.block("user_profile")["value"]
 
     # 黑名单硬拦截（不提供 --force，不落库且脱敏记录）
     bad_sk = "sk-" + "ProfileSecretTest999999"
@@ -80,7 +80,7 @@ def test_profile_init_four_step_onboarding_and_confirm(tmp_path):
         assert bad_sk not in str(memory.store.kv_get("active_profile_init"))
 
         # 正常回答第 1–3 题，第 4 题跳过
-        await gw.handle(Inbound("fake", "AI Security 研究生，Windows + conda"))
+        await gw.handle(Inbound("fake", "城市规划研究生，Mac + Word"))
         assert "冷启动 2/4" in ch.replies[-1]
         await gw.handle(Inbound("fake", "中文交流保留英文，结论先行"))
         assert "冷启动 3/4" in ch.replies[-1]
@@ -102,12 +102,12 @@ def test_profile_init_four_step_onboarding_and_confirm(tmp_path):
     asyncio.run(run())
     up = memory.store.block("user_profile")["value"]
     cf = memory.store.block("current_focus")["value"]
-    assert "AI Security 研究生，Windows + conda" in up
+    assert "城市规划研究生，Mac + Word" in up
     assert "中文交流保留英文，结论先行" in up
     assert "完成 Personal Agent W1 联调" in cf
     # 验证主 LLM 看到的 system prompt 包含更新后的画像
     sys_prompt = llm.seen[0][0]["content"]
-    assert "AI Security 研究生，Windows + conda" in sys_prompt
+    assert "城市规划研究生，Mac + Word" in sys_prompt
     assert "完成 Personal Agent W1 联调" in sys_prompt
 
 
@@ -120,7 +120,7 @@ def test_profile_import_seed_preview_apply_and_security(tmp_path):
         "# 我的个人画像种子\n"
         "<!-- 注释行应被忽略 -->\n\n"
         "## user_profile\n"
-        "- 身份：AI Security 研究生\n"
+        "- 身份：城市规划研究生\n"
         "- 偏好：回复简洁，技术词保留英文\n\n"
         "## current_focus\n"
         "1. 推进 W2 早报与隔离分读器\n",
@@ -133,7 +133,7 @@ def test_profile_import_seed_preview_apply_and_security(tmp_path):
     assert is_profile_empty(memory.store)
     confirm_msg = asyncio.run(gw.command("/profile confirm"))
     assert "画像已写入" in confirm_msg
-    assert "AI Security 研究生" in memory.store.block("user_profile")["value"]
+    assert "城市规划研究生" in memory.store.block("user_profile")["value"]
     assert "推进 W2 早报与隔离分读器" in memory.store.block("current_focus")["value"]
 
     # --reset --apply 一步覆盖

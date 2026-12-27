@@ -212,8 +212,8 @@ def test_startup_catch_up_does_not_block_inbox(tmp_path):
         gw.jobs.catch_up = slow_catch_up
         task = asyncio.create_task(gw.run_forever())
         await asyncio.wait_for(started.wait(), 5)
-        reply, _ = await asyncio.wait_for(run_once(home, "/记账 15.5 午饭"), 5)
-        assert "已记账" in reply and "15.50" in reply
+        reply, _ = await asyncio.wait_for(run_once(home, "/记账 21.5 午饭"), 5)
+        assert "已记账" in reply and "21.50" in reply
         await shutdown(gw, task)
     asyncio.run(main())
 
@@ -230,7 +230,7 @@ def test_queued_command_from_closed_connection_runs_and_gateway_survives(tmp_pat
             return await real_command(text, channel=channel)
         gw.command = slow_command
         c = await connect(home, client="tui")
-        await c.send({"type": "input", "text": "/记账 15.5 午饭"})
+        await c.send({"type": "input", "text": "/记账 21.5 午饭"})
         await asyncio.sleep(0.1)
         await c.close()
         await asyncio.sleep(0.1)
@@ -239,7 +239,7 @@ def test_queued_command_from_closed_connection_runs_and_gateway_survives(tmp_pat
         await asyncio.sleep(0.2)
         assert not task.done()                                    # 网关还活着
         row = gw.memory.store.db.execute("SELECT amount, note FROM ledger").fetchone()
-        assert (row["amount"], row["note"]) == (15.5, "午饭")     # 命令照常执行了
+        assert (row["amount"], row["note"]) == (21.5, "午饭")     # 命令照常执行了
         gw.command = real_command
         reply, _ = await run_once(home, "/remind")
         assert reply and "可用命令" not in reply

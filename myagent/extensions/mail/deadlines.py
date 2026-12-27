@@ -5,7 +5,7 @@
 import re
 from datetime import datetime
 
-# 推销 / 续费类邮件不该占紧急提醒（12-09：一封宝可梦订阅续费邮件占掉了当天第 2 条）
+# 推销 / 续费类邮件不该占紧急提醒（有过一封订阅续费邮件占掉了当天第 2 条）
 _PROMO = re.compile(r"续费|订阅|套餐|会员|促销|优惠|折扣|限时|特价|广告|退订|领取|抽奖|unsubscribe|promotion|"
                     r"\bsale\b|\brenew", re.I)
 PROMO_CATEGORIES = {"promotion", "marketing", "advertisement", "ad", "newsletter", "推广", "营销", "广告", "促销"}
