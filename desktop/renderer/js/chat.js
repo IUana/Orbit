@@ -4,6 +4,7 @@ import { parts } from './extensions.js';
 import { label, on, request, send, sourceLabel, state, verb } from './gw.js';
 import { parse, render } from './markdown.js';
 import { focusMemory } from './memory.js';
+import { Busy } from './busy.js';
 import { EMPTY, PLACEHOLDER, chips, homeItems, itemButton, onHome, sideCounts } from './home.js';
 
 const list = $('#messages');
@@ -14,6 +15,7 @@ const pendingBar = $('#pending');
 const archiveBar = $('#archive-bar');
 
 let running = false;
+const busy = new Busy();    // 任务还在跑时又发的消息：等你选的那条、排着队的几条
 let turn = null;            // 正在进行的这一轮：{ el, status, tools: [], bubble, text }
 let oldest = null;          // 已加载历史里最早一条的下标（上翻用）
 let more = false;
@@ -98,9 +100,10 @@ function refRow(it) {
     h('button', { class: 'link', text: '在记忆页看', onclick: () => focusMemory(it) }));
 }
 
-function proactiveBubble(text, source, via) {       // via：已经发到这个渠道了，这里是副本
+function proactiveBubble(text, source, via, missed) {       // via：已经发到这个渠道了，这里是副本；missed：那个渠道没发出去，先在这里弹
+  const where = via ? `${label(via) || via}已发` : missed ? `${label(missed) || missed}没发出去，先在这里提醒你` : '';
   const b = h('div', { class: 'bubble ai proactive' },
-    h('div', { class: 'label' }, icon('bell', 13), sourceLabel(source), via ? h('span', { class: 'muted', text: ` · ${label(via) || via}已发` }) : null));
+    h('div', { class: 'label' }, icon('bell', 13), sourceLabel(source), where ? h('span', { class: 'muted', text: ` · ${where}` }) : null));
   b.append(md(text));
   b.append(...parts('message').map((p) => p.button({ text, source })).filter(Boolean));        // 扩展在自己那几条消息下面放的按钮
   return h('div', { class: 'row ai' }, b);
@@ -322,10 +325,15 @@ on('tool_progress', (msg) => {
   setStatus(turn, `${msg.text || ''}${p === null ? '' : ` · ${p}%`}`, p);
 });
 on('input_returned', (msg) => {        // 中断时还没得到回应的插话：放回输入框，不覆盖正在打的草稿
-  const back = (msg.texts || []).join('\n');
-  if (!back) return;
-  input.value = input.value ? `${back}\n${input.value}` : back;
-  autosize();
+  busy.returned(msg.texts || []);
+  putBack(msg.texts || []);
+});
+on('queued', (msg) => { busy.queued = msg.texts || []; renderBusy(); });
+on('turn_started', (msg) => {          // 排队的那条轮到了：这时才显示成用户消息，对话区的先后才和实际一致
+  const text = busy.started(msg.id);
+  if (text !== undefined) said(text);
+  setRunning(true);
+  ensureTurn();
 });
 on('interim', (msg) => {
   const t = ensureTurn();
@@ -343,6 +351,7 @@ on('reply', (msg) => {
   finalize(msg.text || '');
   endTurn();
   setRunning(false);
+  settleChoice((msg.text || '').startsWith('[已停止]'));
 });
 on('refs', (msg) => {
   if (viewing || !msg.count) return;
@@ -358,14 +367,23 @@ on('error', (msg) => {
   endTurn();
   sys(msg.text || '出错了', true);
   setRunning(false);
+  settleChoice(true);
 });
 on('compaction', () => sys('对话有点长了，正在把前面的内容压缩成摘要…'));
-on('proactive', (msg) => addLive(proactiveBubble(msg.text || '', msg.source, msg.via)));
+on('proactive', (msg) => addLive(proactiveBubble(msg.text || '', msg.source, msg.via, msg.missed)));
 on('relay', (msg) => {
   if (msg.role === 'user') addLive(userBubble(msg.text || '', msg.via));
   else addLive(assistantBubble(msg.text || '', { via: msg.via, error: (msg.text || '').startsWith('[出错了]') }));
 });
-on('bye', () => { sys('网关关闭了连接。', true); setRunning(false); });
+on('bye', () => { sys('网关关闭了连接。', true); endTurn(); setRunning(false); });
+on('connection', (st) => {             // 排队的消息只在网关内存里，断开就没了：放回输入框，别让它们悄悄消失
+  if (st.state === 'connected') return;
+  if (running) { endTurn(); setRunning(false); }                    // 网关被直接结束时没有 bye，不收尾就会一直以为任务还在跑
+  const lost = busy.lost();
+  if (!lost.length) return;
+  putBack(lost);
+  sys('和网关断开了，还没处理的消息放回输入框了。');
+});
 
 // ---------- 对话内卡片（建议、预览、撤销）----------
 const cards = new Map();
@@ -464,26 +482,95 @@ function autosize() {
 }
 input.addEventListener('input', () => { autosize(); slashHint(); if (!input.value.trim()) $('#about').hidden = true; });
 
-export function submit(text) {
-  text = (text ?? input.value).trim();
-  if (!text || viewing) return;
-  if (running && !text.startsWith('/')) { sys('上一条还在处理，等它结束再发（斜杠命令不受影响）'); return; }
-  if (!state.connected) { sys('还没连上网关', true); return; }
+function said(text) {
   list.querySelector('.welcome')?.remove();
   state.lastInput = text;
   addLive(userBubble(text));
+}
+
+function clearInput() {
   input.value = '';
   $('#about').hidden = true;
   autosize();
   closeMenus();
-  if (!text.startsWith('/')) { setRunning(true); ensureTurn(); }
-  send({ type: 'input', text }).catch((err) => { sys(err.message, true); setRunning(false); });
+}
+
+function putBack(texts) {              // 放回输入框，不覆盖正在打的草稿
+  const back = texts.filter(Boolean).join('\n');
+  if (back) input.value = input.value ? `${back}\n${input.value}` : back;
+  autosize();
+  renderBusy();
+}
+
+const canChoose = () => state.features.includes('if_busy');        // 网关还没重启、不认识这个选项时，照旧等上一条结束
+
+export function submit(text) {
+  const typed = text === undefined;
+  text = (text ?? input.value).trim();
+  if (!text || viewing) return;
+  const command = text.startsWith('/');
+  if (running && !command && !canChoose()) { sys('上一条还在处理，等它结束再发（斜杠命令不受影响）'); return; }
+  if (!state.connected) { sys('还没连上网关', true); return; }
+  if (running && !command) {           // 和 TUI 一样，先选打断还是排队（D82、D86）
+    busy.ask(text);
+    if (typed) clearInput();
+    renderBusy();
+    return;
+  }
+  said(text);
+  clearInput();
+  if (!command) { setRunning(true); ensureTurn(); }
+  // 平时也说明“忙的话就排队”：万一这一刻网关其实在忙，宁可排队也不要悄悄插进正在跑的那一轮
+  send(canChoose() ? busy.message(text, 'queue') : { type: 'input', text }).catch((err) => { sys(err.message, true); setRunning(false); });
+}
+
+// ---------- 任务还在跑时又发了一条：排队还是打断 ----------
+function pick(mode) {
+  const text = busy.take();
+  renderBusy();
+  if (!text) return;
+  send(busy.message(text, mode, true)).catch((err) => { busy.returned([text]); putBack([text]); sys(err.message, true); });
+  input.focus();
+}
+
+function cancelChoice() { putBack([busy.take()]); input.focus(); }
+
+// 还没选，这一轮就结束了。正常跑完：两种选法结果一样，直接发；停下或出错的，用户可能改主意了，放回输入框
+function settleChoice(stopped) {
+  if (!busy.choice) return;
+  if (stopped) { cancelChoice(); return; }
+  if (busy.queued.length) { pick('queue'); return; }                // 前面还有排着的：照样等轮到
+  const text = busy.take();
+  renderBusy();
+  said(text);
+  setRunning(true);
+  ensureTurn();
+  send(busy.message(text, 'queue')).catch((err) => { sys(err.message, true); setRunning(false); });
+}
+
+function renderBusy() {
+  const ask = $('#busy-choice');
+  ask.hidden = !busy.choice;
+  if (busy.choice) {
+    ask.replaceChildren(
+      h('div', { class: 'what', text: '任务还在跑，这条怎么办？' }),
+      h('div', { class: 'said', text: busy.choice }),
+      h('div', { class: 'row-actions' },
+        h('button', { class: 'btn small primary', type: 'button', text: '排到下一轮', title: '等当前任务结束再处理', onclick: () => pick('queue') }),
+        h('button', { class: 'btn small', type: 'button', text: '打断当前任务', title: '停下正在做的，马上处理这条', onclick: () => pick('interrupt') }),
+        h('button', { class: 'btn small ghost', type: 'button', text: '放回输入框', onclick: cancelChoice }),
+        h('span', { class: 'muted small', text: 'Enter 排队 · Esc 放回' })));
+  }
+  const waiting = $('#queued');
+  waiting.hidden = !busy.queued.length;
+  waiting.replaceChildren(...busy.queued.map((t) => h('div', { text: `排到下一轮：${t}` })));
 }
 
 $('#composer').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (running && !input.value.trim()) { send({ type: 'stop' }).catch(() => {}); return; }
-  submit();
+  if (input.value.trim() || !running) { submit(); return; }
+  if (busy.choice && !e.submitter) { pick('queue'); return; }       // 空着按 Enter 是选默认那项；点停止按钮才是停
+  send({ type: 'stop' }).catch(() => {});
 });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -492,6 +579,7 @@ input.addEventListener('keydown', (e) => {
     if (pick) { pick.click(); return; }
     $('#composer').requestSubmit();
   } else if (e.key === 'Escape') {
+    if (busy.choice && plusMenu.hidden && slashPop.hidden) cancelChoice();
     closeMenus();
   } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !$('#slash-pop').hidden) {
     e.preventDefault();

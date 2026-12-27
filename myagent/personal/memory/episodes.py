@@ -41,7 +41,7 @@ def chunks(transcript: list[dict]) -> list[list[dict]]:
 
 
 async def build_episodes(llm, store, embedder, *, transcript, source) -> list[int]:
-    ids = []
+    ready, ids = [], []           # 全部整理完再写：中途断网时一条都不写，下次重做才不会重复
     for part in chunks(transcript):
         text = "\n".join(f"[{fmt_time(m['ts'])}] {'用户' if m['role'] == 'user' else '助手'}: {m['text'][:1500]}"
                          for m in part)
@@ -52,7 +52,8 @@ async def build_episodes(llm, store, embedder, *, transcript, source) -> list[in
         eps = [e for e in parse_json(raw).get("episodes", []) if str(e.get("text", "")).strip()]
         if not eps:
             continue
-        vecs = await embedder.embed([e["text"] for e in eps])
+        ready.append((part, eps, await embedder.embed([e["text"] for e in eps])))
+    for part, eps, vecs in ready:
         for e, v in zip(eps, vecs):
             blocked = store.check_write(e["text"])
             if blocked:

@@ -34,6 +34,7 @@ class ReminderBook:
         """启动时给已有的用户任务补一条 scheduled（升级前建的任务、重启后重新排期的任务）。"""
         if not self.enabled:
             return
+        self.store.reminder_give_up_interrupted()      # 上次正在发、重试还没完就关机了：当成没发出去，连上之后补报
         for job in self.scheduler.jobs.values():
             if not job.builtin and job.next_run:
                 self.store.reminder_schedule(job.id, job.name, job.handler, job_text(job), job.next_run)

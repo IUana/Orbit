@@ -4,6 +4,7 @@
 定时任务在各自的隔离会话里跑（cron/<job>.jsonl），只给只读工具（不变量 6）；有话要说才经 delivery 发出去。
 """
 import logging
+from datetime import timedelta
 from pathlib import Path
 
 from ..agent import Agent
@@ -18,6 +19,7 @@ from .scheduler import Job
 
 log = logging.getLogger("myagent.gateway")
 DAY_FREE_HOURS = 14.0          # 没有日历时，默认 8 点到 22 点都空着
+RESEND_WAITS = (5, 10, 20, 40, 60)     # 早晚报补发失败后隔几分钟再试；试完这几次就等下次启动，重写一份要调好几次模型
 
 HEARTBEAT_PROMPT = """现在是例行检查时间。对照 <scratch> 里的清单，结合核心记忆、知识点（kg_query）和学习目录，
 判断现在有没有值得主动告诉用户的事。"""
@@ -26,6 +28,8 @@ HEARTBEAT_PROMPT = """现在是例行检查时间。对照 <scratch> 里的清�
 class Jobs:
     def __init__(self, gw):
         self.gw, self.cfg, self.clock, self.store = gw, gw.cfg, gw.clock, gw.memory.store
+        self.writing: set[str] = set()               # 正在写的早晚报：定点、开机和补发可能撞在一起
+        self.tried: dict[tuple, tuple] = {}          # (日期, 早/晚) → (补发过几次, 最早什么时候再试)
 
     def register(self):
         start, end = self.cfg.quiet_hours
@@ -41,14 +45,19 @@ class Jobs:
         # 24 小时内的截止日 / 出发（第 3 条配额，不变量 5）。不调模型，安静时段不跑
         urgent = Job(name="urgent-check", prompt="", kind="every", minutes=60, active_hours=[end, start],
                      handler="urgent", builtin=True, quiet=True, id="urgent-check")
+        # 手机没收到的早晚报和提醒：连得上了就补（D86）。没欠着的时候什么都不做；安静时段不补，留给第二天
+        resend = Job(name="resend", prompt="", kind="every", minutes=5, active_hours=[end, start],
+                     handler="resend", builtin=True, quiet=True, id="resend")
         metrics = Job(name="metrics-weekly", prompt="", kind="weekly", at="03:50", days=[0],
                       handler="metrics_weekly", builtin=True, id="metrics-weekly")
         morning.enabled = self.cfg.morning_brief != "off"        # D71 ⑨：用户可以一句话关掉
         evening.enabled = self.cfg.evening_checkin != "off"
-        for job in (heartbeat, nightly, morning, evening, metrics, urgent):
+        for job in (heartbeat, nightly, morning, evening, metrics, urgent, resend):
             self.gw.add_builtin(job)
 
     async def on_due(self, job: Job):
+        if job.handler == "resend" and not (self.owed_briefs() or self.store.reminder_unreported_failures()):
+            return                     # 绝大多数时候：不留轨迹
         self.gw.spawn(self.run_logged(job), name=f"job:{job.id}")
 
     async def run_logged(self, job: Job):
@@ -62,7 +71,7 @@ class Jobs:
 
     async def run(self, job: Job, sp=None):
         own = {"maintenance": self.nightly, "morning_brief": self.morning, "evening_checkin": self.evening, "urgent": self.hourly,
-               "metrics_weekly": self.metrics_snapshot}
+               "resend": self.resend, "metrics_weekly": self.metrics_snapshot}
         if fn := own.get(job.handler) or self.gw.ext.job(job.id):
             await done(fn())
         elif job.handler == "reminder":   # 用户提醒：代码原样发送，不调模型（D56）
@@ -78,6 +87,7 @@ class Jobs:
     async def hourly(self):
         await self.urgent()
         await self._tell_stopped_extensions()
+        self.gw.redo_archives()
 
     async def _run_agent(self, job: Job, sp=None):
         """心跳和用户用自然语言定的任务：隔离会话里跑一轮只读 agent。"""
@@ -148,11 +158,15 @@ class Jobs:
     async def _brief(self, kind: str, compose, deliver: bool) -> dict | None:
         with self.gw.tracer.span("brief", kind, attrs={"deliver": deliver}):
             today = self.clock.now().strftime("%Y-%m-%d")
-            if deliver and self.store.get_brief(today, kind) is not None:
+            if deliver and (self.store.get_brief(today, kind) is not None or kind in self.writing):
                 return None
-            msg = await compose()
             if not deliver:
-                return msg
+                return await compose()
+            self.writing.add(kind)
+            try:
+                msg = await compose()
+            finally:
+                self.writing.discard(kind)
             if not await self.gw.delivery.fixed(kind, msg["text"], msg["items"], card=msg["card"], date_str=msg["date"]):
                 return None
             for fn in msg["sent"]:
@@ -181,6 +195,7 @@ class Jobs:
         except Exception:
             log.exception("catch_up failed on startup")
         await self._tell_stopped_extensions()
+        self.gw.redo_archives()
         try:   # 周一凌晨电脑没开也不丢快照：上一周的文件不存在就补写
             self.metrics_snapshot()
         except Exception:
@@ -189,16 +204,32 @@ class Jobs:
 
     async def catch_up(self) -> list[str]:
         """开机补发：仅检查今天已过预定时间且尚未发过的早报/晚间打卡，绝不补历史日期。"""
+        return [kind for kind in self.owed_briefs() if await getattr(self, kind)(deliver=True)]
+
+    def owed_briefs(self) -> list[str]:
+        """今天到点了还没发出去的早报、晚间打卡。关掉的不算（以前没看开关，关掉早报的人每次开机还会收到）。"""
         now = self.clock.now()
-        today = now.strftime("%Y-%m-%d")
-        hhmm = now.strftime("%H:%M")
-        sent: list[str] = []
-        if hhmm >= self.cfg.morning_brief_at and self.store.get_brief(today, "morning") is None:
-            if await self.morning(deliver=True):
-                sent.append("morning")
-        if hhmm >= self.cfg.evening_checkin_at and self.store.get_brief(today, "evening") is None:
-            if await self.evening(deliver=True):
-                sent.append("evening")
+        today, hhmm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+        due = {"morning": (self.cfg.morning_brief, self.cfg.morning_brief_at), "evening": (self.cfg.evening_checkin, self.cfg.evening_checkin_at)}
+        return [kind for kind, (on, at) in due.items() if on != "off" and hhmm >= at and self.store.get_brief(today, kind) is None]
+
+    async def resend(self) -> list[str]:
+        """手机连得上了就把欠着的补上（D86，12-27：断网 13 个小时，早报 07:31 没发出去，一直等到 12:13 重启网关才补发）。
+        先问渠道连不连得上：断网时不去写早报。提醒先发，它不用调模型，发不出去就说明渠道还没好。"""
+        ch = self.gw.push_channel()
+        if ch is None or (hasattr(ch, "reachable") and not await ch.reachable()):
+            return []
+        if self.store.reminder_unreported_failures() and not await self.gw.delivery.report_missed():
+            return []
+        now, sent = self.clock.now(), []
+        for kind in self.owed_briefs():
+            key = (now.strftime("%Y-%m-%d"), kind)
+            n, not_before = self.tried.get(key, (0, now))
+            if kind in self.writing or n >= len(RESEND_WAITS) or now < not_before:
+                continue
+            self.tried = {k: v for k, v in self.tried.items() if k[0] == key[0]} | {key: (n + 1, now + timedelta(minutes=RESEND_WAITS[n]))}
+            if await getattr(self, kind)(deliver=True):
+                sent.append(kind)
         return sent
 
     async def _tell_stopped_extensions(self):

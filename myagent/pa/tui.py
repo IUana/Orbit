@@ -229,7 +229,8 @@ class View:
         if t == "proactive":
             source = msg.get("source")
             title = self.names.get(source, "提醒" if source else "主动消息")
-            tag = f"（{self.where(msg.get('via'))}已发，这里是副本）" if msg.get("mirror") else ""
+            tag = (f"（{self.where(msg.get('via'))}已发，这里是副本）" if msg.get("mirror")
+                   else f"（{self.where(msg['missed'])}没发出去，先在这里提醒你）" if msg.get("missed") else "")
             self.remember(title, msg.get("text") or "")
             return [proactive_panel(msg.get("text") or "", f"{title}{tag}", th)]
         if t == "relay":       # D71：手机上的对话。TUI 和以前一样只提示开始了一轮，不镜像内容

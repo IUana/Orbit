@@ -147,6 +147,39 @@ def test_write_note_uses_same_paths_as_read_note_when_write_dir_is_inside_root(t
     assert not (learn / "other.md").exists() and not (tmp_path / "escape.md").exists()
 
 
+def test_read_note_handles_spaces_in_names_and_points_to_the_right_file(tmp_path):
+    """12-24 issue：文件名里有空格和顿号，模型抄路径时把空格写成了反斜杠。写对的路径一直读得到，写错时要指出是哪个文件。"""
+    import pytest
+    from myagent.personal.ptools import make_note_tools
+    from myagent.tools import ToolError
+    learn, vault = tmp_path / "Learn", tmp_path / "Obsidian Vault"
+    name = "Personal Agent 的定义、成熟标准与改进方向.md"
+    (learn / "周 报").mkdir(parents=True)
+    vault.mkdir()
+    (learn / name).write_text("五个层次", encoding="utf-8")
+    (learn / "周 报" / "12 月、第 4 周.md").write_text("周报", encoding="utf-8")
+    (learn / "无关的笔记.md").write_text("x", encoding="utf-8")
+    (vault / "Tool use.canvas").write_text("{}", encoding="utf-8")
+    tools = {t.name: t for t in make_note_tools([learn, vault], learn / "agent-notes")}
+    read = tools["read_note"].run
+    for path in (str(learn / name), name):
+        assert read(path=path) == "五个层次"
+    assert read(path="周 报/12 月、第 4 周.md") == "周报"
+
+    def hint(path):
+        with pytest.raises(ToolError) as e:
+            read(path=path)
+        return str(e.value)
+    for path in (str(learn / "Personal Agent" / "定义、成熟标准与改进方向.md"), "Personal Agent/的定义、成熟标准与改进方向.md",
+                 str(tmp_path / "别处" / name)):                       # 抄成子目录、漏字、目录写错
+        said = hint(path)
+        assert str(learn / name) in said and "不是目录分隔符" in said and "无关" not in said
+    assert "Tool use.canvas" in hint("Tool_use.canvas")
+    assert "名字相近" not in hint("完全没有这回事.md")
+    out = tools["write_note"].run(path="agent-notes/Personal Agent 的定义.md", content="新的一篇")       # 写新文件不受影响
+    assert "已追加到" in out
+
+
 def test_write_note_outside_write_dir_edits_a_fork_and_copy_back_needs_approval(tmp_path):
     """12-13 issue：Obsidian Vault 里的 Agent/Tool_use.canvas 能读不能写，agent 只好把整份 JSON 贴进聊天。
     现在 write_note 先复制到写入目录再改（原文件不动），note_copy_back 经审批存成同目录的 *_fork 文件。"""

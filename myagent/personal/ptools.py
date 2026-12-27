@@ -1,4 +1,5 @@
 """Personal Agent 自己的工具：学习目录（只读）、写笔记（要审批）。定时任务和提醒的工具在 reminders.py。"""
+import difflib
 import itertools
 import os
 import re
@@ -38,6 +39,34 @@ def walk_files(root: Path, *, keep: set[str] = frozenset()):
             yield Path(base) / name
 
 
+def _squash(name: str) -> str:
+    """只留文字和数字：空格、标点、目录分隔符抄错了，也能认出是同一个名字。"""
+    return re.sub(r"[\W_]+", "", name).lower()
+
+
+def near_names(path: str, roots: list[Path], limit: int = 3) -> list[Path]:
+    """名字和 path 最像的几个文件。为什么（12-24 issue）：文件叫“Personal Agent 的定义….md”，模型抄路径时把空格写成了反斜杠，
+    报错只说文件不存在，它就告诉用户是路径给错了。整条相对路径和只看文件名各比一次，取像的那个。"""
+    p = Path(path)
+    rel = next((p.relative_to(r) for r in roots if p.is_absolute() and p.is_relative_to(r)), Path(p.name) if p.is_absolute() else p)
+    wants = {_squash(str(rel.with_suffix(""))), _squash(p.stem)} - {""}
+    scored = []
+    for r in roots:
+        for f in walk_files(r):
+            if f.suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            names = {_squash(str(f.relative_to(r).with_suffix(""))), _squash(f.stem)} - {""}
+            best = 0.0
+            for m in (difflib.SequenceMatcher(None, "", n) for n in names):
+                for w in wants:
+                    m.set_seq1(w)
+                    if m.real_quick_ratio() > max(best, 0.7) and m.quick_ratio() > max(best, 0.7):
+                        best = max(best, m.ratio())
+            if best >= 0.7:
+                scored.append((-best, str(f), f))
+    return [f for *_, f in sorted(scored)[:limit]]
+
+
 def glob_regex(pattern: str) -> re.Pattern:
     """glob → 正则，匹配相对路径（/ 分隔，不分大小写）。`**/` 匹配任意层目录（含零层），`*` 不跨目录。"""
     pat, out, i = pattern.strip().replace("\\", "/"), "", 0
@@ -63,13 +92,21 @@ def glob_regex(pattern: str) -> re.Pattern:
 def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
     roots = [r.resolve() for r in roots]
 
-    def resolve(path: str) -> Path:
+    def find(path: str) -> Path | None:
         p = Path(path)
         candidates = [p.resolve()] if p.is_absolute() else [(r / path).resolve() for r in roots]
         for c in candidates:
             if any(c.is_relative_to(r) for r in roots) and c.is_file():
                 return c
-        raise ToolError(f"{path} 不在可读的学习目录里，或文件不存在。可读目录: {', '.join(map(str, roots))}")
+        return None
+
+    def resolve(path: str) -> Path:
+        if found := find(path):
+            return found
+        near = near_names(path, roots)
+        hint = ("\n名字相近的文件：\n" + "\n".join(f"- {f}" for f in near)
+                + "\n先核对是不是把路径抄错了（文件名里的空格不是目录分隔符），别直接说是用户给错了。") if near else ""
+        raise ToolError(f"{path} 不在可读的学习目录里，或文件不存在。可读目录: {', '.join(map(str, roots))}{hint}")
 
     def list_notes(pattern: str = "**/*.md") -> str:
         try:
@@ -109,7 +146,7 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
     tools = [
         Tool("list_notes", "列出学习目录里的文件（glob 模式，默认 **/*.md；node_modules、.git、dist 这类目录不列）。", params([], pattern="string"),
              list_notes, read_only=True),
-        Tool("read_note", "读学习目录里的一个文件（HTML 会转成纯文本）。", params(["path"], path="string",
+        Tool("read_note", "读学习目录里的一个文件（HTML 会转成纯文本）。path 照用户写的原样填：文件名里可能有空格和标点，不要拆成目录。", params(["path"], path="string",
              offset="integer", limit="integer"), read_note, read_only=True),
         Tool("search_notes", "在学习目录里按关键词搜索，返回 文件:行号: 内容。", params(["query"], query="string",
              limit="integer"), search_notes, read_only=True),
@@ -132,11 +169,8 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
 
         def outside_original(path: str) -> Path | None:
             """能读、但在写入目录外的已有文件（比如 Obsidian Vault 里用户自己画的 canvas）：不能直接改，只能改副本。"""
-            try:
-                orig = resolve(path)
-            except ToolError:
-                return None
-            return None if orig.is_relative_to(wdir) else orig
+            orig = find(path)
+            return None if orig is None or orig.is_relative_to(wdir) else orig
 
         def working_copy(orig: Path) -> Path:
             """副本按原文件所在学习目录和相对路径放，不同目录的同名文件不会撞。"""

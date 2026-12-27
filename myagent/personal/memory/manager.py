@@ -32,6 +32,15 @@ def _called_tools(events) -> set[str]:
     return names
 
 log = logging.getLogger("myagent.memory")
+OWED = "archive_owed"          # kv：还没整理成的旧会话 → 真的做了却没做成有几次
+GIVE_UP = 3                    # 模型总是答不成格式这类失败，这么多次就算了，不要每小时白花一次钱
+
+
+def _no_answer(e: BaseException) -> bool:
+    """模型根本没答上：断网、超时、余额不足、限流、服务出错。过一阵会好，也没花钱，不算次数。"""
+    status = getattr(e, "status_code", None) or 0
+    return (isinstance(e, (OSError, asyncio.TimeoutError)) or type(e).__name__ in ("APIConnectionError", "APITimeoutError")
+            or status in (401, 402, 403, 429) or status >= 500)
 
 
 class MemoryManager:
@@ -188,8 +197,38 @@ class MemoryManager:
         if "reflection" in self.layers and total >= self.reflect_threshold:
             self.spawn(self.reflect(), "reflection")
 
+    def archive_later(self, session):
+        """会话换掉之后在后台整理。先记一笔账，做完才划掉：当时断网、或者没做完就关机的，之后还能补（D86）。"""
+        name = session.path.name
+        if any(t.get_name() == f"archive:{name}" and not t.done() for t in self.tasks):
+            return
+        self.store.kv_set(OWED, {name: 0, **self.owed_archives()})
+
+        async def run():
+            try:
+                await self.archive(session)
+            except Exception as e:
+                owed = self.owed_archives()
+                tries = owed.get(name, 0) + (not _no_answer(e))
+                if tries >= GIVE_UP:
+                    log.warning("旧会话 %s 整理了 %d 次都没成，不再试了", name, tries)
+                    self.archive_done(name)
+                else:
+                    self.store.kv_set(OWED, {**owed, name: tries})
+                raise
+            self.archive_done(name)
+        self.spawn(run(), f"archive:{name}")
+
+    def archive_done(self, name: str):
+        self.store.kv_set(OWED, {k: v for k, v in self.owed_archives().items() if k != name})
+
+    def owed_archives(self) -> dict[str, int]:
+        """记账之前的版本没有这本账：第一次用时，从变更记录里找最近 7 天整理失败、到现在一条经历都没留下的。"""
+        owed = self.store.kv_get(OWED)
+        return owed if owed is not None else {name: 0 for name in self.store.failed_archives(self.clock.time() - 7 * 86400)}
+
     async def archive(self, session):
-        """会话重置时调用：先补完最后一段 facts，再生成 episodes。"""
+        """先补完最后一段 facts，再生成 episodes。"""
         await self.extract(session)
         transcript = session.transcript(skip=self.store.kv_get(f"not_memory:{session.path.name}", []))
         if not transcript or "episode" not in self.layers:

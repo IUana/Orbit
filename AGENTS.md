@@ -35,6 +35,7 @@
 - **网关** `gateway.py`：唯一负责调度和写库的进程。它只管组装、收消息和跑主会话，不超过 1000 行（有测试）；其余在旁边四个模块：`commands.py` 斜杠命令、`card_actions.py` 卡片按钮、`jobs.py` 早晚报和定时任务、`delivery.py` 主动消息和配额。
   - 卡片按钮的处理函数返回 `{text, tell?}`，由它自己说清结果；结果点下去就知道的，在登记时用 `toasts` 给一句话，渠道不要自己写文案。
   - 确认卡片一律经 `_emit_card` 发（扩展用 `orbit.show_card`）：对话的一轮 / 一条命令里先排队，回复发出后再发。**不要直接调 `ch.send_card`**，工具返回给模型的话写“会跟在你这条回复后面”。卡片本身用 `cards.py` 拼（`preview / card / button`），不要手写飞书的 JSON。`orbit cmd / ask` 收到 reply 就断开，所以 `cards_before_reply` 的渠道先发卡片。
+  - 发不出去（D86）都在 `delivery.py` 处理：第一次失败用 `_pop_here` 在本机弹一次，补发由 `jobs.resend`（每 5 分钟，先问 `reachable()`，连不上就不写也不发）做，**不要在别处另写重试**。欠着的早晚报只从 `owed_briefs()` 取，它管开关和“只补当天”。旧会话的整理经 `memory.archive_later` 记账，没做成的由 `redo_archives` 每小时重做；`episodes.py` 要整段做完才写库，不然重做会重复。
   - 用户中断一律走 `stop_run()`：渠道有 `return_input` 时，没得到回应的插话退回输入框；飞书没有输入框，照旧写进会话日志。运行中到的消息由 `Inbound.if_busy` 决定：`steer`（默认，飞书）插进这一轮、`queue` 排到下一轮、`interrupt` 打断；排队只走 `_hold`，打断是 `_hold(first=True)` + `stop_run(keep_queue=True)`，不要另写一套。
   - 新增底座的斜杠命令时同步改 `COMMANDS`；扩展的命令写在自己的清单里。
 - **页面请求** `pages.py`：桌面端向底座要的数据和按钮（设置、向导、记忆、目标、轨迹、历史、画像、首页），扩展的页面用 `orbit.request` 登记。页面按钮等同用户敲命令，走同一个 Action，**不要另开写入口**。`home`、`tasks_overview`、`profile_overview` 由各扩展交自己那部分。只读视图在 `memory_view / goal_view / profile_view / trace_view / history`：不写库、不调模型；画像短语只从原文截取（`gist`），不改写；“本轮参考了 N 条记忆”只说参考了，不声称模型用了。
@@ -55,7 +56,7 @@
 - **知识库护栏** `vault.py`：agent 往知识库写文件一律走 `safe_write_vault_file`（不变量 8），文件名用 `safe_name`。遍历学习目录用 `ptools.walk_files`，不要用 `Path.rglob`。
 - **自我说明** `selfdoc.py`（D69）：system prompt 里固定的 `<about_myself>` + 只读工具 `self_docs`。改了渠道、审批、记忆、文件边界这类架构，同步改 `OVERVIEW`（`tests/test_selfdoc.py` 核对）。
 - **观测** `telemetry.py`（trace、`llm_usage`）、`metrics.py`（只做 SELECT）、`inspector.py`（`/inspect`）、`trace_view.py`（D82 执行轨迹页：span 结束时才落盘，同一层按落盘先后排；取会话日志里的一段一律走 `session_events`；新增一类 span 在 `KINDS / NAMES` 里加中文名）。
-- **渠道** `channels/`：底座只带 `local.py`（D55，本机 TCP），别的由扩展用 `orbit.channel` 登记，渠道要实现什么写在 `channels/__init__.py` 顶上。`gw.channels` 里只有启动成功的；`gw.remote_channel()` 是手机那边的渠道（`remote` 为真），底座不要写死渠道名，叫法从 `names.py` 取。启动失败只少它一个。本机渠道的 `reply` 带 `running` 表示任务还没结束，客户端不能据此收尾。
+- **渠道** `channels/`：底座只带 `local.py`（D55，本机 TCP），别的由扩展用 `orbit.channel` 登记，渠道要实现什么写在 `channels/__init__.py` 顶上。`gw.channels` 里只有启动成功的；`gw.remote_channel()` 是手机那边的渠道（`remote` 为真），底座不要写死渠道名，叫法从 `names.py` 取。启动失败只少它一个。能联网的渠道最好实现 `reachable()`，补发前先问它。本机渠道的 `reply` 带 `running` 表示任务还没结束，客户端不能据此收尾。
 - **实时进度** `myagent/progress.py`（内核，D75）：工具里要报进度就调 `report_progress(text, percent)`，只给人看，不进会话日志和模型上下文；还在推进的下载不按 timeout 掐断（最长 1 小时）；中断时连子进程一起杀。
 
 ### 官方扩展
@@ -112,6 +113,7 @@
 
 - `main.js` 主进程连本机渠道，必要时起网关；页面经 `app://local/` 加载；`preload.js` 只暴露 `gw.*`；`renderer/js/` 是无构建的 ES modules。CSP 只允许本地脚本和样式，外部文字一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API，链接不可点）。能打开网页的只有 `source.js` 的 `sourceButton`（D84）：地址来自来源数据、按钮写真实域名、只放行 https，`files.js` 的 `safeUrl` 在主进程再查一遍，两边规则要一致；**别处不要加能点的链接**。`npm test`（在 `desktop/`）跑离线测试，连扩展目录里的 `*.test.mjs` 一起。
 - 壳不认识任何具体功能（`renderer/js/extensions.js`）：扩展的页面放在 `myagent/extensions/<名字>/desktop/index.js`，导出 `register(ui)`，用 `ui.page / ui.part / ui.css` 登记，要用的函数只从 `/js/ui.js` 导入；共用页面的插槽有 `tasks / goals / profile / chips / message / settings / wizard`，字段说明在各页面文件顶上。开着哪些由网关的 `welcome` 和 `catalog` 消息说了算。只有自带扩展能带脚本。规矩由 `tests/test_desktop_pages.py` 核对。
+- 任务跑着时又发一条（D82、D86）：状态和规则在 `busy.js`（纯函数，有测试），`chat.js` 只管显示；规则和 `tui.py` 的 `View` 一致，改一边要改另一边。排队的消息等 `turn_started` 到了才显示成用户消息；停下、出错、断线都放回输入框，不能丢。
 - 图标和头像从用户的设计稿裁出（`assets/orbit-*.png`），不要画 SVG 替代；首次见面开场白由网关 `onboarding.greet_once` 写进主会话，不要在前端另画。
 - 颜色 token 都在 `style.css` 开头，强调色只有一套，`--study / --life` 只标记内容属于哪边，`--alert` 是“需要注意”的暖色；`--bg` 要和 `main.js` 的 `OVERLAY` 一致。几何和时间写法是纯函数，有测试（`orbit-layout.js`、`trace-scale.js`、`profile-scene.js`）。记忆轨道图的连线只来自 `memories.evidence` 和已采纳的 `/dream` 提案，**不要用相似度补线**。
 - 开发：`set MYAGENT_PYTHON=<General 的 python.exe>`、`cd desktop && npm install && npm start`。冒烟测试用临时 `PA_HOME` / `PA_VAULT` 加 `PA_DEV_ENV=0`（跳过仓库 `.env`，否则会和真网关抢飞书长连接），并关掉 papers（它会去抓会议官网）。脚本里重载页面用 `webContents.reload()`，`location.reload()` 不生效也不报错。
@@ -143,7 +145,7 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D85 第 3 步之后 828 个测试（另有 `desktop/` 下 `npm test` 32 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D86 之后 844 个测试（另有 `desktop/` 下 `npm test` 36 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

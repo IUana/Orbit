@@ -425,8 +425,17 @@ class Gateway:
         (self.cfg.home / "sessions" / "CURRENT").write_text(path.name, encoding="utf-8")
         self.main = None
         if old.transcript():
-            self.memory.spawn(self.memory.archive(old), f"archive:{old.path.name}")
+            self.memory.archive_later(old)
         log.info("session rotated (%s): %s -> %s", reason, old.path.name, path.name)
+
+    def redo_archives(self):
+        """没整理成的旧会话再试一次（多半是当时断网）。开机和每小时的例行检查里调。"""
+        for name in self.memory.owed_archives():
+            path = self.cfg.home / "sessions" / name
+            if path.is_file():
+                self.memory.archive_later(Session(path, clock=self.clock.time))
+            else:
+                self.memory.archive_done(name)
 
     async def _run_main(self, text: str, channel: str, *, from_user: bool = True):
         """from_user=False：系统替用户发起的一轮（比如 /复盘 的访谈说明），不记 raw，不会被当成用户原话。"""

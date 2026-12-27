@@ -3,7 +3,7 @@
 let reqSeq = 0;
 const waiting = new Map();
 const handlers = new Map();
-export const state = { connected: false, status: {}, commands: [], names: {} };
+export const state = { connected: false, status: {}, commands: [], names: {}, features: [] };
 
 export function request(msg, timeout = 60000) {
   const req = `r${++reqSeq}`;
@@ -44,7 +44,10 @@ window.gw.onMessage((msg) => {
     state.commands = msg.commands || [];
     state.names = msg.names || {};
   }
-  if (msg.type === 'welcome') state.status = msg.status || {};
+  if (msg.type === 'welcome') {
+    state.status = msg.status || {};
+    state.features = msg.features || [];
+  }
   else if (msg.type === 'status') {
     state.status = { ...msg };
   }

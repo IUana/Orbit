@@ -530,6 +530,13 @@ class MemoryStore:
             self.log("ADD", mem_id, None, text, actor, reason)
         return mem_id
 
+    def failed_archives(self, since: float) -> list[str]:
+        """since 之后整理失败过、一条经历都没有的会话文件名。"""
+        rows = self.db.execute("SELECT DISTINCT substr(new_text, 9, instr(new_text, '.jsonl') - 3) AS name FROM memory_events"
+                               " WHERE op = 'ERROR' AND ts >= ? AND new_text LIKE 'archive:%.jsonl:%'", (since,))
+        return [r["name"] for r in rows if not self.db.execute(
+            "SELECT 1 FROM memories WHERE kind = 'episode' AND json_extract(source, '$.session') = ?", (r["name"],)).fetchone()]
+
     def supersede(self, old_id, new_text, *, importance, vec, source, actor="extractor", reason=None,
                   op="UPDATE") -> int:
         """UPDATE：旧版本标记过期并指向新版本，新版本从现在起生效。用户手动改写时 op="EDIT"，指标里分开统计。"""
@@ -922,6 +929,10 @@ class MemoryStore:
                 "UPDATE reminder_log SET status = ?, attempts = ?, error = ?, text = COALESCE(?, text),"
                 " sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END WHERE id = ?",
                 (status, attempts, (error or None) and error[:300], text, status, now, rid))
+
+    def reminder_give_up_interrupted(self) -> int:
+        with self.db:
+            return self.db.execute("UPDATE reminder_log SET status = 'failed', error = '还没发出去网关就停了' WHERE status = 'sending'").rowcount
 
     def reminder_cancel(self, job_id: str) -> int:
         with self.db:

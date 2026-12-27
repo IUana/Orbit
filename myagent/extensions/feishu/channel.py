@@ -20,6 +20,8 @@ import importlib
 import json
 import logging
 import threading
+import urllib.error
+import urllib.request
 from collections import deque
 
 from ...personal import card_actions, cards
@@ -46,6 +48,18 @@ class FeishuChannel:
     def remote(self) -> bool:
         """绑定了主人才算手机入口：没绑定时发不出去，主动消息和审批要走别的渠道。"""
         return self.owner is not None
+
+    async def reachable(self) -> bool:
+        """连不连得上飞书：只看有没有回应，不管回应什么。断网、校园网要重新登录时都是 False。"""
+        def ping() -> bool:
+            try:
+                urllib.request.urlopen(self.domain, timeout=8).close()
+            except urllib.error.HTTPError:
+                return True
+            except Exception:
+                return False
+            return True
+        return await asyncio.to_thread(ping)
 
     async def start(self, gateway):
         self.gateway, self.loop = gateway, asyncio.get_running_loop()

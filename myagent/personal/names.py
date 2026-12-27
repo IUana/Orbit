@@ -12,7 +12,7 @@ from .manifest import bundled
 BASE = {
     "run": "对话", "cron": "定时任务", "memory": "记忆整理", "brief": "早晚消息", "card": "卡片按钮", "ws": "渠道连接", "error": "异常",
     "morning-brief": "早报", "evening-checkin": "晚间消息", "nightly-maintenance": "夜间整理", "daily-review": "每日回顾",
-    "metrics-weekly": "每周指标", "heartbeat": "例行巡检", "urgent-check": "截止日检查", "morning": "早报", "evening": "晚间消息",
+    "metrics-weekly": "每周指标", "heartbeat": "例行巡检", "urgent-check": "截止日检查", "resend": "补发没送达的消息", "morning": "早报", "evening": "晚间消息",
     "facts": "抽取事实", "reflection": "归纳", "dream": "整理画像", "nightly": "夜间整理", "memory:archive": "整理旧会话",
     "direct": "提醒", "missed-reminders": "错过的提醒", "extension": "扩展已停用",
     "memory_*": "查记忆", "core_memory_*": "更新对你的了解", "goal_*": "更新目标", "decision_*": "整理决定", "config_*": "改设置",

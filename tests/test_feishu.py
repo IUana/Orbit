@@ -234,6 +234,9 @@ def test_connects_reconnects_and_disconnects_without_a_restart(tmp_path, monkeyp
             assert "feishu" not in gw.channels
             gw.shutdown()
             await asyncio.wait_for(task, 5)
+            ch = FeishuChannel("cli_1", "s", "ou_me", domain=server.url)
+            assert await ch.reachable()                          # 对方回 404、501 都算连得上（D86）
+        assert not await ch.reachable()
     gw = gateway(tmp_path, ["在的"], keys={})
     gw.scheduler.run_forever = lambda interval=30: asyncio.sleep(3600)
     asyncio.run(main())

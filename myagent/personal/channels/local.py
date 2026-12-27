@@ -12,7 +12,7 @@
     网关 → 客户端：welcome{name, status, features, commands, extensions, names} · catalog{commands, extensions, names}（开关扩展之后） · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
                    · queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）
                    · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
-                   · card_result{card, text} · proactive{text, source, mirror, via?}（mirror：已经发到 via 那个渠道，这里是副本）· input_returned{texts}（中断后退回输入框）
+                   · card_result{card, text} · proactive{text, source, mirror, via?, missed?}（mirror：已经发到 via 那个渠道，这里是副本；missed：那个渠道没发出去，先在这里给用户看）· input_returned{texts}（中断后退回输入框）
                    · status{...} · error{text} · bye
                    · settings{env_file, groups, extensions, missing, files} · settings_result{changed, applied, later, restart, overridden}（later：正在跑的这轮结束后生效）
                    · config_file{name, exists, text, label} · config_file_result{name}
@@ -281,11 +281,15 @@ class LocalServer:
     one_click_cards = True    # 一张卡只能点一次：按钮之间各管各的那种卡片（晚间的疑问、预测对账）不往这里发
     labels_source = True      # send 可以带来源：客户端据此写“判断”还是“提醒”
 
-    async def send(self, text, source: str = "direct"):
-        """网关把 local 当作主动消息的投递渠道（没有手机入口）时走这里。"""
-        if not any(c.client == "tui" for c in self._live()):
+    async def reachable(self) -> bool:
+        return any(c.client == "tui" for c in self._live())
+
+    async def send(self, text, source: str = "direct", *, missed: str = ""):
+        """网关把 local 当作主动消息的投递渠道（没有手机入口）时走这里；missed：本来该发到那个渠道，没发出去。"""
+        if not await self.reachable():
             raise RuntimeError("没有在线的 CLI 客户端")
-        await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": False})
+        await self._broadcast({"type": "proactive", "text": text, "source": source, "mirror": False,
+                               **({"missed": missed} if missed else {})})
 
     async def reply(self, text):   # 不会被当作 origin 用；保留接口完整
         await self.send(text)
