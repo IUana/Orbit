@@ -11,7 +11,7 @@ from ..session import Session
 
 PAGE = 50
 NAME_RE = re.compile(r"^main-\d{8}-\d{6}\.jsonl$")     # 只允许读主会话文件，防止拿 history 去读任意路径
-_NOTE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
+NOTE_RE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
 
 
 def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[int, str] | None = None) -> list[dict]:
@@ -46,7 +46,7 @@ def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[i
             text = (m.get("content") or "").strip()
             if not text:
                 continue
-            note = _NOTE.match(text)
+            note = NOTE_RE.match(text)
             if note and not m.get("tool_calls"):
                 out.append({"role": "proactive", "text": note.group(3).strip(), "ts": e["ts"],
                             "source": note.group(2).strip(), "reminder": note.group(1) == "提醒"})
@@ -95,7 +95,7 @@ def list_sessions(sessions_dir: Path, current: Path, limit: int = 30) -> list[di
     标题取第一句用户原话；ts / end_ts 是第一条和最后一条可见消息的时间（侧栏显示起止时间）。
     只有早报、提醒、你没说过话的会话也列出来（D72 后续：以前被跳过，那几天的早报在桌面端翻不到）：
     title 为空，sources 给出里面有哪些主动消息，由前端拼成“早报 · 晚间消息”。
-    切分规则不在这里定：/new、空闲 4 小时、跨凌晨 4 点换会话（gateway.needs_reset），换会话时旧会话整理进记忆。
+    切分规则不在这里定：一天一段，凌晨换；/new 随时换（gateway.needs_reset，D90）。换会话时旧会话整理进记忆。
     """
     out = []
     files = sorted((p for p in Path(sessions_dir).glob("main-*.jsonl") if NAME_RE.match(p.name)), reverse=True)

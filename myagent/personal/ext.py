@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..llm import OpenAICompatLLM
 from ..tools import Tool, ToolError, params
-from . import goals
+from . import goals, rules
 from .actions import Action, empty, sub
 from .manifest import ExtensionError, Manifest, bundled, scan
 from .modules import dump
@@ -57,6 +57,7 @@ EVENTS = {
     "footer": "fn(turn) → 跟在这条回复下面的一段（turn.reply 是回复），不进会话日志",
     "notes": "fn(session) → {轮次: 文本}，重新打开历史会话时，补回当时用 footer 跟在回复下面的话",
     "turn_end": "fn(turn)，一轮结束，出错和被中断的也算（看 turn.error）",
+    "plain": "fn(text) → True：这句话办的事用不着长期记忆（比如记一笔账），这一轮就不带；拿不准就别说 True",
     "recall": "fn(text, lead) → 跟着这句话一起带给模型的一段；lead：这句话以哪边为主，study / life / both / None",
     "said": "fn(turns, source, side)，一轮结束后读用户原话（不含召回块和工具输出），在后台跑；可以 async",
     "archive": "fn(session, text, side)，一段会话收尾时整理用；在后台跑，可以 async",
@@ -132,6 +133,7 @@ class ExtensionAPI:
         self.aliases: set[str] = set()
         self.goals: dict[str, goals.Template] = {}
         self.goal_runs: dict[str, object] = {}
+        self.occasions: dict[str, rules.Occasion] = {}
         self.slow: set[str] = set()
         self.auto: set[str] = set()
         self.not_memory: set[str] = set()
@@ -220,6 +222,11 @@ class ExtensionAPI:
         self.goals[name] = template
         if run:
             self.goal_runs[name] = run
+
+    def occasion(self, key: str, label: str, when: str, *, chat: bool = True, words: str = ""):
+        """多一种能定规则的场合（D89），比如“记账”。when 给模型看：什么话归这里。chat：由对话模型照做；
+        words="optional" / "required"：能带 / 必须带屏蔽词，由你自己用 rules.allowed(store, key, 条目) 拿掉含这些词的。"""
+        self.occasions[key] = rules.Occasion(label, when, chat, words)
 
     def setting(self, key: str) -> str:
         """清单 [settings] 里的设置项现在的值；没填就是默认值，没有默认值是空字符串。用的时候再取，用户随时会改。"""
@@ -325,6 +332,7 @@ class ExtensionHost:
         self.auto: set[str] = set()                   # 不用审批的工具名；和 Autonomy 共用同一个 set
         self.stale: tuple[set, set] | None = None     # 设置改了还没跟上：(要重新加载的扩展, 该开着的模块)
         goals.TEMPLATES.clear()
+        rules.reset()
 
     # ---------------- 发现与加载 ----------------
     def available(self) -> dict[str, Manifest]:
@@ -387,6 +395,7 @@ class ExtensionHost:
         self.loaded[m.name] = api
         self.problems.pop(m.name, None)
         self._goals_changed(api, on=True)
+        self._occasions_changed(api, on=True)
         for ch in api.channels:
             self.gw.plug(ch)
 
@@ -399,6 +408,14 @@ class ExtensionHost:
                     goals.TEMPLATES[name] = t
             self.gw.refresh_goal_tool()
 
+    def _occasions_changed(self, api: ExtensionAPI, *, on: bool):
+        if api.occasions:
+            for key, o in api.occasions.items():
+                rules.OCCASIONS.pop(key, None)
+                if on:
+                    rules.OCCASIONS[key] = o
+            self.gw.refresh_rule_tool()
+
     def _check(self, api: ExtensionAPI):
         names = [x.name for x in (*api.tools, *api.actions)]
         taken = {n for n in names if n in self.gw.tools or self.gw.actions.get(n) or names.count(n) > 1}
@@ -407,6 +424,7 @@ class ExtensionHost:
         taken |= {c for c in api.manifest.commands if c in self.gw.base_commands() or any(c in x.manifest.commands for x in others)}
         taken |= {k for k in (*api.cards, *api.requests, *api.goals) if any(k in x.cards or k in x.requests or k in x.goals for x in others)}
         taken |= {j.id for j, _ in api.jobs if j.id in self.gw.scheduler.jobs} | {ch.name for ch in api.channels if ch.name in self.gw.channels}
+        taken |= {o.label for k, o in api.occasions.items() if k in rules.OCCASIONS or o.label in {x.label for x in rules.OCCASIONS.values()}}
         if taken:
             raise ExtensionError(f"名字已经被占用：{'、'.join(sorted(taken))}")
         extra = used - set(api.manifest.commands)
@@ -429,6 +447,7 @@ class ExtensionHost:
             self.gw.actions.usage.pop(c, None)
         self.gw.memory.not_memory -= api.not_memory
         self._goals_changed(api, on=False)
+        self._occasions_changed(api, on=False)
         for job, _ in api.jobs:
             self.gw.scheduler.jobs.pop(job.id, None)
         self.auto -= gone

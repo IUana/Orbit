@@ -507,6 +507,8 @@ table.runs th { color: var(--muted); font-weight: 500; }
 #memory-tools { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 0 0 12px; }
 .memory-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .memory-filters select { width: auto; }
+.check-label { display: inline-flex; align-items: center; gap: 8px; }
+.check-label input { width: auto; flex: none; margin: 0; }
 .memory-filters input[type=search] { flex: 1; min-width: 180px; max-width: 360px; }
 #memory-body { display: flex; flex-direction: column; }
 .mem-card { border-bottom: 1px solid var(--line); padding: 14px 2px 16px; }
@@ -522,6 +524,12 @@ table.runs th { color: var(--muted); font-weight: 500; }
 .mem-section h4, .mem-sub { margin: 6px 0; font-size: 14px; color: var(--muted); }
 .mem-block { margin: 6px 0; }
 .mem-denials { font-size: 13.5px; }
+.rule-ask, .rule-old { margin: 10px 0; }
+.rule-ask .btn-row { margin-top: 6px; }
+.rule-old .pill { flex: none; }
+.rule-from { margin: 2px 0 0 24px; overflow-wrap: anywhere; }
+.rule-find { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 4px 2px 12px; }
+.rule-broken { color: var(--warn); }
 .mem-denials li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .mem-edit { width: 100%; resize: vertical; margin-bottom: 6px; }
 button.link { border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }

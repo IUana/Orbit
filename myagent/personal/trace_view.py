@@ -21,7 +21,7 @@ CALLERS = {"main": "对话", "bg": "后台", "quarantine": "分读器"}
 CHOICES = {"once": "允许了一次", "task": "本任务内都允许", "deny": "拒绝了", "timeout": "超时没人答，按拒绝处理"}
 SHOWS = ("all", "chat", "jobs", "error")
 NOT_JOBS = {"run", "memory", "card", "ws", "error"}         # 其余的都算后台任务，扩展自己记的种类也在里面
-ROUTINE = {"heartbeat", "urgent-check"}       # 每半小时一次的例行检查：占记录的大半，默认收起
+ROUTINE = {"heartbeat", "urgent-check"}       # 默认收起：每小时一次的截止日检查，和 D89 之前每半小时一次的例行检查
 PAGE, MAX_LIST = 60, 600
 CLIP, BUDGET = 1500, 150_000                  # 单段文字上限；一次详情的总上限（本机协议一行最多 1 MB）
 SKIPPED = ("[ERROR] 已跳过", "[ERROR] 未知工具", "[ERROR] 参数不是合法 JSON", "[ERROR] 上一条回复被输出长度")
@@ -140,7 +140,7 @@ class _Clip:
 
 def _content(events: list[dict], clip: _Clip) -> dict:
     """从会话日志拆出：这一轮的输入、召回块、每一步模型说了什么、每个工具调用的参数和结果。"""
-    out = {"input": "", "context": "", "steps": [], "calls": []}
+    out = {"input": "", "context": "", "steps": [], "calls": [], "summaries": [e["summary"] for e in events if e.get("type") == "compaction"]}
     results = {e["message"].get("tool_call_id"): e["message"].get("content") or "" for e in events
                if e.get("type") == "message" and e["message"].get("role") == "tool"}
     for e in events:
@@ -240,6 +240,9 @@ def detail(store, clock, home: Path, spans: list[dict], live: list[dict], trace_
             parts.append(["内容", clip(a.get("text"))])
         elif s["kind"] == "compaction" and a.get("tokens_before"):
             parts.append(["压缩前", f"约 {a['tokens_before']} token"])
+            if s["status"] == "ok" and a.get("tokens_after"):
+                parts.append(["压缩后", f"约 {a['tokens_after']} token"])
+                parts.append(["摘要", clip(log["summaries"].pop(0) if log["summaries"] else "")])
         if s["error"] and not any(str(s["error"]) in p[1] for p in parts):      # 工具的报错就是它的结果，不写两遍
             parts.append(["错误", clip(s["error"])])
         rows.append({"id": s["id"], "depth": depth, "kind": s["kind"], "label": _label(s), "status": s["status"],

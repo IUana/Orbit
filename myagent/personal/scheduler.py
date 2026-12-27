@@ -1,11 +1,11 @@
-"""调度器：cron 任务和 heartbeat 用同一套机制（OpenClaw 2026.8 之后也把 heartbeat 并进了普通的自动化任务）。
+"""调度器：用户定的任务和内置任务用同一套机制。
 
 - 任务存在 cron.json，重启不丢。调度跑在 Gateway 进程里，不在模型里。
 - 四种时间：daily（每天 HH:MM）、weekly（每周几 HH:MM）、every（每 N 分钟）、once（一次性）。
 - 监控类任务的两个策略：active_hours 限定执行窗口（安静时段不跑）；idle_only 主会话正忙时让路。
 - 重启后错过的周期任务不补跑，直接排到下一次；一次性任务错过不超过 24 小时就立即补跑。
   （OpenClaw 的做法更稳：重启时把逾期任务重新排期，而不是在启动瞬间集中执行。）
-- builtin 任务（heartbeat、每晚维护）每次启动由 Gateway 注册，不写进 cron.json。
+- builtin 任务（早晚报、每晚维护）每次启动由 Gateway 注册，不写进 cron.json。
 - 时间基准是**调度时区**（PA_SCHED_TZ，默认 Asia/Shanghai），不是系统本地时区：
   at=HH:MM、days=、once 的 at=YYYY-MM-DDTHH:MM 都按它解析，next_run 只是它换算出的绝对时间戳。
   这样用户把 Windows 时区设成 UTC-8 也不会让 21:00 的提醒跑到 UTC+8 次日 13:00。
@@ -32,7 +32,7 @@ class Job:
     minutes: int | None = None        # every
     active_hours: list[str] | None = None   # ["08:00", "23:00"]
     idle_only: bool = False
-    scratch: str | None = None        # 检查清单文件，比如 HEARTBEAT.md；内容会拼进 prompt
+    scratch: str | None = None        # D89 起不用了：旧的 cron.json 里还有这个字段
     handler: str = "agent"            # agent：起一个隔离会话跑模型；maintenance：记忆维护，不调对话模型
     builtin: bool = False
     quiet: bool = False               # 悄悄跑、用户不用等它：状态栏的“下一项”不算它

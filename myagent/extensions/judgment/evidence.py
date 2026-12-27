@@ -266,7 +266,7 @@ async def gather(p: dict, *, planner, reader, store, embedder, roots=(), arxiv=N
         cover["sides"][side]["used"] = len(mine)
         sources += mine
     try:
-        hits = await retriever.search(p["question"], k=8, kinds=("fact",), spaces=("study", "global"), touch=False, log=False) if retriever else []
+        hits = await retriever.search(p["question"], k=8, kinds=("fact",), spaces=("study", "global"), log=False) if retriever else []
         own = await own_records(store, embedder, p, [{"valid_from": h.valid_from, "text": h.text} for h in hits])
         sources += own
         if own:

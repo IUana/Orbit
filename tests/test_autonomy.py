@@ -12,7 +12,7 @@ def _tool(name, read_only=False):
 
 
 def _agent(tainted=False):
-    return SimpleNamespace(run_state={"tainted": tainted})
+    return SimpleNamespace(run_state={"tainted": tainted}, session=SimpleNamespace(holds_external=lambda: False))
 
 
 def test_builtin_levels_match_old_policies():

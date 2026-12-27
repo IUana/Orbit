@@ -5,12 +5,13 @@ playbooks.py 是数据和核对规则，api.py 是给别的扩展用的（Skill 
 """
 import json
 
-from ...personal.ext import Action, Tool, ToolError, params, sub
+from ...personal.ext import Action, Section, Tool, ToolError, params, sub
 from ...personal.memory.text import check_verbatim
 from . import playbooks
 from .playbooks import detect_review_candidate, has_active_interview, record_playbook_use
 
 CANDIDATES = "pending_review_candidates"          # kv：会话里像是刚解决了问题的话，晚上问要不要复盘
+ASKED = "review_asked"                            # kv：已经问过的，不再问
 
 
 def register(orbit):
@@ -123,16 +124,27 @@ class Review:
     def on_card(self, value: dict) -> dict:
         return playbooks.commit_playbook_preview(self.vault, self.store, str(value.get("preview_id") or ""))
 
-    def evening(self) -> str | None:
-        rows = self.store.kv_get(CANDIDATES, []) or []
-        return "\n".join(["**📝 值得 /复盘 的经验候选**", *(f"- 要不要复盘一下：{c}？（发送 `/复盘 主题` 开始）" for c in rows[:2])]) if rows else None
+    def _candidates(self, session) -> list[str]:
+        """还没问过的：以前留下的，加上这段会话里新出现的。"""
+        found = [*(self.store.kv_get(CANDIDATES) or []), detect_review_candidate(session)]
+        asked = self.store.kv_get(ASKED) or []
+        return [c for c in dict.fromkeys(found) if c and c not in asked][-5:]
+
+    def evening(self) -> Section | None:
+        """一天一段会话（D90），晚上这段还没收尾，所以直接看当天说过的话。每条只问一次。"""
+        rows = self._candidates(self.orbit.session)
+        if not rows:
+            return None
+        shown = rows[-2:]
+
+        def sent():
+            self.store.kv_set(ASKED, [*(self.store.kv_get(ASKED) or []), *shown][-20:])
+            self.store.kv_set(CANDIDATES, [c for c in rows if c not in shown])
+        return Section("\n".join(["**📝 值得 /复盘 的经验候选**", *(f"- 要不要复盘一下：{c}？（发送 `/复盘 主题` 开始）" for c in shown)]), sent=sent)
 
     def archive(self, session, text: str, side) -> None:
-        """会话收尾时看有没有“搞定了”这类话，留给晚间消息问一句（不占额外的主动消息）。"""
-        candidate = detect_review_candidate(session)
-        cands = self.store.kv_get(CANDIDATES, [])
-        if candidate and candidate not in cands:
-            self.store.kv_set(CANDIDATES, [*cands, candidate][-5:])
+        """会话收尾时看有没有“搞定了”这类话，留给下一次晚间消息问一句（不占额外的主动消息）。"""
+        self.store.kv_set(CANDIDATES, self._candidates(session))
 
     def suggest(self, turn: dict) -> list[dict]:
         """这一轮刚把一个行程或学习路径标成完成 → 复盘。"""

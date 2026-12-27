@@ -12,7 +12,7 @@ import json
 
 from .compaction import compact, estimate_tokens
 from .progress import PROGRESS
-from .tools import ToolError
+from .tools import External, ToolError
 
 
 # 当前这一轮 run 属于哪个会话、用户消息落在日志第几条（D74 ⑦）。内核只负责设，钩子和工具（比如召回日志）
@@ -57,11 +57,19 @@ class Agent:
         return [{"role": "system", "content": self.system_prompt}] + self.session.messages()
 
     async def maybe_compact(self, force=False):
+        """压不成不能让用户这句话答不了：记下来，原样往下走，下一轮再试（这一轮不再试，免得每一步都白花一次）。"""
         used = max(self.last_prompt_tokens, estimate_tokens(self.context()))
-        if force or used > self.llm.context_window - self.reserve_tokens:
-            self.emit("compaction", tokens_before=used)
-            if await compact(self.llm, self.session, self.keep_tokens):
+        if not force and (used <= self.llm.context_window - self.reserve_tokens or self.run_state.get("compact_failed")):
+            return
+        self.emit("compaction", tokens_before=used)
+        error = None
+        try:
+            if await compact(self.llm, self.session, self.keep_tokens, turn=self.run_state.get("start")):
                 self.last_prompt_tokens = 0
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+            self.run_state["compact_failed"] = True
+        self.emit("compaction_end", tokens_before=used, tokens_after=estimate_tokens(self.context()), error=error)
 
     def steer(self, text: str):
         self.inbox.append(text)
@@ -106,8 +114,10 @@ class Agent:
                                               on_delta=lambda kind, text: self.emit("delta", kind=kind, text=text))
                 self.last_prompt_tokens = reply.prompt_tokens or 0
                 self.emit("step_end", step=step, prompt_tokens=self.last_prompt_tokens)
-                # 接触过不可信内容之后的回复打上 tainted：episode 摘要不会把它当成可信内容记下来
-                self.session.add_message(reply.message, **({"tainted": True} if self.run_state["tainted"] else {}))
+                # 读过外部内容的这一轮，回复打上 tainted：整理经历时只留占位。之后几轮，原文还在上下文里，回复可能又讲到它：
+                # 打上 after_external，照常记，但注明（D92）
+                mark = "tainted" if self.run_state["tainted"] else "after_external" if self.session.holds_external() else None
+                self.session.add_message(reply.message, **({mark: True} if mark else {}))
                 self.unanswered.clear()     # 模型看过这些话之后给出了完整的一步，不算没人理
                 calls = reply.message.get("tool_calls") or []
                 if not calls:
@@ -138,15 +148,16 @@ class Agent:
         try:
             while pending:
                 call = pending[0]
+                external = False
                 if truncated:  # 输出被 max_tokens 截断：参数可能残缺，一律不执行
                     result, is_error = "上一条回复被输出长度上限截断，参数可能不完整。请重新发起这个调用。", True
                 elif started and self.inbox:
                     # 用户插话了：已经开始的工具跑完，还没开始的跳过，让模型看到新消息后重新决定（OpenClaw 的做法）
                     result, is_error = "已跳过：用户发来了新消息，请先处理。", True
                 else:
-                    result, is_error = await self.execute(call)
+                    result, is_error, external = await self.execute(call)
                     started = True
-                self.record(call, result, is_error)
+                self.record(call, result, is_error, external)
                 pending.pop(0)
         except (asyncio.CancelledError, KeyboardInterrupt):
             # 不变量：每个 tool_call 都必须有对应的 tool 结果，否则下次请求 provider 会报 400
@@ -154,20 +165,21 @@ class Agent:
                 self.record(call, "用户中断了执行", True)
             raise
 
-    async def execute(self, call) -> tuple[str, bool]:
+    async def execute(self, call) -> tuple[str, bool, bool]:
+        """(结果, 是不是出错, 里面有没有外部内容)。"""
         name = call["function"]["name"]
         tool = self.tools.get(name)
         if tool is None:
-            return f"未知工具 {name}。可用工具: {', '.join(self.tools)}", True
+            return f"未知工具 {name}。可用工具: {', '.join(self.tools)}", True, False
         try:
             args = json.loads(call["function"]["arguments"] or "{}")
         except json.JSONDecodeError as e:
-            return f"参数不是合法 JSON（{e}），请修正后重试", True
+            return f"参数不是合法 JSON（{e}），请修正后重试", True, False
         for hook in self.hooks["before_tool"]:
             reason = await maybe_await(hook(tool, args))  # 审批可能要等飞书卡片，所以允许 async
             if reason:
                 self.emit("tool_blocked", name=name, args=args, reason=reason)
-                return f"调用被拦截: {reason}", True
+                return f"调用被拦截: {reason}", True, False
         self.emit("tool_start", name=name, args=args)
         token = PROGRESS.set(lambda **data: self.emit("tool_progress", name=name, **data))   # 只给人看，不进日志
         try:
@@ -180,13 +192,14 @@ class Agent:
             result, is_error = f"{type(e).__name__}: {e}", True
         finally:
             PROGRESS.reset(token)
-        if tool.untrusted and not is_error:
-            self.run_state["tainted"] = True  # 之后的记忆写入需要审批，见 personal/approval.py
+        external = not is_error and (tool.untrusted or isinstance(result, External))
+        if external:
+            self.run_state["tainted"] = True  # 这一轮的回复不进长期记忆；写记忆要不要审批看整段对话，见 personal/autonomy.py
         for hook in self.hooks["after_tool"]:
             result = await maybe_await(hook(tool, args, result))
         self.emit("tool_end", name=name, result=result, is_error=is_error)
-        return result, is_error
+        return result, is_error, external
 
-    def record(self, call, result, is_error):
+    def record(self, call, result, is_error, external=False):
         content = f"[ERROR] {result}" if is_error else result
-        self.session.add_message({"role": "tool", "tool_call_id": call["id"], "content": content})
+        self.session.add_message({"role": "tool", "tool_call_id": call["id"], "content": content}, **({"external": True} if external else {}))

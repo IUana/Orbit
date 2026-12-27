@@ -85,7 +85,7 @@ class Travel:
         overlaps = trips.overlapping_trips(self.store, p["start"], p["end"], exclude=replaces)
         try:   # 只看生活和通用里的偏好（D40 / D78）
             hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
-                                                      spaces=("life", "global"), touch=False, log=False,
+                                                      spaces=("life", "global"), log=False,
                                                       min_relevance=self.memory.min_relevance)
             prefs += [h.text for h in hits]
         except Exception as e:

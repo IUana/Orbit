@@ -154,12 +154,11 @@ def test_scheduler_run_forever_survives_tick_exception():
 def test_heartbeat_session_rotates_when_oversized():
     async def scenario(tmp):
         gw, llm, *_ = make_gateway(tmp, ["NO_REPLY"])
-        hb = gw.scheduler.jobs["heartbeat"]
         hb_path = gw.cfg.home / "cron" / "heartbeat.jsonl"
         hb_path.parent.mkdir(parents=True, exist_ok=True)
         hb_path.write_text("x" * (130 * 1024) + "\n", encoding="utf-8")
 
-        await gw.jobs.run(hb)
+        await gw.jobs.look("morning")("正文")
         old_path = gw.cfg.home / "cron" / "heartbeat.jsonl.old"
         assert old_path.is_file() and old_path.stat().st_size >= 130 * 1024
         assert hb_path.is_file() and hb_path.stat().st_size < 10 * 1024

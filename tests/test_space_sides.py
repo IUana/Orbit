@@ -15,7 +15,9 @@ def test_cases_are_well_formed():
     assert all(c["say"] and c["memory"] and c["query"] for c in cases)
 
 
-def test_recall_run_is_offline_and_dividing_does_not_lose_much(tmp_path):
+def test_recall_run_is_offline_and_dividing_does_not_lose_much(tmp_path, monkeypatch):
+    # 只测分名额。“明显更相关”的门槛（D88）看的是相关度分布，假向量的分布不像真的，门槛在 test_recall.py 里测
+    monkeypatch.setattr("myagent.personal.memory.retrieve.STANDOUT_MIN", 10**9)
     rows = asyncio.run(run_recall(HashEmbedder(), load_cases(), tmp_path))
     s = summarize(rows)
     assert s["errors"] == 0 and s["lead"]["n"] == sum(c["space"] in SPACES for c in load_cases())

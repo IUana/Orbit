@@ -5,8 +5,8 @@
                                                     ├─ 主会话正忙   → active[-1].steer(text)   （steering）
                                                     └─ 否则         → 必要时重置会话 → 新建 run 任务
 
-- 主会话：各渠道共用一个（OpenClaw 的 main session）。空闲超过 idle_reset_hours，或跨过 daily_reset_hour，
-  下一条消息到来时先换新会话，旧会话交给后台整理成 episodes。触发重置的那条消息在新会话里继续。
+- 主会话：各渠道共用一个（OpenClaw 的 main session），一天一段（D90）：凌晨换新的，旧会话交给后台整理成 episodes，
+  最后几句由 talks.py 带进新会话的第一轮。凌晨没开机，就在当天第一句话或早报之前换。
 - 一次只跑一个主 run；定时任务可以和它并发，因为它们不写主会话。
 - 这个文件只管组装、收消息和跑主会话。底座自己的命令在 commands.py，页面请求在 pages.py，卡片按钮在 card_actions.py，
   定时任务和早晚报在 jobs.py，主动发出去的话在 delivery.py；具体功能都是扩展，经 ext.py 登记进来（D83）。
@@ -35,6 +35,7 @@ from .profile import advance_profile_init, has_active_profile_init
 from .prompts import build_personal_prompt
 from .ptools import make_note_tools
 from .selfdoc import make_self_docs_tool
+from .talks import Talks
 from .pages import PAGES, SLOW
 from . import cards, names
 from . import suggest as suggest_mod
@@ -46,6 +47,7 @@ from .reminders import ReminderBook
 from .scheduler import Job, Scheduler, first_run
 from .ext import ExtensionHost, Turn, done
 from . import goals as goals_mod
+from . import rule_actions, rule_watch, rules
 from .telemetry import Tracer, attach_usage_recorder
 
 log = logging.getLogger("myagent.gateway")
@@ -53,7 +55,9 @@ log = logging.getLogger("myagent.gateway")
 # 当前这一轮对话 / 这条命令里等着发的确认卡片：[(渠道, 卡片, 文字版)]，回复发出后再发，见 Gateway._emit_card。
 # 用 ContextVar 而不是实例字段：对话跑着的时候用户还能敲斜杠命令，两边的卡片不能混
 _CARDS = contextvars.ContextVar("pending_cards", default=None)
+_ASKED = contextvars.ContextVar("asked", default=None)      # 正在执行的命令是从哪个渠道敲的：卡片发回那里，不是上一轮对话的渠道
 STOP = Inbound("system", "\x00stop")
+CHATTING = timedelta(minutes=30)      # 停下这么久才算这会儿没在聊，可以换会话
 
 
 class Gateway:
@@ -76,6 +80,8 @@ class Gateway:
         self.pending_undo: list[dict] = []       # D71 ⑨：这一轮直接执行的设置改动，回复后发“撤销”卡片
         self.memory.by_side = True               # 召回分学习 / 生活两边，主次每句话由代码判断（D79）
         self.memory.ext = self.ext               # 召回、抽取、归档时顺带问扩展（D83）
+        self.memory.watch = rule_watch.Watch(memory.store, self.clock)      # 抽取时顺便认“没说以后的纠正”（D89）
+        self.talks = Talks(memory, cfg.home / "sessions", clock)            # 换会话时带几句、翻旧对话（D90）
         self.delivery = Delivery(self)            # 主动发出去的话
         self.jobs = Jobs(self)                    # 早晚报和别的定时任务
         self.scheduler = Scheduler(cfg.home / "cron.json", clock, self.jobs.on_due, is_busy=self.busy)
@@ -140,6 +146,7 @@ class Gateway:
                                         user_turns=lambda: [t["text"] for t in self.main_agent().session.user_turns()],
                                         permission=lambda: self.autonomy.permission(),
                                         judged=lambda conclusion: self.ext.first("judged", conclusion)),
+            rule_actions.make_rule_actions(store, self.clock, show_card=self._show_card, session=lambda: self.main_agent().session, llm=self.memory.llm),
             brief_actions(self),
             make_config_actions(self.settings, self.apply_settings, self._config_changed),
         ):
@@ -149,7 +156,7 @@ class Gateway:
     def _build_tools(self, extra):
         tools = (
             self.memory.tools()
-            + [make_self_docs_tool()]
+            + [make_self_docs_tool(), self.talks.tool()]
             + self.actions.tools()
             + list(extra)
         )
@@ -165,6 +172,12 @@ class Gateway:
             self.tools[a.name] = a.tool()
         else:
             self.tools.pop(a.name, None)
+
+    def refresh_rule_tool(self):
+        """rule_add 的说明里列着能选的场合，跟着扩展变。"""
+        a = self.actions.get("rule_add")
+        a.description, a.schema = rule_actions.spec()
+        self.tools[a.name] = a.tool()
 
     def add_builtin(self, job: Job):
         """内置任务（底座自己的和扩展登记的）：不进 cron.json，每次启动重新排，at 按调度时区。"""
@@ -375,7 +388,10 @@ class Gateway:
 
     # ---------------- 主会话 ----------------
     def _new_session_path(self) -> Path:
-        return self.cfg.home / "sessions" / f"main-{self.clock.now():%Y%m%d-%H%M%S}.jsonl"
+        at = self.clock.now()
+        while (path := self.cfg.home / "sessions" / f"main-{at:%Y%m%d-%H%M%S}.jsonl").exists():      # 同一秒里换了两次：别接着写旧的那份
+            at += timedelta(seconds=1)
+        return path
 
     def _current_session(self) -> Session:
         pointer = self.cfg.home / "sessions" / "CURRENT"
@@ -391,6 +407,7 @@ class Gateway:
         if self.main is None:
             agent = Agent(self.llm, self.tools, self._current_session(), self.system_prompt(), name="main")
             agent.on("before_run", self.memory.recall)
+            agent.on("before_run", self._last_talk)
             agent.on("before_run", self._turn_context)
             agent.on("before_run", self._interrupt_note)
             agent.on("run_end", self.memory.after_run)
@@ -402,26 +419,32 @@ class Gateway:
         return self.main
 
     def system_prompt(self, proactive=False) -> str:
-        return build_personal_prompt(self.cfg.home, self.memory.core_prompt(), today=self.clock.now().date(),
-                                     proactive=proactive, ext=self.ext)
+        return build_personal_prompt(self.cfg.home, self.memory.core_prompt(), today=self.clock.now().date(), proactive=proactive, ext=self.ext,
+                                     user_rules=rules.prompt_block(self.memory.store, ("reply", "brief") if proactive else None))
 
-    def needs_reset(self, session: Session) -> bool:
-        last = session.last_activity()
-        if last is None:
+    def needs_reset(self, session: Session, *, ahead: timedelta = timedelta(0)) -> bool:
+        """这段会话是不是前一天开始的（D90）。以前空闲 4 小时也换：早报 7:30 发，用户中午才说话，早报就被切掉了。
+        看第一句的时间而不是最后一句：早报、提醒也算一句，看最后一句的话，早报一发就永远不用换了。
+        正聊着不换，停下半小时再说。ahead：夜间整理在换日之前跑，提前按换日之后算。"""
+        span = session.span()
+        if span is None:
             return False
         now = self.clock.now()
-        then = datetime.fromtimestamp(last, now.tzinfo)   # 和 now 同一时区，04:00 重置按用户时区算
-        if now - then > timedelta(hours=self.cfg.idle_reset_hours):
-            return True
-        boundary = now.replace(hour=self.cfg.daily_reset_hour, minute=0, second=0, microsecond=0)
-        if boundary > now:
+        first, last = (datetime.fromtimestamp(t, now.tzinfo) for t in span)   # 和 now 同一时区，换日按用户时区算
+        if now - last < CHATTING:
+            return False
+        boundary = (now + ahead).replace(hour=self.cfg.daily_reset_hour, minute=0, second=0, microsecond=0)
+        if boundary > now + ahead:
             boundary -= timedelta(days=1)
-        return then < boundary <= now
+        return first < boundary
 
     def rotate(self, reason="manual"):
-        """换新会话；旧会话在后台整理进长期记忆（facts 补完、episodes）。"""
+        """换新会话；旧会话在后台整理进长期记忆（facts 补完、episodes）。
+        用户自己敲 /new 是想重新开始：不记接的是哪一段，新会话就不会带上之前的话。"""
         old = self.main_agent().session
         path = self._new_session_path()
+        if reason != "manual" and path != old.path:
+            Session(path, clock=self.clock.time).append("opened", after=old.path.name)
         (self.cfg.home / "sessions" / "CURRENT").write_text(path.name, encoding="utf-8")
         self.main = None
         if old.transcript():
@@ -484,7 +507,7 @@ class Gateway:
                     log.exception("发送错误提示也失败了（渠道 %s）", channel)
             finally:
                 await self._flush_cards()       # 中断或出错时，已经生成的预览照样给用户看
-                self.ext.collect("turn_end", turn)
+                self.ext.collect("turn_end", turn, own=[(0, lambda t: rule_watch.after_turn(self.memory.store, self.clock, t))])
                 self.active = []
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
@@ -525,9 +548,18 @@ class Gateway:
         self.followups.insert(0 if first else len(self.followups), item)
         self._notify_queue(item.channel)
 
+    def _last_talk(self, _text: str) -> str:
+        """before_run 钩子：新会话的第一轮，带上前一段的最后几句。读不了只是接不上话，不能影响这一轮。"""
+        try:
+            return self.talks.carry(self.main_agent().session)
+        except Exception:
+            log.exception("带上一段对话失败")
+            return ""
+
     async def _turn_context(self, _text: str) -> str:
-        """before_run 钩子：扩展要带进这一轮的话。"""
-        return "".join(f"\n{x}" for x in await self.ext.gather("turn_start", self.turn))
+        """before_run 钩子：上次没守住的规则，和扩展要带进这一轮的话。"""
+        own = [(0, lambda t: rule_watch.nudge(self.memory.store, self.clock, t.text) if t.from_user else "")]
+        return "".join(f"\n{x}" for x in await self.ext.gather("turn_start", self.turn, own=own))
 
     def _interrupt_note(self, _text: str) -> str:
         """before_run 钩子：上一个任务是被这句话打断的。不说明的话，日志里是两条连着的用户消息，模型会把被打断的也接着做完。"""
@@ -539,9 +571,13 @@ class Gateway:
         if getattr(self.cfg, "suggestions", "on") == "off":
             return
         try:
-            s = suggest_mod.pick(self.ext, self.memory.store, self.clock, text=text, new_events=new_events, lead=self.memory.last_lead)
             ch = self.channels.get(channel)
-            if s is None or ch is None or not hasattr(ch, "send_card"):
+            if ch is None or not hasattr(ch, "send_card"):
+                return
+            if not self.ext.collect("occupied") and (ask := rule_watch.question(self.memory.store, self.clock)):
+                return await ch.send_card(*ask)          # 同一件事说过两次：问要不要记成规则，比介绍功能先
+            s = suggest_mod.pick(self.ext, self.memory.store, self.clock, text=text, new_events=new_events, lead=self.memory.last_lead)
+            if s is None:
                 return
             await ch.send_card(suggest_mod.card(s, channel), s["text"])
             suggest_mod.mark_shown(self.memory.store, self.clock, s["key"])
@@ -556,6 +592,8 @@ class Gateway:
 
     def _flush_notes(self):
         if self.pending_notes and not self.busy():
+            if self.needs_reset(self.main_agent().session):       # 夜里没开机，早报先到：写进新的一段，不然中午一换会话它就没了
+                self.rotate("daily")
             session = self.main_agent().session
             for text, not_memory in self.pending_notes:       # 标上 tainted 的，整理 episode 时只留占位，不会混进长期记忆
                 session.add_message({"role": "assistant", "content": text}, **({"tainted": True} if not_memory else {}))
@@ -631,11 +669,12 @@ class Gateway:
         if text.startswith("/"):
             # 先执行命令，再找回复对象：pa 的连接可能在排队期间断开了（2026-12-08：这里抛 KeyError 把网关整个带崩，
             # 那笔 /记账 也没记上）。命令照常执行，回复对象不在就只记日志
-            token = _CARDS.set([])
+            token, asked = _CARDS.set([]), _ASKED.set(item.channel)
             try:
                 await self._handle_command(text, item)
             finally:
                 _CARDS.reset(token)
+                _ASKED.reset(asked)
             return
         if self.setup_missing:
             await self.channels[item.channel].reply(setup_hint(self.setup_missing))
@@ -679,7 +718,7 @@ class Gateway:
 
     def _start_main(self, text: str, channel: str, *, from_user: bool = True, item: Inbound | None = None):
         if self.needs_reset(self.main_agent().session):
-            self.rotate("idle/daily")
+            self.rotate("daily")
         self._after_interrupt = bool(item and item.interrupted)
         if item and item.ref and hasattr(self.channels.get(channel), "turn_started"):
             self.channels[channel].turn_started(item.ref)
@@ -729,7 +768,7 @@ class Gateway:
 
     async def _show_card(self, card: dict, text_fallback: str, *, channel: str | None = None) -> bool:
         """预览卡：发给发起这一轮（或这条命令）的渠道；渠道不支持或发送失败返回 False，由调用方改发文字。"""
-        ch = self.channels.get(channel or self.origin)
+        ch = self.channels.get(channel or _ASKED.get() or self.origin)
         if ch is None or not hasattr(ch, "send_card"):
             return False
         try:

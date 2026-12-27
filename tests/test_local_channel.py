@@ -262,7 +262,7 @@ def test_card_buttons_round_trip_without_exposing_values(tmp_path):
         drop = build_playbook_preview(store, gw.clock, "另一个", {"trigger": ["a b"], "steps": ["c d"]})
         await conn.send_card(keep["card"], text_fallback="fallback")
         card = await next_of(c, "card")
-        assert card["title"] == "Playbook 复盘预览：GPU 排错" and card["buttons"] == ["确认写入 Playbook", "丢弃"]
+        assert card["title"] == "Playbook 复盘预览：GPU 排错" and card["buttons"] == ["确认写入 Playbook", "丢弃"] and card["primary"] == 0
         assert "加 --gpus all" in card["text"] and keep["preview_id"] not in json.dumps(card["buttons"])
         assert "value" not in json.dumps(card)
         await c.send({"type": "card_action", "card": card["id"], "index": 0})

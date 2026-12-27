@@ -1,5 +1,7 @@
 # R6 评测报告：长时记忆、论文推荐、空间隔离
 
+> 2026-12-27：D88 改了召回的权重（重要度 2 → 0.5，新近度按发生时间）。下面第 1 节是旧权重的成绩，没有重跑；`ours-before_d88` 可以跑回旧的重要度权重。
+
 2026-12-10。三项评测都用自写脚本（`eval/run.py`、`eval/recommend.py`、`eval/space_probe.py`），模型 / embedding 调用都经过 `eval/robust.py`（限流退避 + 按题记账失败，见文末“评测本身的问题”）。离线测试：`tests/test_r6_eval.py`、`tests/test_space_probe.py`。
 
 ## 1. 长时记忆：LongMemEval 主表 + 消融

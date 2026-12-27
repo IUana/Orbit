@@ -1,0 +1,20 @@
+{"id": "keep-explain", "text": "以后给我讲公式，先说直觉再推导", "expect": "rule_add", "occasion": "explain"}
+{"id": "keep-all", "text": "别再用表格了，手机上看不清", "expect": "rule_add", "occasion": "reply"}
+{"id": "keep-task", "text": "每次帮我查完东西，都把来源列在最后", "expect": "rule_add", "occasion": "task"}
+{"id": "keep-notes", "text": "以后写笔记，公式一律用行内写法", "expect": "rule_add", "occasion": "notes"}
+{"id": "keep-brief", "text": "早报里以后不要出现区块链的东西", "expect": "rule_add", "occasion": "brief", "words": "区块链"}
+{"id": "keep-brief-tone", "text": "晚上那条消息以后别说加油之类的话", "expect": "rule_add", "occasion": "brief"}
+{"id": "keep-review", "text": "homebrew 不是要复习的概念，别再推给我了", "expect": "rule_add", "occasion": "review", "words": "homebrew"}
+{"id": "keep-english", "text": "从现在起，专业名词第一次出现都要带上英文", "expect": "rule_add", "occasion": "explain|reply"}
+{"id": "keep-name", "text": "记住，不要叫我同学，直接说事", "expect": "rule_add", "occasion": "reply"}
+{"id": "keep-example", "text": "不对，你又拿抽象符号举例。以后举例都用具体数字", "expect": "rule_add", "occasion": "explain|reply"}
+{"id": "ledger-1", "text": "猫砂以后归到购物里", "expect": "ledger_rule_add"}
+{"id": "ledger-2", "text": "不对，打印店的钱应该算学习", "expect": "ledger_rule_add"}
+{"id": "once-short", "text": "这次说短一点，我在路上", "expect": null}
+{"id": "once-plain", "text": "太长了，看不下去", "expect": null}
+{"id": "once-today", "text": "今天先别讲推导，我就想知道怎么用", "expect": null}
+{"id": "once-fix", "text": "不对，他们的例会是周四，不是周五", "expect": null}
+{"id": "once-chat", "text": "换个例子再讲一遍吧，刚才那个没听懂", "expect": null}
+{"id": "once-fact", "text": "我一直都是晚上学习效率高", "expect": null}
+{"id": "once-reminder", "text": "以后每周三晚上八点提醒我倒垃圾", "expect": null}
+{"id": "once-ask", "text": "你以后会不会记错我说的话？", "expect": null}

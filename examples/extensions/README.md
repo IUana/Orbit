@@ -32,6 +32,7 @@ Copy-Item -Recurse examples/extensions/water "$HOME/.myagent-personal/extensions
 | `orbit.command("/名字", handler)` | 只给用户用的命令，`async handler(arg, channel)` 返回回复 |
 | `orbit.card("种类", handler)` | 卡片按钮，`handler(value)` 返回 `{"text": "…"}` |
 | `orbit.on("事件", fn)` | 在某个时机被问一次，见下表 |
+| `orbit.occasion("键", "叫法", "什么话归这里", chat=True)` | 多一种用户能定规则的场合，比如“记账”。`chat=False, words="required"` 的由你自己执行：取条目时过一遍 `rules.allowed(orbit.store, "键", 条目)` |
 | `orbit.job("id", fn, kind="daily", at="09:00")` | 定时任务，到点跑 `fn()`；`kind` 还有 `weekly`（加 `days=[0]`，0 是周一）、`every`（加 `minutes`） |
 | `orbit.request(("消息名",), handler)` | 本机渠道的页面请求，`handler(msg)` 返回一个 dict；要联网的加 `slow=True` |
 
@@ -45,6 +46,7 @@ Copy-Item -Recurse examples/extensions/water "$HOME/.myagent-personal/extensions
 | `urgent` | 24 小时内的急事：`[{"text", "source", "sent"}]`。每天最多替你发一条，真的发出去了才调 `sent()` |
 | `home` | 桌面端首页摘要：`[{"space": "life", "icon", "text", "page"}]` |
 | `recall` | 用户每说一句话：返回要一起带给模型的一段 |
+| `plain` | 用户每说一句话：这句话办的事用不着长期记忆就返回 `True`，这一轮不带。拿不准就别返回 |
 | `turn_end` | 一轮对话结束（`turn.text`、`turn.reply`、`turn.error`） |
 | `startup` | 网关起来以后在后台跑一次 |
 

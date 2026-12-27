@@ -1,8 +1,8 @@
 """三档自主权（D47）：把原来散在 approval.py 里的策略显式化成“自动 / 确认 / 只读建议”。
 
-- 自动（auto）：直接执行。只读工具；没接触外部内容时写记忆；扩展登记的可撤销操作（记账、提醒、只出预览的，D83）。
-- 确认（confirm）：发审批卡片。其他写操作、delegate_coding；这个 run 读过外部内容
-  （tainted）之后写记忆。
+- 自动（auto）：直接执行。只读工具；上下文里没有外部内容时写记忆；扩展登记的可撤销操作（记账、提醒、只出预览的，D83）。
+- 确认（confirm）：发审批卡片。其他写操作、delegate_coding；这段对话里还留着外部内容时写记忆
+  （D90：以前只看这一轮，下一轮网页原文还在上下文里，写记忆却变回自动了）。
 - 只读建议（suggest）：不是某个工具的档位，而是 cron / heartbeat / 早晚报这类无人值守 run 的模式——
   只放行只读工具，其余一律拒绝，半夜没人点卡片。skill 执行期的白名单在这之上再收窄一层（扩展的 guard 事件）。
 
@@ -26,7 +26,7 @@ RANK = {AUTO: 0, CONFIRM: 1, DENY: 2}
 LABEL = {AUTO: "自动", CONFIRM: "确认", DENY: "禁止"}
 DECISION = {AUTO: "allow", CONFIRM: "ask", DENY: "deny"}
 
-MEMORY_WRITES = {"core_memory_append", "core_memory_replace"}
+MEMORY_WRITES = {"core_memory_append", "core_memory_replace", "rule_add", "rule_update"}
 # 可撤销的写操作（D47 / D57）。actions.py 里 auto=True 的操作必须都在这里（测试保证）；扩展的由自带扩展自己登记（ext.py）
 AUTO_WRITES = {# D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
                "decision_propose", "goal_propose", "goal_update"}
@@ -67,8 +67,8 @@ def builtin_level(tool, agent, mode: str, args=None, ext_auto=frozenset()) -> tu
     if mode == "coder":
         return (AUTO, "工作区内读写文件") if tool.name in CODER_AUTO else (CONFIRM, "coding sub-agent 的其他操作")
     if tool.name in MEMORY_WRITES:
-        tainted = bool(agent is not None and agent.run_state.get("tainted"))
-        return (CONFIRM, "这个 run 读过外部内容，写记忆要确认") if tainted else (AUTO, "写记忆（未接触外部内容）")
+        held = agent is not None and (agent.run_state.get("tainted") or agent.session.holds_external())
+        return (CONFIRM, "这段对话里还有外部内容，写记忆要确认") if held else (AUTO, "写记忆（上下文里没有外部内容）")
     if tool.name in AUTO_WRITES or tool.name in ext_auto:
         return AUTO, "可撤销的写操作（记账 / 提醒 / 只出预览的操作）"
     if tool.name == "config_set":
@@ -156,7 +156,7 @@ class Autonomy:
             if groups[lvl]:
                 lines.append(f"- {LABEL[lvl]}：{', '.join(groups[lvl])}")
         if tainted_flip:
-            lines.append(f"  其中 {', '.join(tainted_flip)} 在这个 run 读过外部内容之后改为「确认」。")
+            lines.append(f"  其中 {', '.join(tainted_flip)} 在这段对话读过外部内容之后改为「确认」，换到新的一段就恢复。")
         lines.append("- 只读建议：cron、heartbeat、早晚报的 run 只能用只读工具（内置，不能放开）；"
                      "skill 执行期间再按白名单收窄。")
         lines.append("coding sub-agent：工作区内读写文件自动，shell 等其他操作要确认，可授权到任务结束。")

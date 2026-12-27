@@ -31,13 +31,14 @@ MARKERS = {
     "trip_params": "差旅参数补全器",
     "spot_evidence": "掌握度证据分类器",
     "path": "学习路径规划助手",
+    "tidy": "要搬进规则表",
 }
 DEFAULTS = {"extract": {"facts": []}, "update": {"ops": []}, "episode": {"episodes": []},
             "concept": {"concepts": []}, "questions": {"questions": []},
             "insights": {"insights": []}, "summary": "## Goal\n(fake summary)", "dream": {"ops": []},
             "skill_draft": {"name": "", "description": "", "steps": [], "tools": [], "stop": ""},
             "trip_params": {"start": None, "days": None, "place": None, "purpose": None},
-            "spot_evidence": {"evidences": []}, "path": {"topic": "", "outcome": "", "steps": [], "dropped": []}}
+            "spot_evidence": {"evidences": []}, "path": {"topic": "", "outcome": "", "steps": [], "dropped": []}, "tidy": {"rules": [], "rest": {}}}
 
 
 class Router:

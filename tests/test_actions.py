@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from helpers import call, make_gateway, say
-from myagent.personal.autonomy import AUTO, AUTO_WRITES, CONFIRM
+from myagent.personal.autonomy import AUTO, AUTO_WRITES, CONFIRM, MEMORY_WRITES
 from eval.nl_intents import load_cases, run_cases, score_call
 from myagent.llm import FakeLLM
 from myagent.tools import ToolError
@@ -23,11 +23,11 @@ def test_every_action_is_a_tool_and_a_listed_command(tmp_path):
         if a.read_only:
             assert lvl == AUTO, a.name
         elif a.auto:
-            assert a.name in AUTO_WRITES | gw.ext.auto and lvl == AUTO, a.name
-        else:
-            assert lvl == CONFIRM, a.name                              # 撤销 / 取消这类要确认
+            assert a.name in AUTO_WRITES | MEMORY_WRITES | gw.ext.auto and lvl == AUTO, a.name
+        elif a.nl:
+            assert lvl == CONFIRM, a.name                              # 撤销 / 取消这类要确认；只有命令的是用户亲手敲的，没有档位
     names = {a.name for a in gw.actions.actions} | set(gw.tools)
-    assert AUTO_WRITES <= names                                         # 白名单里没有不存在的工具
+    assert AUTO_WRITES | MEMORY_WRITES <= names                         # 白名单里没有不存在的工具
     # 12-09 真实会话里答不上的三件事，现在都有工具了
     assert {"ledger_list", "ledger_undo", "reminder_list"} <= set(gw.tools)
 

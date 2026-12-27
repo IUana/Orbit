@@ -17,6 +17,7 @@ from ..clock import fmt_time
 from .core import DEFAULT_BLOCKS, make_core_tools, render_core, render_side_profile
 from .dream import generate_dream_proposal, get_pending_dream
 from .episodes import build_episodes
+from .expiry import sweep
 from .facts import extract_facts, source_of
 from .reflect import new_memories, reflect
 from .retrieve import Retriever, render_by_side, render_hits
@@ -61,9 +62,11 @@ class MemoryManager:
         # 召回分不分学习 / 生活两边（D79）。Gateway 打开；评测和离线脚本默认不分，和以前的结果可比
         self.by_side = False
         self.tool_space: dict[str, str] = {}       # 用了哪些工具的那一轮直接定分类；扩展登记时往里加（D83）
+        self._swept = None                         # 哪天清理过一次性的旧事（expiry.py）
         self.last_lead: str | None = None          # 最近一句话以哪边为主：study / life / both / None
         self.not_memory: set[str] = set()          # 用了这些工具的那一轮不做抽取（账目不是记忆，不变量 11），扩展登记时往里加
         self.ext = None                            # 扩展宿主，Gateway 挂上来；评测里没有，召回和抽取就只管记忆本身
+        self.watch = None                          # rule_watch.Watch，Gateway 挂上来：抽取事实时顺便认纠正（D89）
         for label, value, limit, desc in DEFAULT_BLOCKS:
             store.ensure_block(label, value, limit, desc)
 
@@ -78,12 +81,16 @@ class MemoryManager:
 
     async def recall(self, user_text: str) -> str:
         """before_run 钩子。召回失败也不能让对话失败：降级成只给时间。
-        by_side 时每句话由代码判断主次、分名额，结果按学习 / 生活 / 通用分组，主边的画像块一起带上（D79）。"""
+        by_side 时每句话由代码判断主次、分名额，结果按学习 / 生活 / 通用分组，主边的画像块一起带上（D79）。
+        扩展说这句话用不着长期记忆（plain，比如“记账 20 中饭”）就不带、也不记召回日志（D88）。"""
         head = f'<context now="{fmt_time(self.clock.now())}">'
         self.last_lead = lead = None
-        if not self.recall_enabled:
+        if not self.recall_enabled or (self.ext and self.ext.collect("plain", user_text)):
             return head + "</context>"
         try:
+            if self._swept != (today := self.clock.now().date()):       # 一天一次：过期的先停用，再召回
+                sweep(self.store, self.clock)
+                self._swept = today
             how = dict(k=self.recall_k, kinds=self.layers, min_relevance=self.min_relevance,
                        kind_caps={"reflection": self.recall_reflection_cap})
             if not self.layers:
@@ -182,7 +189,8 @@ class MemoryManager:
             stats = await extract_facts(self.llm, self.store, self.retriever, self.embedder, self.clock,
                                         user_turns=turns, context=context, source=source_of(session, cursor, stop),
                                         mode=self.mode,
-                                        space=space if since is not None and cursor >= since else None)
+                                        space=space if since is not None and cursor >= since else None,
+                                        watch=self.watch, session=session)
             self.bump_importance(stats["importance"])
             await self._tell("said", turns, f"session:{session.path.name}", space or lead)
         self.store.kv_set(key, end)  # 游标最后才推进：抽取中途失败，下次会重做这一段
@@ -227,10 +235,14 @@ class MemoryManager:
         owed = self.store.kv_get(OWED)
         return owed if owed is not None else {name: 0 for name in self.store.failed_archives(self.clock.time() - 7 * 86400)}
 
+    def unlisted(self, name: str) -> list:
+        """这段会话里哪几句不能再拿出来：不进记忆的那几轮（记账、邀约……），和用户彻底删除的记忆的原话。"""
+        return [*self.store.kv_get(f"not_memory:{name}", []), *self.store.forgotten_spans(name)]
+
     async def archive(self, session):
         """先补完最后一段 facts，再生成 episodes。"""
         await self.extract(session)
-        transcript = session.transcript(skip=self.store.kv_get(f"not_memory:{session.path.name}", []))
+        transcript = session.transcript(skip=self.unlisted(session.path.name))
         if not transcript or "episode" not in self.layers:
             return
         ids = await build_episodes(self.llm, self.store, self.embedder, transcript=transcript,

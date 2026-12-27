@@ -74,7 +74,7 @@ def _dump(obj) -> bytes:
 
 
 def card_parts(card: dict) -> tuple[str, str, list[dict]]:
-    """飞书卡片 → (标题, 正文, [{label, value}])。卡片 JSON 是各模块自己拼的，这里只认用到的几种元素。"""
+    """飞书卡片 → (标题, 正文, [{label, value, primary}])。卡片 JSON 是各模块自己拼的，这里只认用到的几种元素。"""
     title = str(((card.get("header") or {}).get("title") or {}).get("content") or "")
     body, buttons = [], []
 
@@ -92,7 +92,7 @@ def card_parts(card: dict) -> tuple[str, str, list[dict]]:
             body.append(str(el["text"].get("content") or ""))
         elif tag == "button" and isinstance(el.get("value"), dict):
             label = str((el.get("text") or {}).get("content") or "按钮")
-            buttons.append({"label": label, "value": el["value"]})
+            buttons.append({"label": label, "value": el["value"], "primary": el.get("type") == "primary"})
         for key in ("elements", "actions", "columns", "fields"):
             if key in el:
                 walk(el[key])
@@ -185,7 +185,8 @@ class LocalConn:
         if buttons:
             self.cards[cid] = [b["value"] for b in buttons]
         self.write({"type": "card", "id": cid, "title": title, "text": body or text_fallback,
-                    "fallback": text_fallback, "buttons": [b["label"] for b in buttons]})
+                    "fallback": text_fallback, "buttons": [b["label"] for b in buttons],
+                    "primary": next((i for i, b in enumerate(buttons) if b["primary"]), None)})      # 哪个是主按钮；没有就都一样
         await self.flush()
 
     def card_action(self, cid: str, index) -> dict | None:

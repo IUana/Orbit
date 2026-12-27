@@ -15,6 +15,16 @@ from .settings import CONFIG_FILES, SettingsError
 
 SLOW = {"trace_overview", "trace_detail"}      # 要读几 MB 的轨迹文件：另起任务，不挡后面的消息
 MEMORY_ACTIONS = ("edit", "disable", "enable", "space", "forget", "deny")
+RULE_ACTIONS = {        # 规则一栏的按钮 → 哪个操作、带哪些参数
+    "rule_off": lambda i, arg, msg: ("rule_update", {"rule_id": i, "action": "off"}),
+    "rule_on": lambda i, arg, msg: ("rule_update", {"rule_id": i, "action": "on"}),
+    "rule_move": lambda i, arg, msg: ("rule_update", {"rule_id": i, "action": "move", "occasion": arg}),
+    "rule_yes": lambda i, arg, msg: ("rule_hint", {"hint_id": i, "yes": True}),
+    "rule_no": lambda i, arg, msg: ("rule_hint", {"hint_id": i, "yes": False}),
+    "rule_find": lambda i, arg, msg: ("rule_tidy", {"on_page": True}),
+    "rule_bring": lambda i, arg, msg: ("rule_bring", {"only": msg.get("only") or ()}),
+    "rule_leave": lambda i, arg, msg: ("rule_leave", {}),
+}
 GOAL_ACTIONS = ("pause", "resume", "close")
 
 
@@ -120,6 +130,9 @@ async def memory_action(gw, msg):
         if action in ("edit", "space") and not arg:
             raise ValueError("缺少新内容" if action == "edit" else "缺少目标空间")
         text = await commands.memory(gw, f"{action} {mid} {arg}".strip())
+    elif action in RULE_ACTIONS:
+        name, kwargs = RULE_ACTIONS[action](mid, arg, msg)
+        text = await gw.actions.call(name, **kwargs)
     elif action == "decision_retract":
         text = await gw.actions.call("decision_retract", decision_id=int(mid))
     elif action in ("dream_accept", "dream_discard"):

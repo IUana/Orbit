@@ -2,6 +2,7 @@
 from ...personal.ext import Section
 from ...personal.goals import live_goals
 from ...personal.review_filter import filter_reviewable
+from ...personal.rules import allowed
 from . import goal, questions
 from .mastery import TARGET_R, retention, select_review_questions
 from .paths import next_steps
@@ -24,7 +25,7 @@ def plan(store, clock) -> list[dict]:
     out = list(items)
 
     due = []
-    for sp in filter_reviewable([dict(r) for r in store.db.execute(f"SELECT * FROM spots WHERE {PRACTISED}") if r["id"] not in scheduled]):
+    for sp in allowed(store, "review", filter_reviewable([dict(r) for r in store.db.execute(f"SELECT * FROM spots WHERE {PRACTISED}") if r["id"] not in scheduled])):
         r_now = retention(sp["half_life_days"], sp["last_review"], now)
         if (sp["due"] is not None and float(sp["due"]) <= now) or r_now <= 0.7:
             due.append(((float(sp.get("importance") or 1.0) + 1.0) * (1.0 - r_now), r_now, sp))
@@ -81,7 +82,7 @@ def home(store, clock) -> list[dict]:
         else:
             text = f"「{g['goal']}」每一步都达标了，差一道验收题"
         out.append({"space": "study", "icon": "target", "text": text, "page": "goals"})
-    due = store.db.execute(f"SELECT COUNT(*) FROM spots WHERE {PRACTISED} AND due IS NOT NULL AND due <= ?", (clock.time(),)).fetchone()[0]
+    due = len(allowed(store, "review", store.db.execute(f"SELECT title FROM spots WHERE {PRACTISED} AND due IS NOT NULL AND due <= ?", (clock.time(),)).fetchall()))
     if due:
         out.append({"space": "study", "icon": "book", "text": f"{due} 个知识点该复习了", "page": "profile", "tab": "study"})
     return out
@@ -92,7 +93,8 @@ def suggest(store, clock, turn: dict) -> list[dict]:
     if turn["lead"] == "life":
         return []
     now, low, out = clock.time(), turn["text"].lower(), []
-    for r in store.db.execute(f"SELECT id, title, half_life_days, last_review, due FROM spots WHERE {PRACTISED} ORDER BY importance DESC"):
+    rows = store.db.execute(f"SELECT id, title, half_life_days, last_review, due FROM spots WHERE {PRACTISED} ORDER BY importance DESC").fetchall()
+    for r in allowed(store, "review", rows):
         title = str(r["title"] or "").strip()
         if len(title) < MIN_TITLE or title.lower() not in low:
             continue

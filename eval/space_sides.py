@@ -62,7 +62,7 @@ async def run_recall(embedder, cases: list[dict], workdir: Path, *, min_relevanc
     for c in cases:
         try:      # 直接调 retriever：manager.recall 会把失败吞成空块，出错就会被算成“没想起来”
             hits, lead = await memory.retriever.recall(c["query"], k=K, min_relevance=min_relevance)
-            flat = await memory.retriever.search(c["query"], k=K, min_relevance=min_relevance, touch=False, log=False)
+            flat = await memory.retriever.search(c["query"], k=K, min_relevance=min_relevance, log=False)
         except Exception as e:
             rows.append({"id": c["id"], "space": c["space"], "error": repr(e)[:200]})
             continue

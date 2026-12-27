@@ -9,6 +9,7 @@ import re
 
 from ...personal.daily.quarantine import ingest
 from ...personal.ext import Action, ToolError, empty, params, sub
+from ...personal.rules import allowed
 from ...personal.settings import atomic_write
 from . import labeling
 from .config import load_sources_config
@@ -87,7 +88,7 @@ class Papers:
         fallback = await self._ingest(await self._arxiv(src))
         papers = await self._from_pool(src) if src["venues_enabled"] else []
         if not papers and fallback:
-            papers = await rank_papers_async(fallback, store=self.store, embedder=self.orbit.memory.embedder,
+            papers = await rank_papers_async(allowed(self.store, "brief", fallback), store=self.store, embedder=self.orbit.memory.embedder,
                                              security_keywords=src["keywords"])
         return await paper_section(self.store, self.orbit.llm, papers, venue_mode=src["venues_enabled"] and not fallback)
 

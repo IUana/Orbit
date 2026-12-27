@@ -1,6 +1,7 @@
 """桌面端“记忆”页（D74 ④）：只读拼数据，按钮的执行在 gateway.memory_request（等同用户亲手敲 /memory）。
 
-四栏：
+五栏：
+- rules（规则，D89）：怎么做、场合、原话、记下以后又犯了几次；说过两次等你拿主意的、待搬的旧纠正也在这里；
 - me（关于我）：核心块原文、待确认的 /dream 提案、归纳（= 它对你的推断，带依据）、否认过的推断；
 - facts（事实）：带核对过的原话（D74 ⑤）、来自哪次对话；
 - decisions（决定）：结论、理由、前提（都是原话）；
@@ -12,6 +13,8 @@
 import json
 from collections import Counter
 
+from ..session import OUTSIDE
+from . import rule_tidy, rule_watch, rules
 from .history import NAME_RE
 from .memory import decisions as dec
 from .memory.core import SIDE_BLOCKS
@@ -19,7 +22,7 @@ from .memory.denials import list_denials
 from .memory.dream import get_pending_dream
 from .memory.scope import GLOBAL, LABEL, SPACES
 
-TABS = {"me": "关于我", "facts": "事实", "decisions": "决定", "episodes": "经历"}
+TABS = {"me": "关于我", "rules": "规则", "facts": "事实", "decisions": "决定", "episodes": "经历"}
 KIND_OF = {"me": "reflection", "facts": "fact", "episodes": "episode"}
 PAGE = 40
 RECALL_SCAN = 5000          # 只看最近这么多条召回日志，个人规模够用
@@ -109,7 +112,8 @@ def memory_item(store, m: dict, idx: dict) -> dict:
            "created_at": m["created_at"], "valid_from": m["valid_from"], **_space(m.get("space")),
            "disabled": m["valid_to"] is not None, "quote": src.get("quote"),
            "session": session if session and NAME_RE.match(session) else None,
-           "origin": src.get("origin"), "edited": src.get("via") == "memory_edit",
+           "origin": src.get("origin"), "edited": src.get("via") == "memory_edit", "until": src.get("until"),
+           "outside": OUTSIDE if src.get("tainted") else None,
            "used": idx.get(m["id"], {"count": 0, "last": None})}
     if m["kind"] == "reflection":
         ev = []
@@ -141,6 +145,17 @@ def _decision_item(d: dict, tz_fmt=None) -> dict:
             "superseded_by": d.get("superseded_by"), **_space(d.get("space"))}
 
 
+def _rule_items(store, *, q, show) -> list[dict]:
+    n = rule_watch.counts(store)
+    rows = rules.current(store) if show == "active" else [r for r in rules.every(store) if r["valid_to"] is not None]
+    return [{"id": r["id"], "text": r["text"], "occasion": r["occasion"], "occasion_label": rules.label(r["occasion"]), "words": r["words"],
+             "source": rules.heard(r), "session": r["session"] if NAME_RE.match(r["session"] or "") else None, "created_at": r["created_at"],
+             "disabled": r["valid_to"] is not None, "replaced_by": r["superseded_by"], "broken": n.get(r["id"]),
+             "tally": rule_watch.tally(r, n.get(r["id"])), "by_code": bool(r["words"] or rule_watch.checks(r["text"])),
+             "moves": {k: rules.label(k) for k in rules.fits_in(r)}}
+            for r in rows if _matches(q, r["text"], r["quote"], *r["words"])]
+
+
 def overview(store, *, tab: str = "facts", space: str | None = None, q: str = "", show: str = "active",
              offset: int = 0, limit: int = PAGE) -> dict:
     if tab not in TABS:
@@ -150,7 +165,7 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
     show = "disabled" if show == "disabled" else "active"
     q = (q or "").strip().lower()
     counts = {t: len(store.select((k,))) for t, k in KIND_OF.items()}
-    counts["decisions"] = len(dec.list_decisions(store))
+    counts["decisions"], counts["rules"] = len(dec.list_decisions(store)), len(rules.current(store))
     out = {"tab": tab, "tabs": TABS, "counts": counts, "space": space, "q": q, "show": show,
            "spaces": {k: v for k, v in LABEL.items()}}
     if tab == "decisions":
@@ -159,6 +174,11 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
                 if _matches(q, d["conclusion"], *[r.get("text") for r in d["reasons"]],
                             *[p.get("text") for p in d["premises"]])]
         items = [_decision_item(d) for d in rows]
+    elif tab == "rules":
+        items = _rule_items(store, q=q, show=show)
+        out["tidy"] = rule_tidy.view(store)
+        out["asks"] = [{"id": h["id"], "text": h["text"], "occasion": rules.label(h["occasion"]), "quotes": [s["quote"] for s in h["seen"][-3:]]}
+                       for h in rule_watch.waiting(store, store.clock)]
     else:
         idx = recall_index(store)
         items = [memory_item(store, m, idx) for m in _memories(store, KIND_OF[tab], space=space, q=q, show=show)]

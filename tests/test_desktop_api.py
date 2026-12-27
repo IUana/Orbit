@@ -74,7 +74,7 @@ def test_tasks_page_overview_and_buttons(tmp_path):
     assert ov["req"] == 1 and [x["goal"] for x in ov["tasks"]] == ["去上海开会"]
     assert [r["text"] for r in ov["reminders"]] == ["交作业"] and not ov["reminders"][0]["repeat"]
     assert ov["paths"][0]["goal"] == "学 RLHF" and ov["paths"][0]["total"] == 0
-    assert all(r["id"] not in ("morning-brief", "heartbeat") for r in ov["reminders"])   # 内置任务不出现在任务页
+    assert all(r["id"] not in ("morning-brief", "resend") for r in ov["reminders"])   # 内置任务不出现在任务页
     done = asyncio.run(gw.request({"type": "tasks_update", "id": t["id"], "action": "done"}))
     assert done["type"] == "tasks_result" and get_task(memory.store, t["id"])["status"] == "done" and not done["tasks"]
     rid = ov["reminders"][0]["id"]

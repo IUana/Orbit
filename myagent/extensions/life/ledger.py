@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ...tools import ToolError, params
 from ...personal.actions import Action, empty, sub
+from ...personal.cards import button, card
 from ...personal.memory.write_filter import describe_reason
 from ...personal.settings import atomic_write
 
@@ -114,6 +115,13 @@ def parse_when(text: str, now: datetime) -> tuple[datetime | None, str]:
 def negative_amounts(text: str) -> list[float]:
     """文本里带负号的金额（-30、－30、负 30）。日期里的连字符（12-05）前面是数字，不算。"""
     return [float(m.group(1)) for m in _NEG_RE.finditer(text or "")]
+
+
+def is_entry(text: str) -> bool:
+    """只是在记一笔账：“记账 20 中饭”“记账 11.5 中饭，18.2 晚饭”。带着问题或别的事的不算，那些可能用得上记忆（D88）。"""
+    t = (text or "").strip()
+    return bool(len(t) <= 60 and re.match(r"记一?笔?[账帐]", t) and _AMOUNT_RE.search(t)
+                and not re.search(r"[?？\n]|哪|什么|多少|几|吗|怎么|提醒|以后|规则|归", t))
 
 
 def parse_entry(text: str, now: datetime) -> dict:
@@ -299,9 +307,26 @@ def _budget_parse(rest: list[str]) -> dict:
         raise ToolError("预算金额要是数字")
 
 
-def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, said=None):
+def category_of(rules: dict[str, list[str]], keyword: str) -> str | None:
+    """规则里明写着这个词归哪类；没写就是 None（classify 会按最长的词去猜，这里不要）。"""
+    return next((c for c, ws in rules.items() if any(w.lower() == keyword.lower() for w in ws)), None)
+
+
+def undo_rule(rules_path: Path, value: dict) -> dict:
+    """“记住了”卡片上的“不用记”：放回原来的样子。之后又改过就不动。"""
+    category, keyword, old = (str(value.get(k) or "") for k in ("category", "keyword", "old"))
+    rules = load_rules(rules_path)
+    if category_of(rules, keyword) != category:
+        return {"text": f"「{keyword}」的规则之后又改过了，没有动。", "tell": True}
+    left = {c: [w for w in ws if w.lower() != keyword.lower()] for c, ws in rules.items()}
+    atomic_write(Path(rules_path), dump_rules(add_rule(rules, old, keyword) if old else {c: ws for c, ws in left.items() if ws}))
+    return {"text": f"好，不记了：「{keyword}」" + (f"还归「{old}」。" if old else "不再单独归类。")}
+
+
+def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, said=None, turns=None, show_card=None):
     """记账的全部操作（D57）：斜杠命令 /记账 和模型工具共用。账目不是记忆：撤销是物理删除，所以要确认。
-    said() -> 用户最近一句原话（raw）：模型调用 ledger_add 时拿来核对，用户写的是负数就不让模型悄悄改成正数。"""
+    said() -> 用户最近一句原话（raw）：模型调用 ledger_add 时拿来核对，用户写的是负数就不让模型悄悄改成正数。
+    turns() -> 用户最近几句原话，核对归类规则；show_card(card, 文字版)：跟在回复后面的“记住了”卡片（D89）。"""
     def ledger_add(amount: float, note: str = "", date: str = "", currency: str = "CNY") -> str:
         now = clock.now()
         when = None
@@ -382,13 +407,30 @@ def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, sa
             raise ToolError("category 和 keyword 都要填，类别 20 字以内、关键词 30 字以内。")
         return category, keyword
 
-    def ledger_rule_add(category: str, keyword: str) -> str:
-        # D70 ⑥：“奶茶归餐饮”这类话由对话改规则文件（要审批）；改完下一笔就生效（load_rules 每次现读）
+    def rule_guard(category="", keyword="", **_):
+        """D89：直接记、不用审批，所以要核对是用户说的。类别可以是已有的（“奶茶算吃的”→ 餐饮），关键词必须是他说的词。"""
+        category, keyword = _rule_args(category, keyword)
+        lines = [t.lower() for t in turns()[-3:]] if turns else []
+        if not any(keyword.lower() in t for t in lines):
+            raise ToolError(f"用户最近没提到「{keyword}」：keyword 用他原话里的词，不要替他扩大范围。")
+        if category not in load_rules(rules_path) and not any(category.lower() in t for t in lines):
+            raise ToolError(f"没有「{category}」这一类，用户也没说要新建。先看 ledger_rules，或者问他归到哪类。")
+
+    async def ledger_rule_add(category: str, keyword: str) -> str:
+        # D70 ⑥：“奶茶归餐饮”这类话由对话改规则文件；改完下一笔就生效（load_rules 每次现读）
         if rules_path is None:
             raise ToolError("没有配置规则文件路径，改不了。")
         category, keyword = _rule_args(category, keyword)
-        atomic_write(Path(rules_path), dump_rules(add_rule(load_rules(rules_path), category, keyword)))
-        return f"已记下：备注里有「{keyword}」的归到「{category}」，下一笔就按这个分。"
+        now = load_rules(rules_path)
+        old = category_of(now, keyword)
+        if old == category:
+            return f"「{keyword}」本来就归「{category}」，没有改动。"
+        atomic_write(Path(rules_path), dump_rules(add_rule(now, category, keyword)))
+        text = f"备注里有「{keyword}」的归到「{category}」" + (f"（原来归「{old}」）" if old else "")
+        if show_card:
+            await show_card(card("记住了", f"**{text}**\n适用：记账", button("不用记", kind="ledger_rule", action="off", category=category, keyword=keyword,
+                                                                       old=old or "")), f"记住了：{text}。")
+        return f"已记下：{text}，下一笔就按这个分。"
 
     def describe_rule(args: dict) -> str:
         category, keyword = _rule_args(args.get("category"), args.get("keyword"))
@@ -412,9 +454,9 @@ def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, sa
                ledger_budget, params([], category="string", amount="number"), cmd,
                sub("预算", "budget", build=_budget_parse), auto=True),
         Action("ledger_rules", "查看记账的分类规则。", ledger_rules, params([]), cmd, sub("规则", "rules"), read_only=True),
-        Action("ledger_rule_add", "用户说“某样东西以后归某类”时用（要用户审批），比如“奶茶归餐饮”：category=餐饮，keyword=奶茶。"
+        Action("ledger_rule_add", "用户说“某样东西归某类”时用，直接记、用户能一键撤销，比如“奶茶归餐饮”：category=餐饮，keyword=奶茶。"
                "只改分类规则，不改已经记过的账。", ledger_rule_add, params(["category", "keyword"], category="string",
-                                                                       keyword="string"), describe=describe_rule),
+                                                                       keyword="string"), describe=describe_rule, auto=True, tool_guard=rule_guard),
         Action("ledger_add", "记一笔用户自己说出的花销（只记录，不付款）。分类由系统规则决定，不要自己猜类别；"
                "用户没说金额时先问，不要编；用户写的是负数时也先问，不要自己改成正数。", ledger_add,
                params(["amount"], amount="number", note="string", date="string", currency="string"), cmd, parse_add,

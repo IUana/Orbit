@@ -9,6 +9,7 @@ from ...personal import cards
 from ...personal.memory.text import tokens
 from ...personal.profile import parse_proactive_prefs
 from ...personal.review_filter import filter_reviewable, is_reviewable_concept, log_rejected
+from ...personal.rules import allowed, for_writing
 from ...personal.vault import parse_frontmatter, render_frontmatter, safe_name
 from .mastery import retention
 from .misconceptions import BLOCKING, list_for_spot
@@ -121,7 +122,7 @@ async def propose_spot(
     user_msg = (f"概念：{concept}\n补充上下文：{context_text[:1500] or '（无）'}\n"
                 f"<existing>\n{existing_desc}\n</existing>")
     raw = await llm.complete(
-        [{"role": "system", "content": SPOT_DRAFT_PROMPT}, {"role": "user", "content": user_msg}],
+        [{"role": "system", "content": SPOT_DRAFT_PROMPT + for_writing(store, "notes")}, {"role": "user", "content": user_msg}],
         json_mode=True,
     )
     data = parse_json(raw)
@@ -286,11 +287,11 @@ def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | No
 
 
 def list_spot_candidates(store) -> list[str]:
-    """候选概念：收件箱 + 学习路径里已经学会（level ≥ 2）、还没写成笔记的占位知识点（D77 ④）。"""
+    """候选概念：收件箱 + 学习路径里已经学会（level ≥ 2）、还没写成笔记的占位知识点（D77 ④）。用户定了不要推荐的不列（D89）。"""
     out = _inbox(store)
     seen = {x.lower() for x in out} | {str(x).strip().lower() for x in store.kv_get("dismissed_concepts", []) or []}
-    return out + [r["title"] for r in store.db.execute(
-        "SELECT title FROM spots WHERE path IS NULL AND level >= 2 ORDER BY last_seen DESC") if r["title"].lower() not in seen]
+    return allowed(store, "review", out + [r["title"] for r in store.db.execute(
+        "SELECT title FROM spots WHERE path IS NULL AND level >= 2 ORDER BY last_seen DESC") if r["title"].lower() not in seen], name=str)
 
 
 def _inbox(store) -> list[str]:

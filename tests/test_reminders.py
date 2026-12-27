@@ -160,7 +160,7 @@ def test_reminder_tools_autonomy_and_cancel():
         assert "取消" in await gw.command(f"/remind cancel {job_id}")
         assert job_id not in gw.scheduler.jobs
         assert gw.memory.store.reminder_rows()[0]["status"] == "cancelled"
-        assert "内置任务不能删除" in await gw.command("/remind cancel heartbeat")
+        assert "内置任务不能删除" in await gw.command("/remind cancel resend")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         gw, _, _, clock, _ = make_gateway(tmp, [])
         asyncio.run(scenario(gw, clock))
@@ -184,7 +184,7 @@ def test_cancel_card_says_which_reminder():
         report = add("cron_add", name="周报", prompt="把这周的笔记整理成一段话", kind="weekly", at="20:00", days="6")
         for tool in ("reminder_cancel", "cron_remove"):
             assert card(tool, job_id=report) == "取消定时任务「周报」（每周日 20:00），之后不会再运行"
-        assert "取消不了" in card(job_id="heartbeat")
+        assert "取消不了" in card(job_id="resend")
         assert "没有编号为 nope 的提醒" in card(job_id="nope") and "没有编号" in card()
 
 

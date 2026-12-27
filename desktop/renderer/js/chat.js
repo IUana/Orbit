@@ -96,6 +96,7 @@ function refRow(it) {
     h('span', { class: 'pill', text: { fact: '事实', episode: '经历', reflection: '推断' }[it.kind] || it.kind }),
     h('span', { class: 'ref-text', text: it.text }),
     it.state !== 'active' ? h('span', { class: 'faint', text: it.state === 'superseded' ? '（后来改写过）' : '（已停用）' }) : null,
+    it.outside ? h('span', { class: 'faint', text: `· ${it.outside}` }) : null,
     it.via.includes('tool') && !it.via.includes('recall') ? h('span', { class: 'faint', text: '· 它主动查的' }) : null,
     h('button', { class: 'link', text: '在记忆页看', onclick: () => focusMemory(it) }));
 }
@@ -394,7 +395,7 @@ function collapseCard(el, line) {
 
 on('card', (msg) => {
   const buttons = (msg.buttons || []).map((label, index) => h('button', {
-    class: index === 0 ? 'btn primary' : 'btn', text: label,
+    class: index === msg.primary ? 'btn primary' : 'btn', text: label,
     onclick: async (e) => {
       e.currentTarget.closest('.card-actions').querySelectorAll('button').forEach((b) => { b.disabled = true; });
       cards.get(msg.id).chosen = label;

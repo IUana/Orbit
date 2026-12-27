@@ -1,7 +1,7 @@
 """12-13 issue：agent 不知道自己的构造，反过来问用户“终端那条线是真的吗”“有没有审批弹窗”。"""
 from types import SimpleNamespace
 
-from myagent.personal import approval, prompts
+from myagent.personal import approval, prompts, rules
 from myagent.personal.autonomy import CONFIRM, builtin_level
 from myagent.extensions.feishu import channel as feishu
 from myagent.personal.channels import local
@@ -24,6 +24,7 @@ def test_overview_facts_match_the_code():
     assert "desktop" in (local.__doc__ or "") + local.__loader__.get_source(local.__name__)   # 桌面壳也走本机渠道
     from myagent.personal.settings import CHAT_SETTABLE
     assert "/ext enable" in OVERVIEW and "PA_HOME/extensions" in OVERVIEW            # D83：扩展只能由用户启用
+    assert f"每种场合最多 {rules.MAX_PER_OCCASION} 条" in OVERVIEW and "rule_add" in OVERVIEW
     assert "config_set" in OVERVIEW and not any(k.endswith("_KEY") for k in CHAT_SETTABLE)   # 密钥不能在对话里改
 
 

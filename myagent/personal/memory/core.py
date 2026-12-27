@@ -100,7 +100,7 @@ def make_core_tools(store) -> list[Tool]:
         return f"已更新 {label}（{len(value)} 字符）。下一轮对话起生效。new_text 为空表示删除。"
 
     return [
-        Tool("core_memory_append", "往核心记忆块末尾追加一条。只写长期稳定、以后每次对话都用得上的信息。",
+        Tool("core_memory_append", "往核心记忆块末尾追加一条。只写长期稳定、以后每次对话都用得上的信息；用户要求以后怎么做的，用 rule_add。",
              params(["label", "text"], label="string", text="string"), core_memory_append),
         Tool("core_memory_replace", "精确替换核心记忆块里的一段文字；new_text 为空字符串表示删除这段。",
              params(["label", "old_text", "new_text"], label="string", old_text="string", new_text="string"),

@@ -25,7 +25,7 @@ class Action:
     command: str | None = None                 # 所属斜杠命令（None = 只给模型用）
     parse: Callable[[str], dict | None] | None = None   # 斜杠参数 → kwargs；不认识返回 None，交给下一个
     read_only: bool = False
-    auto: bool = False                         # 可撤销的写操作：应当出现在 autonomy.AUTO_WRITES
+    auto: bool = False                         # 可撤销的写操作：应当出现在 autonomy.AUTO_WRITES 或 MEMORY_WRITES
     nl: bool = True                            # 能由自然语言触发（= 注册成工具）
     tool_guard: Callable[..., None] | None = None   # 只在模型调用时先跑的检查（失败抛 ToolError），比如核对用户原话；
                                                     # 斜杠命令的参数是用户亲手敲的，由 parse 自己校验

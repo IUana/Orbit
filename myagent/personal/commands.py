@@ -8,6 +8,7 @@ import re
 from ..compaction import estimate_tokens
 from ..tools import ToolError, params
 from . import goals as goals_mod
+from . import rule_actions, rules
 from .actions import Action, sub
 from .autonomy import PERMISSION_MODES, set_permission
 from .memory import decisions as decisions_mod
@@ -15,6 +16,7 @@ from .memory import denials
 from .memory.dream import apply_dream_proposal, discard_dream_proposal, format_dream_proposal, get_pending_dream
 from .memory.export import export_memories
 from .memory.retrieve import render_hits
+from .memory.scope import GLOBAL
 from .memory.scope import LABEL as SPACE_LABEL
 from .memory.scope import normalize
 from .metrics import compute_metrics, format_metrics
@@ -112,15 +114,15 @@ async def memory(gw, arg: str) -> str:
     rest, store = rest.strip(), gw.memory.store
     mid = int(rest.lstrip("fer")) if re.fullmatch(r"[fer]?\d+", rest) else None
     if sub == "search" and rest:
-        hits = await gw.memory.retriever.search(rest, k=10, include_expired=True, touch=False, log=False)
+        hits = await gw.memory.retriever.search(rest, k=10, include_expired=True, log=False)
         return render_hits(hits) or "没有找到。"
     if sub == "forget" and mid is not None:
         store.forget(mid)
-        return f"已彻底删除记忆 {rest}。"
+        return f"已彻底删除记忆 {rest}。当时的对话还留在本机的历史会话里，但我不会再去翻那几句。"
     if sub in ("off", "on"):
         store.kv_set("recall_enabled", sub == "on")
         return ("已开启记忆召回。" if sub == "on" else
-                "已关闭记忆召回：之后的对话只注入当前时间，memory_search 也不可用；"
+                "已关闭记忆召回：之后的对话只注入当前时间，memory_search 和 chat_history 也不可用；"
                 "核心记忆和后台记忆写入照常（要停写入请 /memory disable 或 forget）。发 /memory on 恢复。")
     if sub == "disable" and mid is not None:
         return (f"已停用记忆 {rest}（可以用 /memory enable {rest} 撤回）。" if store.disable(mid) else
@@ -150,7 +152,7 @@ async def memory(gw, arg: str) -> str:
     if sub == "export":
         try:
             paths = export_memories(store, gw.cfg.home / "exports", fmt=rest or "md", clock=gw.clock,
-                                    extra=lambda space: gw.ext.collect("export", space))
+                                    extra=lambda space: (rules.exported(store) if space == GLOBAL else []) + gw.ext.collect("export", space))
         except ValueError as e:
             return str(e)
         return "已按空间导出：\n" + "\n".join(f"- {p}" for p in paths)
@@ -345,6 +347,7 @@ COMMANDS = {
     "/dream": ("画像归并提案：生成、查看、确认", dream),
     "/brief": ("立即生成一份早报（不发送）；/brief show [YYYY-MM-DD] 看已发的", brief),
     "/checkin": ("立即生成晚间打卡（不发送）", checkin),
+    "/规则": ("你定的规矩：/规则 看全部 · <场合> <怎么做> · 停用 <编号> · 恢复 <编号> · 场合 <编号> <场合> · 又犯 <编号> · 整理", lambda gw, arg: rule_actions.USAGE),
     "/目标": ("目标（科研跟踪 / 学习目标）：/目标 看全部 · pause | resume | close <id> · level <id> <档位> · run <id> · deadline | skip | cap · confirm | discard <草稿 id>", goal),
     "/决定": ("决策记忆：/决定 看全部 · <结论> 因为 <理由>[；前提：…] · review <id> · retract <id> · confirm | discard <预览 id>", decision),
     "/reflect": ("立即反思一次", reflect),

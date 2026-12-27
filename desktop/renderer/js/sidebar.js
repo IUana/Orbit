@@ -62,7 +62,7 @@ export function markPage(page) {
   $('#settings-btn').classList.toggle('active', page === 'settings');
 }
 
-// 历史会话按天分组（D72 后续）：一条 = 一个主会话文件。换会话的规则在网关（/new、空闲 4 小时、跨凌晨 4 点），
+// 历史会话按天分组（D72 后续）：一条 = 一个主会话文件。换会话的规则在网关（一天一段，凌晨换；/new 随时换），
 // 这里只负责让人看懂：小标题写哪天，每条写起止时间；只有早报 / 提醒的会话用主动消息的名字当标题。
 const dayLabel = (ts) => when(ts).replace(/ \d\d:\d\d$/, '');
 

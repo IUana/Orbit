@@ -1,10 +1,11 @@
-// 记忆页（D74 ④）：关于我 / 事实 / 决定 / 经历。每条显示来源原话、形成时间、分类、最近被哪次对话参考；
+// 记忆页（D74 ④）：关于我 / 规则 / 事实 / 决定 / 经历。每条显示来源原话、形成时间、分类、最近被哪次对话参考；
 // 按钮等同亲手敲 /memory、/dream、/决定（“忘掉”是物理删除，先弹确认）。记忆文本都是网关给的纯文本，一律 textContent。
 import { $, h, icon, when } from './dom.js';
 import { request } from './gw.js';
 import { loadHistory } from './chat.js';
 import { confirmDialog } from './modal.js';
 import { closeGraph, renderGraph } from './memory-graph.js';
+import { ruleCard, rulesHead } from './memory-rules.js';
 import { openPage } from './sidebar.js';
 
 const GRAPH = 'graph';        // 轨道图（D78）：第一个标签，数据走单独的 memory_graph 请求
@@ -29,9 +30,9 @@ async function fetchView(extra = {}) {
   else render(res);
 }
 
-async function act(action, id, arg) {
+async function act(action, id, arg, more = {}) {
   try {
-    const msg = { type: 'memory_action', action, id, ...view };
+    const msg = { type: 'memory_action', action, id, ...view, ...more };
     if (!msg.space) delete msg.space;
     if (arg !== undefined) msg.arg = arg;
     const res = await request(msg);
@@ -81,17 +82,18 @@ function render(res) {
   $('#memory-tools').replaceChildren(...toolbar(res));
   const body = [];
   if (res.tab === 'me') body.push(...meHead(res));
+  if (res.tab === 'rules' && view.show === 'active') body.push(...rulesHead(res, act));
   if (!res.items.length) {
     body.push(h('p', { class: 'empty', text: view.q ? '没有匹配的记忆。' : (view.show === 'disabled' ? '没有停用的记忆。' : emptyText(res.tab)) }));
   }
-  for (const it of res.items) body.push(res.tab === 'decisions' ? decisionCard(it) : memoryCard(it, res.tab));
+  for (const it of res.items) body.push(itemCard(it, res.tab));
   if (res.more) {
     body.push(h('button', { class: 'btn ghost small more', text: `再显示 ${Math.min(40, res.total - res.offset - res.items.length)} 条`,
       onclick: async () => {
         const next = await request({ type: 'memory_overview', ...view, space: view.space || undefined, offset: res.offset + res.items.length });
         $('#memory-body .more')?.remove();
         data = next;
-        for (const it of next.items) $('#memory-body').append(next.tab === 'decisions' ? decisionCard(it) : memoryCard(it, next.tab));
+        for (const it of next.items) $('#memory-body').append(itemCard(it, next.tab));
         if (next.more) $('#memory-body').append(h('p', { class: 'muted small', text: '还有更多，缩小筛选范围看看。' }));
       } }));
   }
@@ -107,8 +109,14 @@ function render(res) {
   }
 }
 
+function itemCard(it, tab) {
+  if (tab === 'rules') return ruleCard(it, act, openSession);
+  return tab === 'decisions' ? decisionCard(it) : memoryCard(it, tab);
+}
+
 function emptyText(tab) {
   return {
+    rules: '还没有规则。在对话里说“以后……”“别再……”，就会记在这里。',
     me: '它还没有对你做出推断。聊得多了，每晚会从事实里归纳出一些规律放在这里。',
     facts: '还没有记住关于你的事实。',
     decisions: '还没有记下的决定。在对话里说“我决定……因为……”，确认后会出现在这里。',
@@ -141,7 +149,7 @@ function toolbar(res, orbit = null) {
     h('input', { type: 'checkbox', checked: view.show === 'disabled',
       onchange: (e) => { view.show = e.target.checked ? 'disabled' : 'active'; fetchView(); } }),
     res.tab === 'decisions' ? '看撤回 / 被取代的' : '看已停用的');
-  return [tabs, h('div', { class: 'memory-filters' }, space, search, show)];
+  return [tabs, h('div', { class: 'memory-filters' }, res.tab === 'rules' ? null : space, search, show)];     // 规则按场合分，不分学习 / 生活
 }
 
 function meHead(res) {
@@ -203,6 +211,8 @@ function memoryCard(it, tab) {
   const meta = h('div', { class: 'mem-meta small muted' },
     h('span', { class: 'pill', text: it.space_label }),
     h('span', { text: `记于 ${when(it.created_at)}` }),
+    it.outside ? h('span', { text: it.outside, title: '那段对话里读过网页或论文，里面的说法可能来自它们，没有核实过' }) : null,
+    it.until ? h('span', { text: it.disabled ? `${it.until} 的事` : `${it.until} 的事，过后一周自动停用` }) : null,
     usedLine(it));
   const body = editing === it.id ? editBox(it) : h('div', { class: 'mem-text', text: it.text });
   const evidence = it.evidence?.length ? h('details', { class: 'mem-evidence small' },

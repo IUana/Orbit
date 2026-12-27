@@ -17,6 +17,10 @@ class ToolError(Exception):
     """工具的“正常失败”：文本会原样返回给模型，让它自己修正。"""
 
 
+class External(str):
+    """工具这一次的结果里带着外部内容，但它不总是这样（比如翻以前的对话）。总是这样的直接标 untrusted。"""
+
+
 @dataclass
 class Tool:
     name: str
@@ -24,7 +28,7 @@ class Tool:
     parameters: dict
     run: Callable[..., object]   # 同步函数或 async 函数都可以
     read_only: bool = False      # 权限层用：只读工具可以免审批
-    untrusted: bool = False      # 结果来自外部内容（论文摘要、代码仓库）：给本次 run 打上 tainted 标记
+    untrusted: bool = False      # 结果来自外部内容（论文摘要、代码仓库）：这次 run 打上 tainted，结果也记进日志（external）
     describe: Callable[[dict], str] | None = None   # 审批卡片上给人看的一句话（参数本身看不出后果时用）
 
     def schema(self) -> dict:

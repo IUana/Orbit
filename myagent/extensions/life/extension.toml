@@ -27,6 +27,7 @@ task = "/task"
 
 [names]
 "ledger_*" = "记账"
+"ledger_rule" = "记账分类规则"
 "reminder_*" = "设提醒"
 "cron_*" = "设提醒"
 "task_*" = "更新任务"

@@ -121,7 +121,7 @@ class Ours:
     async def answer(self, question, when):
         self.clock.set(when)
         hits = await self.memory.retriever.search(question, k=self.k, kinds=self.memory.layers,
-                                                  include_expired=True, touch=False) if self.memory.layers else []
+                                                  include_expired=True) if self.memory.layers else []
         mem = self.memory.core_prompt() + "\n\n<recalled_memories>\n" + (render_hits(hits) or "（无）") + "\n</recalled_memories>"
         return await self.llm.complete([{"role": "user", "content": READER_PROMPT.format(
             now=fmt_time(when), memory=mem, question=question)}])
@@ -144,6 +144,7 @@ def build(name: str, llm, embedder, **kw):
         "ours-no_episodes": {"layers": ("fact", "reflection")},
         "ours-no_reflection": {"layers": ("fact", "episode")},
         "ours-vector_only": {"weights": Weights(keyword=0.0)},
+        "ours-before_d88": {"weights": Weights(importance=2.0)},     # R6 报告里的成绩是这套权重跑的
         "ours-relevance_only": {"weights": Weights(recency=0.0, importance=0.0)},
     }
     if name not in presets:

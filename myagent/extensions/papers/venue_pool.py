@@ -17,6 +17,7 @@ import random
 import urllib.request
 
 from ...personal.daily.arxiv import match_keywords
+from ...personal.rules import allowed
 from .search import lookup_abstract
 from .venues import MIN_PAPERS, editions_for, norm_title, parse, parse_ndss_abstract
 
@@ -162,8 +163,9 @@ class VenuePool:
                 continue
             rows = data.get("items", []) if isinstance(data, dict) else data
             pushed.update(norm_title(x.get("title") or "") for x in rows if isinstance(x, dict))
-        return [dict(r) for r in self.store.db.execute("SELECT * FROM venue_papers WHERE pushed_day IS NULL")
+        rows = [dict(r) for r in self.store.db.execute("SELECT * FROM venue_papers WHERE pushed_day IS NULL")
                 if r["norm_title"] not in pushed]
+        return allowed(self.store, "brief", rows)       # 用户说过早报里不想看到的（D89）
 
     # ---------------- 每天选篇 ----------------
     async def select_today(self, *, keywords, embedder=None, per_day: int = 3, new_slots: int = 2,

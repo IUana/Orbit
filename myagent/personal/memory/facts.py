@@ -14,6 +14,7 @@ import re
 
 from ...llm import parse_json
 from ..clock import fmt_time
+from .expiry import until_of
 from .scope import label_of
 from .write_filter import log_blocked
 
@@ -29,7 +30,7 @@ EXTRACT_PROMPT = """你是个人助理的记忆抽取器。
 
 抽取关于用户本人、值得长期记住的信息：身份背景、偏好、习惯、计划、进展、决定、困难、承诺的截止时间。
 - 每条一句话，自包含，主语写“用户”。
-- 相对时间（昨天、下周三）换算成绝对日期。
+- 相对时间（昨天、下周三）换算成绝对日期；将来的事没说年份，就取今天之后最近的那一天（12 月说的“1 月 5 日提醒我”是明年）。
 - 状态变了就写清楚变化：“用户把实验环境从 venv 换成了 conda”。
 - 不要抽取：寒暄、一次性的提问本身、助手说的话、和用户无关的知识。
 - 严禁抽取：API Key / Token / 密码 / Cookie / .env 配置值、身份证号或银行卡号、一次性终端报错堆栈或临时调试态、以及任何公司或实习相关的账号、邮箱、文档、代码仓库与内部项目信息。
@@ -40,8 +41,10 @@ EXTRACT_PROMPT = """你是个人助理的记忆抽取器。
   - life：日常起居、花钱记账、出行、健康、家人朋友、娱乐、日常办事。
   - global：两种场合都用得上的，比如姓名、生日、时区、希望助理怎么回答。
   看内容本身，不看用户当时在聊什么；提醒按它提醒的那件事归类。
+- until：只给一次性的事（某天的提醒、安排、待办），写它哪天过去，和 text 里的日期一致；长期有效的填 null。
+  一句话里两种都有就拆成两条：“小林的生日是 3 月 8 日”长期有效，“3 月 8 日提醒用户给小林打电话”过了那天就没用了。
 
-只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "...", "space": "study"}}]}}；没有值得记的就输出 {{"facts": []}}。
+只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "...", "space": "study", "until": null}}]}}；没有值得记的就输出 {{"facts": []}}。
 
 今天是 {today}。"""
 
@@ -70,9 +73,16 @@ def verified_quote(store, quote, user_texts) -> str | None:
     return None if store.check_write(q) else q
 
 
-def _with_quote(source: dict, quote: str | None) -> dict:
-    """qv=1 标记“抽取时核对过原话”，原话覆盖率（指标）只算这些；side=auto 标记“分类是自动标的”（D79），改分类率只算这些。"""
-    return {**source, "qv": 1, "side": "auto", **({"quote": quote} if quote else {})}
+def is_rule(quote: str | None, rules: list[str]) -> bool:
+    """这条事实的依据就是用户定规矩的那句话（D89）：规则表里有了，不再存一份。一句话里还说了别的，就照常存。"""
+    n = _NON_WORD.sub("", quote or "").lower()
+    return bool(n) and any(n in r or (r in n and len(r) >= 0.6 * len(n)) for r in (_NON_WORD.sub("", x).lower() for x in rules) if r)
+
+
+def _with_quote(source: dict, quote: str | None, until: str | None = None) -> dict:
+    """qv=1 标记“抽取时核对过原话”，原话覆盖率（指标）只算这些；side=auto 标记“分类是自动标的”（D79），改分类率只算这些。
+    until：一次性的事哪天过去（D88）。"""
+    return {**source, "qv": 1, "side": "auto", **({"quote": quote} if quote else {}), **({"until": until} if until else {})}
 
 
 def _numbered(items) -> str:
@@ -80,23 +90,32 @@ def _numbered(items) -> str:
 
 
 async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, context, source,
-                        mode="update", similar_k=5, space=None) -> dict:
-    """返回 {"ADD": n, "UPDATE": n, "DELETE": n, "NOOP": n, "BLOCKED": n, "importance": 累计重要度}。"""
+                        mode="update", similar_k=5, space=None, watch=None, session=None) -> dict:
+    """watch（rule_watch.Watch）：顺便认一下用户有没有在纠正助手，不多一次调用。
+    返回 {"ADD": n, "UPDATE": n, "DELETE": n, "NOOP": n, "BLOCKED": n, "importance": 累计重要度}。"""
     stats = {"ADD": 0, "UPDATE": 0, "DELETE": 0, "NOOP": 0, "BLOCKED": 0, "importance": 0.0}
     side = lambda f: space or label_of(f.get("space"))     # space：这一轮用的工具已经定了哪一边（D79）
     if not user_turns:
         return stats
-    today = fmt_time(clock.now())
+    now = clock.now()
+    today, day = fmt_time(now), now.date().isoformat()
     new_text = "\n".join(f"[{fmt_time(t['ts'])}] {t['text']}" for t in user_turns)
     ctx_text = "\n".join(f"{c['role']}: {c['text'][:300]}" for c in context) or "（无）"
-    related = await retriever.search(new_text, k=10, kinds=("fact",), touch=False, log=False)
+    related = await retriever.search(new_text, k=10, kinds=("fact",), log=False)
+    asks, known = watch.prompt() if watch else ("", "")
     raw = await llm.complete([
-        {"role": "system", "content": EXTRACT_PROMPT.format(today=today)},
+        {"role": "system", "content": EXTRACT_PROMPT.format(today=today) + asks},
         {"role": "user", "content": f"<context>\n{ctx_text}\n</context>\n\n<existing>\n"
                                     f"{_numbered([h.text for h in related])}\n</existing>\n\n"
-                                    f"<new_messages>\n{new_text}\n</new_messages>"},
+                                    f"<new_messages>\n{new_text}\n</new_messages>{known}"},
     ], json_mode=True)
-    facts = [f for f in parse_json(raw).get("facts", []) if str(f.get("text", "")).strip()]
+    got, said = parse_json(raw), [t["text"] for t in user_turns]
+    if watch:
+        try:
+            watch.take(got.get("asks"), session, said)
+        except Exception:       # 认纠正出了错，不能连累事实
+            log.exception("登记纠正失败")
+    facts = [f for f in got.get("facts", []) if str(f.get("text", "")).strip()]
     # 前置黑名单过滤：在向量化、比对和记日志前就截断敏感内容，防止明文密钥流入 embedder 或 NOOP/DELETE 日志
     allowed_facts = []
     for f in facts:
@@ -108,9 +127,11 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
             continue
         allowed_facts.append(f)
     facts = allowed_facts
-    said = [t["text"] for t in user_turns]
     for f in facts:
         f["quote"] = verified_quote(store, f.get("quote"), said)
+        f["until"] = until_of(f.get("until"), f["text"], day)
+    ruled = store.rule_quotes()
+    facts = [f for f in facts if not is_rule(f["quote"], ruled)]
     if not facts:
         return stats
     vecs = await embedder.embed([f["text"] for f in facts])
@@ -129,8 +150,8 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
                 stats["NOOP"] += 1
                 continue
             seen.add(h)
-            store.add("fact", f["text"], importance=f.get("importance", 5), vec=v, source=_with_quote(source, f["quote"]),
-                      space=side(f))
+            store.add("fact", f["text"], importance=f.get("importance", 5), vec=v,
+                      source=_with_quote(source, f["quote"], f["until"]), space=side(f))
             stats["ADD"] += 1
             stats["importance"] += float(f.get("importance", 5))
         return stats
@@ -138,7 +159,7 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
     # 第二阶段：每条新事实找相似的旧事实，合并成一张临时编号表
     existing, temp = [], {}
     for f in facts:
-        for h in await retriever.search(f["text"], k=similar_k, kinds=("fact",), touch=False, log=False):
+        for h in await retriever.search(f["text"], k=similar_k, kinds=("fact",), log=False):
             if h.id not in temp.values():
                 temp[len(existing)] = h.id
                 existing.append(h.text)
@@ -173,7 +194,9 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
                 continue
             vec = v if text == f["text"] else (await embedder.embed([text]))[0]
             old = store.get(target)
-            store.supersede(target, text, importance=max(imp, old["importance"]), vec=vec, source=_with_quote(source, f["quote"]),
+            # 旧的本来就是一次性的，改期后才接着算一次性：“小林的生日”和“那天提醒我”并成一条时，不能跟着提醒一起过期
+            until = until_of(f["until"], text, day) if old["source"].get("until") else None
+            store.supersede(target, text, importance=max(imp, old["importance"]), vec=vec, source=_with_quote(source, f["quote"], until),
                             reason=f"新事实：{f['text']}")
             touched.add(target)
         elif kind == "DELETE":
@@ -189,7 +212,7 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
                 log_blocked(f["text"], reason=blocked, where="facts.add", logger=log)
                 stats["BLOCKED"] += 1
                 continue
-            store.add("fact", f["text"], importance=imp, vec=v, source=_with_quote(source, f["quote"]), space=side(f))
+            store.add("fact", f["text"], importance=imp, vec=v, source=_with_quote(source, f["quote"], f["until"]), space=side(f))
         stats[kind] += 1
         if kind in ("ADD", "UPDATE"):
             stats["importance"] += imp

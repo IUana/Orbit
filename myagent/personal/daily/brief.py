@@ -6,7 +6,7 @@
 import logging
 from collections import defaultdict
 
-from .. import cards
+from .. import cards, rules
 from ..ext import Section
 from ..memory.dream import format_dream_proposal, get_pending_dream
 from .planner import plan_candidates, plan_capacity
@@ -27,8 +27,14 @@ def assemble(header: str, got: list) -> dict:
             "elements": [e for p in parts for e in p.elements], "sent": [p.sent for p in parts if p.sent]}
 
 
-async def compose_morning(host, store, llm, clock, *, cal_info: dict, own=()) -> dict:
-    """host：扩展宿主（gateway.ext）。own：底座自己的几段，[(order, fn)]。"""
+async def look_over(header: str, got: list, look, at: int | None = None) -> list:
+    """例行检查（D89）：看过写好的正文再说话，免得重复；有要补的就加一段，at 是插在哪。"""
+    more = await look(assemble(header, got)["text"]) if look else None
+    return got[:at] + [more] + got[at:] if more and at is not None else got + [more] if more else got
+
+
+async def compose_morning(host, store, llm, clock, *, cal_info: dict, own=(), look=None) -> dict:
+    """host：扩展宿主（gateway.ext）。own：底座自己的几段，[(order, fn)]。look(正文) → 例行检查要补的一段，没有就 None。"""
     async def agenda():
         lines = ["**📅 今日日程与待办**"]
         for ev in cal_info.get("events") or []:
@@ -40,15 +46,16 @@ async def compose_morning(host, store, llm, clock, *, cal_info: dict, own=()) ->
         return "\n".join(lines + [x for more in await host.gather("agenda") for x in more])
 
     async def plan():      # 排在日程后面：邮件里新的截止日这时已经进了候选
-        picked = plan_candidates(host, store)[:plan_capacity(cal_info)]
-        prose = await _plan_prose(llm, picked, cal_info)
+        picked = rules.allowed(store, "brief", plan_candidates(host, store))[:plan_capacity(cal_info)]
+        prose = await _plan_prose(llm, picked, cal_info, rules.for_writing(store, "reply", "brief"))
         lines = [f"**🎯 今日计划（{len(picked)} 项）**", *([prose] if prose else []),
                  *(f"{i}. {p['title']} — {p['detail']}" for i, p in enumerate(picked, 1))]
         return Section("\n".join(lines), record={"plan": picked})
 
     today = clock.now().strftime("%Y-%m-%d")
     got = await host.gather("morning", own=[(AGENDA, agenda), (PLAN, plan), (DREAM, lambda: _dream(store)), *own])
-    msg = assemble(f"### 🌅 早报 · {today}", got)
+    header = f"### 🌅 早报 · {today}"
+    msg = assemble(header, await look_over(header, got, look))
     return {"date": today, **msg, "card": cards.card(f"早报 · {today}", [cards.md(msg["text"]), *msg["elements"]], template="blue")}
 
 
@@ -63,13 +70,13 @@ def _dream(store) -> Section | None:
                                                                    cards.button("暂不更新", **value, action="discard"))])
 
 
-async def _plan_prose(llm, picked: list[dict], cal_info: dict) -> str:
+async def _plan_prose(llm, picked: list[dict], cal_info: dict, ruled: str = "") -> str:
     """把代码挑好的 1–3 件事串成一句导语；写不出来就只有列表。"""
     if not picked:
         return "今天暂无特定待办，可按当前重心自由推进。"
     items = "\n".join(f"- [{p['kind']}] {p['title']}（{p['detail']}）" for p in picked)
     prompt = ("你是个人助理，正在写早报末尾的「今日计划」导语（仅 1-2 句温和具体的中文建议，不要增删任务）。\n"
-              f"今日可用空闲时间约 {cal_info.get('free_hours', '未知')} 小时，系统选定的任务如下：\n{items}")
+              f"今日可用空闲时间约 {cal_info.get('free_hours', '未知')} 小时，系统选定的任务如下：\n{items}\n{ruled}")
     return await one_line(llm, prompt)
 
 

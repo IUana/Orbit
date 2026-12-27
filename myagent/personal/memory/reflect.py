@@ -18,6 +18,7 @@ from collections import Counter
 import numpy as np
 
 from ...llm import parse_json
+from ...session import OUTSIDE
 from . import denials
 from .scope import GLOBAL
 from .write_filter import log_blocked
@@ -63,12 +64,12 @@ async def reflect(llm, store, retriever, embedder, *, since_id: int = 0, min_new
     for q in questions:
         if len(new_ids) >= max_total:
             break
-        hits = await retriever.search(q, k=per_question, kinds=("fact", "episode"), touch=False, log=False)
+        hits = await retriever.search(q, k=per_question, kinds=("fact", "episode"), log=False)
         if max_reflection_evidence:
-            hits += await retriever.search(q, k=max_reflection_evidence, kinds=("reflection",), touch=False, log=False)
+            hits += await retriever.search(q, k=max_reflection_evidence, kinds=("reflection",), log=False)
         if not hits:
             continue
-        listing = "\n".join(f"{i}. [{KIND_TAG[h.kind]}] {h.text}" for i, h in enumerate(hits))
+        listing = "\n".join(f"{i}. [{KIND_TAG[h.kind]}{f'，{OUTSIDE}' if h.tainted else ''}] {h.text}" for i, h in enumerate(hits))
         raw = await llm.complete([{"role": "user", "content": INSIGHTS_PROMPT.format(question=q, statements=listing)}],
                                  json_mode=True)
         for ins in parse_json(raw).get("insights", [])[:2]:
@@ -100,7 +101,8 @@ async def reflect(llm, store, retriever, embedder, *, since_id: int = 0, min_new
             top = Counter(h.space for h in cited if h.kind in ("fact", "episode")).most_common(2)
             space = GLOBAL if len(top) > 1 and top[0][1] == top[1][1] else top[0][0]
             mem_id = store.add("reflection", text, importance=importance, vec=vec, evidence=[h.id for h in cited],
-                               source={"origin": "agent", "via": "reflection", "question": q}, actor="reflection",
+                               source={"origin": "agent", "via": "reflection", "question": q,
+                                       **({"tainted": True} if any(h.tainted for h in cited) else {})}, actor="reflection",
                                space=space)
             new_ids.append(mem_id)
             existing_ids, existing = store.vectors(("reflection",))

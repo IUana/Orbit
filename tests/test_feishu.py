@@ -238,5 +238,6 @@ def test_connects_reconnects_and_disconnects_without_a_restart(tmp_path, monkeyp
             assert await ch.reachable()                          # 对方回 404、501 都算连得上（D86）
         assert not await ch.reachable()
     gw = gateway(tmp_path, ["在的"], keys={})
+    gw.cfg.morning_brief = gw.cfg.evening_checkin = "off"      # 启动时会补早报，里面的例行检查（D89）会用掉剧本里的那句回复
     gw.scheduler.run_forever = lambda interval=30: asyncio.sleep(3600)
     asyncio.run(main())

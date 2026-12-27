@@ -10,7 +10,7 @@ from ...personal.profile_view import gist
 from ...personal.tasks import list_tasks
 from .api import calendar_texts, calendar_urls, parse_ics
 from .calendar import compute_free_blocks
-from .ledger import brief_lines, make_ledger_actions, month_summary
+from .ledger import brief_lines, is_entry, make_ledger_actions, month_summary, undo_rule
 from .reminders import make_reminder_actions
 from .tasks import evening_section, make_task_actions
 from .week import week_calendar
@@ -33,11 +33,16 @@ def register(orbit):
     orbit.request(("profile_calendar",), life.calendar_request, slow=True)
     orbit.request(("tasks_update", "tasks_cancel_reminder"), life.tasks_request)
     if orbit.switch("ledger"):
-        actions, usage = make_ledger_actions(store, clock, orbit.home / "ledger_rules.toml", trip_for=life.link, said=orbit.last_said)
+        path = orbit.home / "ledger_rules.toml"
+        actions, usage = make_ledger_actions(store, clock, path, trip_for=life.link, said=orbit.last_said, show_card=orbit.show_card,
+                                             turns=lambda: [t["text"] for t in orbit.session.user_turns()])
         orbit.usage.update(usage)
-        for action in actions:       # 记账的那一轮不抽长期记忆：账目不是记忆（不变量 11）
+        for action in actions:       # 记账的那一轮不抽长期记忆：账目不是记忆（不变量 11）；归类规则存在规则文件里，也不再记一份
             orbit.action(action, space="life" if action.name in ("ledger_add", "ledger_budget", "ledger_summary") else None,
-                         not_memory=action.name == "ledger_add")
+                         not_memory=action.name in ("ledger_add", "ledger_rule_add"))
+        orbit.card("ledger_rule", lambda value: undo_rule(path, value), toasts={"off": "好，不记了"})
+        orbit.occasion("ledger", "记账", "记账、查账时怎么做；某样东西归哪一类不算，用 ledger_rule_add")
+        orbit.on("plain", is_entry)
         orbit.on("morning", life.money, order=70)
         orbit.on("home", life.month, order=110)
 

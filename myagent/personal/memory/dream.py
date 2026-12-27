@@ -62,7 +62,7 @@ def _is_trusted_reflection(store, mem: dict) -> bool:
             return False
         if ref["kind"] == "fact" and ref.get("source", {}).get("origin") != "owner":
             return False
-        if ref["kind"] == "episode" and ref.get("source", {}).get("tainted"):
+        if ref.get("source", {}).get("tainted"):        # 经历，或者从这样的经历归纳出来的（D92）
             return False
     return not store.check_write(mem["text"])
 

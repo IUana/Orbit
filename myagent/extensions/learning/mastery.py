@@ -13,6 +13,7 @@ import math
 
 from ...llm import parse_json
 from ...personal.review_filter import filter_reviewable
+from ...personal.rules import allowed
 from .misconceptions import add_misconception
 from .placeholders import PRACTISED
 from .questions import add_question
@@ -266,7 +267,7 @@ def select_review_questions(store, clock, *, limit: int = 3) -> list[dict]:
     now = clock.time()
     # 与早报共用同一个推荐过滤器：脏概念（PA_* 环境变量、路径、工具名、配置项）不进入复习题。
     # D77：路径里还没练过的占位知识点不算“到期”。
-    rows = filter_reviewable([dict(r) for r in store.db.execute(f"SELECT * FROM spots WHERE {PRACTISED}")])
+    rows = allowed(store, "review", filter_reviewable([dict(r) for r in store.db.execute(f"SELECT * FROM spots WHERE {PRACTISED}")]))
     due_list: list[tuple[float, float, dict]] = []
     for sp in rows:
         r_val = retention(sp["half_life_days"], sp["last_review"], now)

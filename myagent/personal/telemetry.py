@@ -324,7 +324,7 @@ class Tracer:
                                  attrs={"prompt_tokens": data.get("prompt_tokens") or 0})
             elif type_ == "agent_end":       # 被中断或模型出错：没等到结果的步骤和工具也记下来，不然轨迹里就像没发生过
                 for name, t0 in steps.items():
-                    self.record_span("step", name, trace_id=tid, parent_span_id=psid, status="cancelled",
+                    self.record_span("compaction" if name == "compact" else "step", name, trace_id=tid, parent_span_id=psid, status="cancelled",
                                      duration_ms=(time.perf_counter() - t0) * 1000.0)
                 for name, stack in active_tools.items():
                     for sid, t0, args_preview in stack:
@@ -363,10 +363,12 @@ class Tracer:
                     attrs={"args": args_preview, "preview": res_first},
                 )
             elif type_ == "compaction":
-                self.record_span(
-                    "compaction", "compact", trace_id=tid, parent_span_id=psid,
-                    attrs={"tokens_before": data.get("tokens_before")},
-                )
+                steps["compact"] = time.perf_counter()
+            elif type_ == "compaction_end":
+                error = data.get("error")
+                self.record_span("compaction", "compact", trace_id=tid, parent_span_id=psid, status="error" if error else "ok", error=error,
+                                 duration_ms=(time.perf_counter() - steps.pop("compact", time.perf_counter())) * 1000.0,
+                                 attrs={k: data.get(k) for k in ("tokens_before", "tokens_after")})
             elif type_ == "steered":
                 self.record_span(
                     "steered", "steer", trace_id=tid, parent_span_id=psid,

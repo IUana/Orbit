@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS memories(
   text TEXT NOT NULL,
   importance REAL NOT NULL DEFAULT 5,
   created_at REAL NOT NULL,
-  last_access REAL NOT NULL,
+  last_access REAL NOT NULL,              -- D88 起不再用：新近度改看 valid_from
   valid_from REAL NOT NULL,
   valid_to REAL,
   superseded_by INTEGER,
@@ -50,6 +50,22 @@ CREATE TABLE IF NOT EXISTS emb_cache(key TEXT PRIMARY KEY, vec BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS memory_denials(
   id INTEGER PRIMARY KEY AUTOINCREMENT, memory_id INTEGER, text TEXT NOT NULL, embedding BLOB NOT NULL,
   space TEXT, reason TEXT, created_at REAL NOT NULL, hits INTEGER NOT NULL DEFAULT 0
+);
+-- D89 用户定的规矩：怎么做 + 哪种场合 + 用户原话；words 是由代码执行的屏蔽词（personal/rules.py）
+CREATE TABLE IF NOT EXISTS user_rules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, occasion TEXT NOT NULL,
+  words TEXT NOT NULL DEFAULT '[]', quote TEXT NOT NULL, session TEXT,
+  created_at REAL NOT NULL, valid_to REAL, superseded_by INTEGER
+);
+-- 规则没守住的记录：by 是代码查出的还是用户指出的；at 是那一轮用户那句话的时间；settled = 已经拿去和用户商量过（personal/rule_watch.py）
+CREATE TABLE IF NOT EXISTS rule_breaks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER NOT NULL, by TEXT NOT NULL CHECK(by IN ('code','user')),
+  ts REAL NOT NULL, session TEXT, at REAL NOT NULL, what TEXT, quote TEXT, settled INTEGER NOT NULL DEFAULT 0
+);
+-- 没说“以后”的纠正：seen 是每次的 {session, quote, ts}，换了对话又说一次才问用户要不要记成规则
+CREATE TABLE IF NOT EXISTS rule_hints(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, occasion TEXT NOT NULL, seen TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','asked','yes','no')), created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -552,14 +568,24 @@ class MemoryStore:
             self.log(op, new_id, old["text"], new_text, actor, reason)
         return new_id
 
-    def expire(self, mem_id, *, actor="extractor", reason=None):
-        """DELETE：软删除。检索默认看不到它，include_expired=True 时还能查到。"""
+    def expire(self, mem_id, *, actor="extractor", reason=None, op="DELETE"):
+        """DELETE：软删除。检索默认看不到它，include_expired=True 时还能查到。一次性的事过期用 op="EXPIRE"（expiry.py）。"""
         old = self.get(mem_id)
         with self.db:
             self.db.execute("UPDATE memories SET valid_to = ? WHERE id = ? AND valid_to IS NULL",
                             (self.clock.time(), mem_id))
             self.version += 1
-            self.log("DELETE", mem_id, old["text"], None, actor, reason)
+            self.log(op, mem_id, old["text"], None, actor, reason)
+
+    def set_until(self, mem_id, day: str):
+        with self.db:
+            self.db.execute("UPDATE memories SET source = json_set(source, '$.until', ?) WHERE id = ?", (day, mem_id))
+
+    def past_until(self, day: str) -> list[tuple[int, str]]:
+        """还生效、但约定的日期早于 day 的一次性事实。"""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT id, json_extract(source, '$.until') AS until FROM memories"
+            " WHERE kind = 'fact' AND valid_to IS NULL AND until < ?", (day,))]
 
     def disable(self, mem_id, *, actor="user", reason=None) -> bool:
         """用户停用（D44）：和抽取器的 DELETE 一样只写 valid_to，但事件记 DISABLE，能 enable 回来。"""
@@ -578,7 +604,8 @@ class MemoryStore:
         if old is None or old["valid_to"] is None or old["superseded_by"] or old["text"] == "[已遗忘]":
             return False
         with self.db:
-            self.db.execute("UPDATE memories SET valid_to = NULL WHERE id = ?", (mem_id,))
+            # 恢复 = 用户要留着：连“哪天过去”一起去掉，不然下一句话又把它当过期的停掉
+            self.db.execute("UPDATE memories SET valid_to = NULL, source = json_remove(source, '$.until') WHERE id = ?", (mem_id,))
             self.version += 1
             self.log("ENABLE", mem_id, None, old["text"], actor, reason)
         return True
@@ -612,12 +639,16 @@ class MemoryStore:
             self.version += 1
             self.log("FORGET", mem_id, None, None, actor)
 
-    def touch(self, ids):
-        """被召回就刷新 last_access：Generative Agents 的 recency 看的是“最近一次被想起”，不是创建时间。"""
-        if ids:
-            with self.db:
-                self.db.executemany("UPDATE memories SET last_access = ? WHERE id = ?",
-                                    [(self.clock.time(), i) for i in ids])
+    def forgotten_spans(self, session: str) -> list[tuple[float, float]]:
+        """彻底删除的记忆来自这段会话的哪几句：[(从哪个事件, 到哪个事件)]。日志是只追加的，原话还在，
+        所以翻旧对话、整理经历时要跳过（D90）。经历只记了是哪段会话，删了它就整段都不翻。"""
+        out = []
+        for r in self.db.execute("SELECT source FROM memories WHERE text = '[已遗忘]' AND source LIKE ?", (f"%{session}%",)):
+            src = json.loads(r["source"] or "{}")
+            if src.get("session") == session:
+                a, b = src.get("events") or (0, float("inf"))
+                out.append((a, b))
+        return out
 
     # ---------- 读 ----------
     @staticmethod
@@ -707,6 +738,10 @@ class MemoryStore:
         return [{**dict(r), "results": json.loads(r["results"])} for r in rows]
 
     # ---------- core blocks ----------
+    def rule_quotes(self) -> list[str]:
+        """现在生效的规则（D89）各自的原话：抽取事实时用来认出“这句已经记成规则了”。"""
+        return [r[0] for r in self.db.execute("SELECT quote FROM user_rules WHERE valid_to IS NULL")]
+
     def blocks(self) -> list[dict]:
         return [dict(r) for r in self.db.execute("SELECT * FROM core_blocks ORDER BY rowid")]
 

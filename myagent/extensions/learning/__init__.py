@@ -49,6 +49,7 @@ def register(orbit):
     orbit.card("path_preview", learn.on_path_card)
     orbit.card("question_mark", learn.on_question)
     orbit.goal_template("learning", goal.TEMPLATE)
+    orbit.occasion("review", "复习推荐", "某个东西不用复习、不要推荐沉淀时（“conda 不是要复习的概念”），把它写进 words", chat=False, words="required")
 
     orbit.on("plan", lambda: sections.plan(store, clock), order=20)
     for order, fn in sections.evening(store, clock):

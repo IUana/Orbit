@@ -43,7 +43,7 @@ def test_overview_tabs_quote_and_last_used(tmp_path):
         fid, old, eid, rid = _seed(memory, clock)
         store = memory.store
         v = memory_view.overview(store, tab="facts")
-        assert v["counts"] == {"me": 1, "facts": 2, "episodes": 1, "decisions": 1}
+        assert v["counts"] == {"me": 1, "rules": 0, "facts": 2, "episodes": 1, "decisions": 1}
         f = next(x for x in v["items"] if x["id"] == fid)
         assert f["quote"] == "我平时用 conda" and f["session"] == SESSION and f["space_label"] == "学习"
         assert f["used"]["count"] == 2 and f["used"]["last"]["session"] == SESSION and f["used"]["last"]["turn"] == 3

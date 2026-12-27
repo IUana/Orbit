@@ -33,11 +33,9 @@ class Config:
     morning_brief: str = "on"                    # D71 ⑨：on / off，对话里一句话就能关
     evening_checkin: str = "on"
     suggestions: str = "on"                      # D70 ⑧ 顺带建议的总开关
-    idle_reset_hours: float = 4.0                # 空闲多久后开新会话
-    daily_reset_hour: int = 4                    # 跨过这个整点也开新会话（OpenClaw 默认 atHour=4）
+    daily_reset_hour: int = 4                    # 一天一段会话（D90）：跨过这个整点换新的
     quiet_hours: tuple[str, str] = ("23:00", "08:00")
     proactive_daily_cap: int = 3
-    heartbeat_minutes: int = 30
     reflect_threshold: float = 150.0             # Generative Agents 的 importance 累计阈值
     recall_k: int = 8
     min_relevance: float = 0.3                   # 召回的最低余弦相似度，按你的 embedding 模型调

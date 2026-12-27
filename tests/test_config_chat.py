@@ -86,10 +86,10 @@ def test_ledger_rule_add_moves_keyword_and_writes_valid_toml(tmp_path):
     path = tmp_path / "ledger_rules.toml"
     path.write_text(dump_rules({"购物": ["奶茶", "衣服"]}), encoding="utf-8")
     script = [{"tool_calls": [call("c1", "ledger_rule_add", category="餐饮", keyword="奶茶")]}, "好"]
-    gw, llm, chans = _gw(tmp_path, script, approvals=["once"])
+    gw, llm, chans = _gw(tmp_path, script)
     (gw.cfg.home / "ledger_rules.toml").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     asyncio.run(say(gw, "奶茶以后归餐饮"))
-    assert "原来归「购物」" in chans["fake"].asked[0].summary
+    assert not chans["fake"].asked and "原来归「购物」" in str(chans["fake"].cards[-1])        # D89：直接记，卡片上能撤
     new = load_rules(gw.cfg.home / "ledger_rules.toml")
     assert new == {"购物": ["衣服"], "餐饮": ["奶茶"]} and (gw.cfg.home / "ledger_rules.toml.bak").is_file()
     assert "已记账" in asyncio.run(gw.command("/记账 15 奶茶")) and "餐饮" in asyncio.run(gw.command("/记账 列表"))
