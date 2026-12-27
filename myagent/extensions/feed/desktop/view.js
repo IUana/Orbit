@@ -3,7 +3,7 @@
 // 类别 → [图标, 名字]
 export const KINDS = {
   model: ['chip', '模型'], product: ['box', '产品'], industry: ['building', '行业'], paper: ['book', '论文'],
-  hot: ['flame', '近 30 天热议'], tutorial: ['tool', '教程'], opinion: ['quote', '观点'], podcast: ['mic', '播客'], article: ['doc', '文章'], rss: ['rss', '订阅'],
+  hot: ['flame', '近 30 天热议'], repo: ['star', 'GitHub 本周热门'], tutorial: ['tool', '教程'], opinion: ['quote', '观点'], podcast: ['mic', '播客'], article: ['doc', '文章'], rss: ['rss', '订阅'],
 };
 export const kindOf = (k) => KINDS[k] || KINDS.article;
 
@@ -15,6 +15,9 @@ export function ago(ts, now, when) {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
   return when(ts);
 }
+
+// 来源那一行。GitHub 项目不是那天发布的，写它是哪天在周榜上看到的；项目名从地址里取，免得标题里漏写
+export const fromLine = (p, when) => (p.kind === 'repo' ? `${new URL(p.url).pathname.slice(1)}，${when(p.published)} 在 GitHub 周榜上看到` : `${p.author}，${when(p.published)} 发布`);
 
 // 试用成绩（D84 ⑩）：看过的里用上三成以上、少看不到两成算达标。看过不到 10 条先不下结论
 export function trial({ days, seen, used, less }) {

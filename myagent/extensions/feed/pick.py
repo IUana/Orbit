@@ -10,7 +10,7 @@ PER_BATCH = 4
 FLOOR = 1.5               # 低于这个分宁可不写
 FRESH = 48 * 3600         # 只看两天内的
 MAX_TWEETS = 2            # 每批最多几条推文
-BIG_NEWS = 2.2            # 不在关注话题里，但来源自己给分很高的“大事”（AI HOT 74 分以上，正好是它精选的一半）
+BIG_NEWS = 2.2            # 不在关注话题里，但来源自己给分很高的“大事”（AI HOT 74 分以上，正好是它精选的一半）；涨星快的项目不算大事
 LESS = 1.5
 # 标题加摘要的向量余弦。12-25 用 AI HOT 归好的 10 个热点（68 对同一事件）和 60 条精选（1770 对）量的：
 # 0.78 以上的“不同”条目几乎都是同一件事的另一篇报道，合成一条正合适；换向量模型要重量
@@ -86,7 +86,7 @@ def pick(cands: list[Candidate], n: int = PER_BATCH, first: Candidate | None = N
         else:
             left.append(c)
     if len(chosen) == n and all(c.hits for c in chosen):
-        big = max((c for c in left if not c.hits and c.item.quality >= BIG_NEWS and fits(c, chosen[:-1])), key=lambda c: c.score, default=None)
+        big = max((c for c in left if not c.hits and c.item.quality >= BIG_NEWS and c.item.kind != "repo" and fits(c, chosen[:-1])), key=lambda c: c.score, default=None)
         if big:
             big.why = f"不在你关注的话题里，但是件大事；{big.item.note}"
             chosen[-1] = big

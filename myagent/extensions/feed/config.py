@@ -6,6 +6,8 @@
     enabled = true
     [hackernews]
     enabled = true
+    [github]
+    enabled = true
     [rss]
     feeds = ["https://example.com/feed.xml"]
 """
@@ -34,7 +36,7 @@ def _feeds(data: dict) -> list[str]:
 def load(home: Path) -> dict:
     data = _table(Path(home) / FILE)
     on = lambda name: _section(data, name).get("enabled") is not False
-    return {"aihot": on("aihot"), "builders": on("builders"), "hn": on("hackernews"), "feeds": _feeds(data)}
+    return {"aihot": on("aihot"), "builders": on("builders"), "hn": on("hackernews"), "github": on("github"), "feeds": _feeds(data)}
 
 
 def carry_over(home: Path):

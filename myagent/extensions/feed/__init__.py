@@ -1,6 +1,6 @@
 """动态扩展（D84）：桌面端的“动态”页。每天三批，后台写好放在页面里，不发提醒、不占主动消息配额，用户想看时自己点开。
 
-focus.py 想看什么（主旨、话题、目标），sources.py 和 hn.py 取数，pick.py 打分挑选，write.py 分读并写成短文（reader.py 读网页），
+focus.py 想看什么（主旨、话题、目标），sources.py、hn.py 和 github.py 取数，pick.py 打分挑选，write.py 分读并写成短文（reader.py 读网页），
 posts.py 存取和口味，discuss.py 读一遍原文再讨论，config.py 读 feed.toml。
 """
 import logging

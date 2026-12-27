@@ -75,8 +75,9 @@
 ### 可选扩展
 
 - **papers**：论文来自顶会论文池 `venue_pool.py` + `venues.py`（各会议官网解析器，每周刷新一次），arXiv 每日抓取默认关闭。官网改版时修对应解析器并更新 `tests/test_venues.py`；不要为了拿数据去绕反爬验证。`rank.py` 排序；`labeling.py` 标注页（D74）：标注**不进推荐画像**，排序代码不要读 `paper_labels / paper_goal_labels`。
-- **feed**（D84，动态页）：每天三批（`SLOTS`），`sources.py` / `hn.py` 取数 → `pick.py` 打分、判重、搭配（纯代码）→ `write.py` 分读并写成短文 → `posts.py` 存取、反馈和口味。来源配置在 `PA_HOME/feed.toml`。
+- **feed**（D84，动态页）：每天三批（`SLOTS`），`sources.py` / `hn.py` / `github.py` 取数 → `pick.py` 打分、判重、搭配（纯代码）→ `write.py` 分读并写成短文 → `posts.py` 存取、反馈和口味。来源配置在 `PA_HOME/feed.toml`。
   - `focus.py`：主旨和拆出来的话题存 kv `feed_brief`，目标的词存 `feed_goals`。**送出本机的只有 `clean_term` 放行的英文词**（四个以内的单词，过 `check_write`），不要把主旨原文、目标标题、研究卡片或决定的前提拼进请求；没写主旨时画像里的关注主题只在本机比对，不拿去搜。
+  - `github.py`（D87）GitHub 周榜：趋势页没有公开接口，一天只读一次（kv `feed_repo_day`），每天最多一条，先看命不命中关注话题再看涨星；改版认不出要抛错，不要悄悄返回空，也不要去绕限制。疑似刷星的按 fork 比例筛（`MIN_FORKS`）。`kind="repo"` 的不算“大事”，来源行不写“发布”。
   - `hn.py` 近 30 天热议：每天最多一条，占一批 4 条里的一条；话题轮着来。`reader.py` 读网页：只读 https 的正经域名，每次跳转重新检查；代理软件的虚拟地址段（`FAKE_IPS`）要放行，不然开着这类软件的电脑一篇都读不到。原文和评论都只进分读器。
   - `discuss.py`（工具 `feed_read`）：读原文再讨论。模型只给编号，地址只从 `feed_posts` 取，不要加能传网址的参数；工具标着 `untrusted`，别去掉。填进输入框的话里**只放编号不放标题**（`draftInChat` 的第二个参数只显示、不发送），否则外部标题会混进用户原话被记忆抽取读到。
   - 试用指标在 `posts.stats`，只算真的滚到过的，从 `feed_events` 算；新增用户操作要记一条事件。
@@ -145,7 +146,7 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D86 之后 844 个测试（另有 `desktop/` 下 `npm test` 36 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D87 之后 850 个测试（另有 `desktop/` 下 `npm test` 37 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。
 

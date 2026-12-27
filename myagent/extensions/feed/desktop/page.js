@@ -1,7 +1,7 @@
 // 动态页（D84）：后台写好的短文，新的在上。不提醒、没有红点，用户想看时自己点开。
 // 标题、正文、来源名都来自外部内容，一律 textContent；能打开网页的只有写着域名的“原文”按钮（ui.js 的 sourceButton）。
 import { $, closeModal, draftInChat, h, icon, openModal, openPage, request, sourceButton, when } from '/js/ui.js';
-import { ago, kindOf, seenLine, trial } from './view.js';
+import { ago, fromLine, kindOf, seenLine, trial } from './view.js';
 
 let data = null;
 let poll = null;
@@ -89,7 +89,7 @@ function post(p) {
         h('span', { class: 'feed-time', title: `写于 ${when(p.created)}`, text: ago(p.created, Date.now() / 1000, when) }),
         h('button', { class: 'icon-btn small', title: '更多', 'aria-label': '更多', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, p, el, whyBox) }, icon('more', 18))),
       h('p', { class: 'feed-body', text: p.body }),
-      h('p', { class: 'feed-from', text: `${p.author}，${when(p.published)} 发布` }),
+      h('p', { class: 'feed-from', text: fromLine(p, when) }),
       p.more.length ? h('div', { class: 'feed-more' }, h('span', { text: p.kind === 'hot' ? '讨论' : '同一件事' }), p.more.map((m) => sourceButton(m.url, { label: '', onopen: opened }))) : null,
       whyBox, acts));
   return el;
@@ -210,6 +210,7 @@ function panel(message = '', error = false) {
       }) }), h('span', { class: 'track' })),
       h('span', {}, h('b', { text: g.term ? `${g.name} · ${g.term}` : '写下一批时取一个宽泛的词' }), h('small', { text: g.title }))))) : null,
     note('每天最多一条近 30 天热议：拿上面的英文词去 Hacker News 搜。发出去的只有这些词，不发你写的原文和目标内容。'),
+    note('每天最多一条 GitHub 本周涨星多的项目：每天读一次它的趋势页，不带任何你的信息；疑似刷星的不写。'),
     less('少看的话题', 'topics', '还没有。在一条动态下面点“少看”，选话题就会记到这里。'),
     less('少看的来源', 'authors', '还没有。'),
     block('挑得准不准', note(trial(data.stats))),

@@ -11,7 +11,7 @@ from ...personal.clock import fmt_time
 from ...personal.daily.quarantine import parse_strict_json, scrub_line
 from ...progress import report_progress
 from ...tools import Tool, ToolError, params
-from . import hn
+from . import github, hn
 from .reader import read_page
 
 log = logging.getLogger("myagent.feed")
@@ -34,6 +34,8 @@ def host(url: str) -> str:
 async def gather(post: dict, fetcher=None) -> tuple[str, str, str]:
     """→ (读到的是哪个域名, 正文, 评论区)。原来的链接读不到，就试试报道同一件事的别的来源。"""
     async def page():
+        if post["source"] == github.SOURCE and (text := await github.readme(post["ext_id"], fetcher)):        # 项目页上大半是文件列表，直接读 README
+            return host(post["url"]), text
         for url in [post["url"], *(m["url"] for m in post["more"])]:
             if not url.startswith(hn.THREAD) and (text := await read_page(url, fetcher)):
                 return host(url), text
@@ -68,7 +70,8 @@ async def close_read(llm, title: str, text: str, talk: str, question: str = "") 
 
 
 def render(post: dict, *, where="", cut=False, talk=False, got: dict | None = None) -> str:
-    out = [f"标题：{post['title']}", f"来源：{post['author']}，{fmt_time(post['published'])} 发布"]
+    out = [f"标题：{post['title']}", f"来源：GitHub 周榜上的项目 {post['ext_id']}，{fmt_time(post['published'])} 看到" if post["source"] == github.SOURCE
+           else f"来源：{post['author']}，{fmt_time(post['published'])} 发布"]
     if got is None:
         out += ["原文没读到（网站不让读，或者要登录）。下面只有动态里写的那几句，跟用户说清楚这一点，不要当作读过原文：", post["body"]]
     else:
