@@ -9,13 +9,13 @@ from pathlib import Path
 
 from ..session import Session
 
-PAGE = 50
+PAGE, LEAD = 50, 10                 # 一页几条；跳到某一句时，前面带几条
 NAME_RE = re.compile(r"^main-\d{8}-\d{6}\.jsonl$")     # 只允许读主会话文件，防止拿 history 去读任意路径
 NOTE_RE = re.compile(r"^\[(主动消息|提醒) · ([^·\]]+?)(?: · [^\]]*)?\] ?(.*)$", re.S)
 
 
 def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[int, str] | None = None) -> list[dict]:
-    """会话事件 → [{role: user | assistant | proactive, text, ts, turn?, via?, tools?, source?, refs?}]。
+    """会话事件 → [{role: user | assistant | proactive, text, ts, at, turn?, via?, tools?, source?, refs?}]。at 是第几个事件，跳到某一句时用（D101）。
 
     turn = 这一轮用户消息在日志里的下标（D74 ⑦：召回日志按它对上）；refs = {turn: {count, study, life, global}}，
     只挂在每轮最后一条回复上（中途的 interim 回复不挂）。
@@ -37,7 +37,7 @@ def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[i
             via = e.get("via")
             tools = []
             turn = i
-            out.append({"role": "user", "text": e["raw"], "ts": e["ts"], "turn": i, **({"via": via} if via else {})})
+            out.append({"role": "user", "text": e["raw"], "ts": e["ts"], "at": i, "turn": i, **({"via": via} if via else {})})
         elif role == "assistant":
             for call in m.get("tool_calls") or []:
                 name = (call.get("function") or {}).get("name")
@@ -48,10 +48,10 @@ def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[i
                 continue
             note = NOTE_RE.match(text)
             if note and not m.get("tool_calls"):
-                out.append({"role": "proactive", "text": note.group(3).strip(), "ts": e["ts"],
+                out.append({"role": "proactive", "text": note.group(3).strip(), "ts": e["ts"], "at": i,
                             "source": note.group(2).strip(), "reminder": note.group(1) == "提醒"})
                 continue
-            item = {"role": "assistant", "text": text, "ts": e["ts"]}
+            item = {"role": "assistant", "text": text, "ts": e["ts"], "at": i}
             if turn is not None:
                 item["turn"] = turn
                 last_ai[turn] = item
@@ -69,8 +69,13 @@ def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[i
     return out
 
 
-def page(all_items: list[dict], before: int | None = None, limit: int = PAGE) -> dict:
-    """before = 上一页最早一条的下标（不含）；不给就是最新一页。返回 {items, start, more}。"""
+def page(all_items: list[dict], before: int | None = None, limit: int = PAGE, at: int | None = None) -> dict:
+    """before = 上一页最早一条的下标（不含）；不给就是最新一页。at = 要跳到第几个事件：从它前面几条一直给到最后，往下翻不会断。
+    返回 {items, start, more}。"""
+    if at is not None:
+        k = next((k for k, x in enumerate(all_items) if x["at"] >= at), len(all_items))
+        start = max(0, min(k - LEAD, len(all_items) - PAGE))
+        return {"items": all_items[start:], "start": start, "more": start > 0}
     end = len(all_items) if before is None else max(0, min(int(before), len(all_items)))
     limit = max(1, min(int(limit or PAGE), 200))
     start = max(0, end - limit)

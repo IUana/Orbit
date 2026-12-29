@@ -591,6 +591,20 @@ class MemoryStore:
             self.log("ADD", mem_id, None, text, actor, reason)
         return mem_id
 
+    def backup(self, tag: str) -> Path | None:
+        """动一大批旧数据之前，把整个库存一份在旁边。同一件事只存第一次的：那才是改之前的样子。"""
+        file = next((r["file"] for r in self.db.execute("PRAGMA database_list") if r["name"] == "main"), "")
+        bak = Path(f"{file}.bak-before-{tag}")
+        if not file or bak.exists():
+            return bak if file else None
+        self.db.commit()                              # 有没提交的写入时，备份会一直等下去
+        copy = sqlite3.connect(str(bak))
+        try:
+            self.db.backup(copy)
+        finally:
+            copy.close()
+        return bak
+
     def failed_archives(self, since: float) -> list[str]:
         """since 之后整理失败过、一条经历都没有的会话文件名。"""
         rows = self.db.execute("SELECT DISTINCT substr(new_text, 9, instr(new_text, '.jsonl') - 3) AS name FROM memory_events"
@@ -599,8 +613,9 @@ class MemoryStore:
             "SELECT 1 FROM memories WHERE kind = 'episode' AND json_extract(source, '$.session') = ?", (r["name"],)).fetchone()]
 
     def supersede(self, old_id, new_text, *, importance, vec, source, actor="extractor", reason=None,
-                  op="UPDATE") -> int:
-        """UPDATE：旧版本标记过期并指向新版本，新版本从现在起生效。用户手动改写时 op="EDIT"，指标里分开统计。"""
+                  op="UPDATE", valid_from=None) -> int:
+        """UPDATE：旧版本标记过期并指向新版本，新版本从现在起生效。用户手动改写时 op="EDIT"，指标里分开统计。
+        照原话改正（FIX）、退回以前的一版（BACK）说的还是原来那件事，日期由 valid_from 照旧。"""
         blocked = self.check_write(new_text)
         if blocked:
             self.log_blocked("BLOCKED", new_text, blocked, actor=actor, memory_id=old_id)
@@ -608,7 +623,7 @@ class MemoryStore:
         old = self.get(old_id)
         now = self.clock.time()
         with self.db:
-            new_id = self._insert(old["kind"], new_text, importance, vec, source, [], now, old.get("space"))   # 新版本留在原空间
+            new_id = self._insert(old["kind"], new_text, importance, vec, source, [], now if valid_from is None else valid_from, old.get("space"))   # 新版本留在原空间
             self.db.execute("UPDATE memories SET valid_to = ?, superseded_by = ? WHERE id = ?", (now, new_id, old_id))
             self.log(op, new_id, old["text"], new_text, actor, reason)
         return new_id
@@ -681,6 +696,7 @@ class MemoryStore:
                     hits = [{**h, "text": "[已遗忘]"} if h.get("id") == mem_id else h for h in hits]
                     self.db.execute("UPDATE recalls SET results = ? WHERE id = ?", (json.dumps(hits, ensure_ascii=False), r["id"]))
             self.db.execute("DELETE FROM memory_denials WHERE memory_id = ?", (mem_id,))
+            self.db.execute("DELETE FROM kv WHERE key LIKE 'memory_fix:%' AND json_extract(value, '$.memory') = ?", (mem_id,))      # 没点的改正草稿里也有原文（D101）
             self.version += 1
             self.log("FORGET", mem_id, None, None, actor)
 

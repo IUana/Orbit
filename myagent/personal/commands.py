@@ -12,6 +12,7 @@ from . import focus, focus_actions, rule_actions, rules
 from .actions import Action, sub
 from .approval import late_card
 from .autonomy import PERMISSION_MODES, set_permission
+from .cards import button, card
 from .memory import decisions as decisions_mod
 from .memory import denials
 from .memory.dream import apply_dream_proposal, discard_dream_proposal, format_dream_proposal, get_pending_dream
@@ -142,6 +143,17 @@ async def memory(gw, arg: str) -> str:
                 f"（改主意了发 /memory enable {rest}）。")
     if sub == "edit":
         return await _memory_edit(gw, rest)
+    if sub == "出处" and mid is not None:
+        try:
+            return gw.talks.of_memory(mid)
+        except ToolError as e:
+            return str(e)
+    if sub in ("改回", "back") and mid is not None:
+        return await gw.memory_fix.back(mid)
+    if sub == "改正" and rest:
+        return await gw.memory_fix.apply(rest) or "这张改正的卡片已经处理过，或者不在了。"
+    if sub == "补出处":
+        return await fill_origins(gw, start=rest == "开始")
     if sub == "space":
         m = re.fullmatch(r"([fer]?\d+)\s+(\S+)", rest)
         target = normalize(m.group(2), allow_global=True) if m else None
@@ -161,8 +173,37 @@ async def memory(gw, arg: str) -> str:
     lines = [f"- f{m['id']} {m['text']}" for m in facts]
     state = "" if gw.memory.recall_enabled else "【记忆召回已关闭，/memory on 恢复】\n"
     usage = ("\n\n用法：/memory search 词 | off | on | disable id | enable id | deny id（否认推断）| edit id 新文本 | "
-             "space id 学习|生活|通用 | export [md|json] | forget id（彻底删除）")
+             "出处 id（当时是怎么说的）| 改回 id（退回上一版）| 补出处（给以前的经历补上）| space id 学习|生活|通用 | export [md|json] | forget id（彻底删除）")
     return state + gw.memory.core_prompt() + "\n\n最近的事实：\n" + ("\n".join(lines) or "（无）") + usage
+
+
+async def fill_origins(gw, *, start: bool, origin: str | None = None) -> str:
+    """/memory 补出处（D101）：先报条数和用量，用户点了才让后台模型补标，补完说一声。"""
+    origins = gw.talks.origins
+    if origins.filling:
+        return "正在补，补完告诉你。"
+    groups = origins.todo()
+    n = sum(len(g["episodes"]) for g in groups)
+    if not n:
+        return "没有要补的：经历都记着出自哪几句，或者那段对话很短、能整段打开。"
+    if not start:
+        text = (f"有 {n} 条以前的经历只记了是哪段对话，没记是哪几句。可以让后台模型看着当时的对话补标一次：{len(groups)} 次调用，"
+                f"最多约 {max(0.1, origins.cost(groups) / 10000):.1f} 万输入 token。\n只补出处，不改内容；动之前先把记忆库备份一份。")
+        press = lambda label, action, style="default": button(label, style, kind="origin_fill", action=action)
+        shown = await gw._show_card(card("给以前的经历补上出处？", text, press("现在补", "go", "primary"), press("先不补", "no")),
+                                    f"{text}\n要补的话发 `/memory 补出处 开始`。")
+        return "用量写在下面的卡片里，点了才开始。" if shown else f"{text}\n要补的话发 `/memory 补出处 开始`。"
+
+    async def run():
+        got = await origins.fill()
+        text = f"以前的经历补好了出处：{got['found']} 条能直接翻到当时那几句，{got['missed']} 条没对上（打开时按词找）。"
+        if got["left"]:
+            text += f"还有 {got['left']} 条这次没做成，过会儿再发一次 /memory 补出处，会接着补剩下的。"
+        gw.recovery.bring(card("出处补好了", text), text, origin)
+    origin = origin or gw.asked_from() or "local"
+    origins.filling = True
+    gw.spawn(run(), name="origins", fresh=True).add_done_callback(lambda _: setattr(origins, "filling", False))
+    return f"开始补了，一共 {n} 条，补完告诉你。这段时间照常用。"
 
 
 async def _memory_edit(gw, rest: str) -> str:
@@ -357,7 +398,7 @@ COMMANDS = {
     "/stop": ("停止正在运行的任务", stop),
     "/审批": ("等你批准的操作：/审批 看全部 · 同意 <编号> · 拒绝 <编号>", approvals),
     "/接着做": ("网关重启前没做完的那件事：/接着做 · 不做了发 /接着做 不用", lambda gw, arg: "用法：/接着做，或者 /接着做 不用"),
-    "/memory": ("记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 学习|生活|通用 | export | forget id", memory),
+    "/memory": ("记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | 出处 id | 改回 id | 补出处 | space id 学习|生活|通用 | export | forget id", memory),
     "/profile": ("用户画像：查看、编号编辑、init 冷启动、import", profile),
     "/dream": ("画像归并提案：生成、查看、确认", dream),
     "/brief": ("立即生成一份早报（不发送）；/brief show [YYYY-MM-DD] 看已发的", brief),

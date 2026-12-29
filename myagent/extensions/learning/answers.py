@@ -9,7 +9,6 @@
 import json
 import logging
 import re
-import sqlite3
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -340,19 +339,6 @@ def make_actions(store, clock, unlisted) -> list[Action]:
 
 
 # ---------------- 旧库补账 ----------------
-def _backup(store) -> None:
-    file = next((r["file"] for r in store.db.execute("PRAGMA database_list") if r["name"] == "main"), "")
-    bak = Path(f"{file}.bak-before-d93")
-    if not file or bak.exists():
-        return
-    store.db.commit()                             # 有没提交的写入时，备份会一直等下去
-    copy = sqlite3.connect(str(bak))
-    try:
-        store.db.backup(copy)
-    finally:
-        copy.close()
-
-
 def _find(events: list[dict], ts: float) -> tuple[int, int] | None:
     """日志里那次判分的位置：(出题之后的第一个事件, 判分之后的第一个事件)。"""
     calls = [(i, c["function"]["name"]) for i, e in enumerate(events) if e["type"] == "message" and e["ts"] <= ts
@@ -373,7 +359,7 @@ def repair(store, clock, sessions: Path) -> list[dict]:
                             " ORDER BY e.ts, e.id").fetchall()
     if not todo:
         return []
-    _backup(store)
+    store.backup("d93")
     logs, twice, done, keep = {}, {}, [], []
     for e in todo:
         name = e["source"].removeprefix("quiz:")

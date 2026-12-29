@@ -18,7 +18,7 @@ from ..tools import ToolError, params
 from . import focus
 from .actions import Action
 from .cards import button, card, row
-from .dates import NUMBER, end_named, number
+from .dates import said_numbers
 from .ext import Section
 from .focus_actions import today_only, view as list_view
 from .memory.text import flat, squeeze
@@ -308,9 +308,7 @@ class Follow:
         out, today = set(), self.clock.now().date()
         for t in todo:
             said = f"{t['quote']} {t['what'] if t['items'] else ''}"         # 清单改动的说法是代码写的，日期核对过
-            out |= _numbers(said) | {number(n) for n in re.findall(NUMBER, said)}
-            if day := end_named(said, today):
-                out |= {day.year, day.month, day.day}
+            out |= said_numbers(said, today)
         return out
 
     def put(self, todo: list[dict], rows: list[dict]):

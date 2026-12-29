@@ -21,10 +21,13 @@ from .memory.core import SIDE_BLOCKS
 from .memory.denials import list_denials
 from .memory.dream import get_pending_dream
 from .memory.scope import GLOBAL, LABEL, SPACES
+from .origins import GONE
 
 TABS = {"me": "关于我", "rules": "规则", "facts": "事实", "decisions": "决定", "episodes": "经历"}
 KIND_OF = {"me": "reflection", "facts": "fact", "episodes": "episode"}
 PAGE = 40
+NOTES = {"guess": "这条记忆没记是哪几句，标亮的是按词找的，不一定准。", "whole": "这条是从标亮的这一小段整理出来的，没记具体是哪一句。"}
+MISSING = {"none": "这条是早期的记忆，没记出自哪段对话。", "lost": "它出自的那段对话，日志已经不在了。", "edited": "这一版是你亲手改的，没有对应的对话。"}
 RECALL_SCAN = 5000          # 只看最近这么多条召回日志，个人规模够用
 BLOCK_LABELS = {"user_profile": "画像", "study_profile": "学习画像", "life_profile": "生活画像", "current_focus": "当前关注",
                 "proactive_prefs": "主动消息偏好"}
@@ -87,7 +90,7 @@ def turn_refs(store, session: str, turn: int) -> list[dict]:
                 continue
             slot = seen.setdefault(mid, {"via": set()})
             slot["via"].add(r["via"] or "recall")
-    idx = recall_index(store)
+    idx, older = recall_index(store), earlier(store)
     out = []
     for mid, slot in seen.items():
         m = store.get(mid)
@@ -96,7 +99,7 @@ def turn_refs(store, session: str, turn: int) -> list[dict]:
             out.append({"id": mid, "state": "forgotten", "text": None, "via": via})
             continue
         state = "active" if m["valid_to"] is None else ("superseded" if m["superseded_by"] else "disabled")
-        out.append({**memory_item(store, m, idx), "state": state, "via": via, "superseded_by": m["superseded_by"]})
+        out.append({**memory_item(store, m, idx, older), "state": state, "via": via, "superseded_by": m["superseded_by"]})
     return out
 
 
@@ -105,14 +108,44 @@ def _space(space) -> dict:
     return {"space": s, "space_label": LABEL.get(s, s)}
 
 
-def memory_item(store, m: dict, idx: dict) -> dict:
+def earlier(store) -> dict[int, int]:
+    """记忆编号 → 它之前还有几版（彻底删除的不算）。没改过的不在里面。"""
+    before: dict[int, list[int]] = {}
+    for r in store.db.execute("SELECT id, superseded_by FROM memories WHERE superseded_by IS NOT NULL AND text != ?", (GONE,)):
+        before.setdefault(r["superseded_by"], []).append(r["id"])
+
+    def count(i):
+        return sum(1 + count(j) for j in before.get(i, ()))
+    return {i: count(i) for i in before}
+
+
+def origin(talks, mid: int, current: str | None) -> dict:
+    """一条记忆出自哪段对话的第几句（D101）：桌面端跳过去标亮；改过的，每一版都列出来，各自能跳。"""
+    m = talks.memory.store.get(mid)
+    if m is None or m["text"] == GONE:
+        raise ValueError("这条记忆已经不在了。")
+    if m["kind"] == "reflection":
+        raise ValueError("归纳没有对应的对话，看它依据的那几条。")
+    spot, versions = talks.origins.locate(m), talks.origins.versions(m)
+    rows = []
+    for v in versions if len(versions) > 1 else []:
+        said, at = talks.said_then(v)
+        src = v["source"]
+        rows.append({"id": v["id"], "text": v["text"], "ts": v["valid_from"], "said": said, "can_open": bool(at), "now": v["valid_to"] is None,
+                     "how": "退回到以前的一版" if src.get("back") else {"memory_edit": "你亲手改的", "memory_fix": "照原话改正的"}.get(src.get("via"), "")})
+    return {"id": mid, "session": None if spot.session == current else spot.session, "at": spot.at, "note": NOTES.get(spot.how, ""),
+            "missing": MISSING.get(spot.how) or ("" if spot.at else MISSING["none"]), "versions": rows}
+
+
+def memory_item(store, m: dict, idx: dict, older: dict | None = None) -> dict:
     src = m.get("source") or {}
     session = src.get("session")
     out = {"id": m["id"], "kind": m["kind"], "text": m["text"], "importance": m["importance"],
            "created_at": m["created_at"], "valid_from": m["valid_from"], **_space(m.get("space")),
            "disabled": m["valid_to"] is not None, "quote": src.get("quote"),
            "session": session if session and NAME_RE.match(session) else None,
-           "origin": src.get("origin"), "edited": src.get("via") == "memory_edit", "until": src.get("until"),
+           "origin": src.get("origin"), "edited": src.get("via") == "memory_edit", "fixed": src.get("via") == "memory_fix",
+           "changed": (older or {}).get(m["id"], 0), "until": src.get("until"),
            "outside": OUTSIDE if src.get("tainted") else None,
            "used": idx.get(m["id"], {"count": 0, "last": None})}
     if m["kind"] == "reflection":
@@ -180,8 +213,8 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
         out["asks"] = [{"id": h["id"], "text": h["text"], "occasion": rules.label(h["occasion"]), "quotes": [s["quote"] for s in h["seen"][-3:]]}
                        for h in rule_watch.waiting(store, store.clock)]
     else:
-        idx = recall_index(store)
-        items = [memory_item(store, m, idx) for m in _memories(store, KIND_OF[tab], space=space, q=q, show=show)]
+        idx, older = recall_index(store), earlier(store)
+        items = [memory_item(store, m, idx, older) for m in _memories(store, KIND_OF[tab], space=space, q=q, show=show)]
     offset = max(0, int(offset or 0))
     out.update(total=len(items), offset=offset, more=offset + limit < len(items), items=items[offset:offset + limit])
     if tab == "me":

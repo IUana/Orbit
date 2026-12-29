@@ -3,7 +3,7 @@ import { $, dayKey, h, icon, when } from './dom.js';
 import { parts } from './extensions.js';
 import { label, on, request, send, sourceLabel, state, verb } from './gw.js';
 import { parse, render } from './markdown.js';
-import { focusMemory } from './memory.js';
+import { focusMemory, openOrigin } from './memory.js';
 import { Busy } from './busy.js';
 import { Recall, wants } from './recall.js';
 import { EMPTY, PLACEHOLDER, chips, homeItems, itemButton, onHome, sideCounts } from './home.js';
@@ -102,6 +102,8 @@ function refRow(it) {
     it.state !== 'active' ? h('span', { class: 'faint', text: it.state === 'superseded' ? '（后来改写过）' : '（已停用）' }) : null,
     it.outside ? h('span', { class: 'faint', text: `· ${it.outside}` }) : null,
     it.via.includes('tool') && !it.via.includes('recall') ? h('span', { class: 'faint', text: '· 它主动查的' }) : null,
+    it.changed ? h('span', { class: 'faint', text: `· 改过 ${it.changed} 次` }) : null,
+    it.kind !== 'reflection' ? h('button', { class: 'link', text: '看当时的对话', onclick: (e) => openOrigin(it.id, (text) => e.target.replaceWith(h('span', { class: 'faint', text }))) }) : null,
     h('button', { class: 'link', text: '在记忆页看', onclick: () => focusMemory(it) }));
 }
 
@@ -139,27 +141,29 @@ export function sys(text, error = false) {
 function historyNodes(items) {
   const out = [];
   let prev = null;
+  const said = (it, node) => { node.dataset.at = it.at; out.push(node); };        // 第几个事件：从记忆跳过来时按它找（D101）
   for (const it of items) {
     if (needsDivider(prev, it.ts)) out.push(divider(it.ts));
     prev = it.ts;
-    if (it.role === 'user') out.push(userBubble(it.text, it.via));
-    else if (it.role === 'proactive') out.push(proactiveBubble(it.text, it.source));
+    if (it.role === 'user') said(it, userBubble(it.text, it.via));
+    else if (it.role === 'proactive') said(it, proactiveBubble(it.text, it.source));
     else {
       const fold = toolsFold(it.tools || []);
       if (fold) out.push(fold);
-      out.push(assistantBubble(it.text, { via: it.via, error: it.text.startsWith('[出错了]') }));
+      said(it, assistantBubble(it.text, { via: it.via, error: it.text.startsWith('[出错了]') }));
       if (it.refs) out.push(refsChip(viewing, it.turn, it.refs));
     }
   }
   return { out, last: prev };
 }
 
-export async function loadHistory(session = null) {
+// spot（D101）：从一条记忆跳过来，{ at: 第几个事件, note }，滚到那几句并标亮
+export async function loadHistory(session = null, spot = null) {
   viewing = session;
   archiveBar.hidden = !session;
   $('#composer').classList.toggle('disabled', !!session);
   input.disabled = !!session;
-  const res = await request({ type: 'history', session: session || undefined });
+  const res = await request({ type: 'history', session: session || undefined, at: spot?.at[0] });
   list.replaceChildren();
   const { out, last } = historyNodes(res.items);
   if (!res.items.length && !session) list.append(welcomeBlock());
@@ -175,7 +179,16 @@ export async function loadHistory(session = null) {
   if (!session && turn) list.append(...[turn.bubble?.row, turn.status].filter(Boolean));      // 任务还在跑：接着显示进度和流式正文
   if (!session) for (const a of pendingApprovals) list.append(a);    // 切回来时没处理的审批还在
   if (!session) for (const c of cards.values()) if (!c.chosen && c.live) list.append(c.el);      // 没点的卡片也是
-  requestAnimationFrame(() => toBottom(true));
+  requestAnimationFrame(() => { if (!spot || !showSpot(spot)) toBottom(true); });
+}
+
+function showSpot({ at, note }) {
+  const hits = [...list.querySelectorAll('[data-at]')].filter((el) => at.includes(Number(el.dataset.at)));
+  if (!hits.length) return false;
+  for (const el of hits) el.classList.add('spot');
+  if (note) hits[0].before(systemLine(note));
+  hits[0].scrollIntoView({ block: hits[0].offsetHeight < scroller.clientHeight * 0.7 ? 'center' : 'start' });
+  return true;
 }
 
 async function loadMore() {

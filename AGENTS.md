@@ -69,6 +69,12 @@
   - `text.py`：`check_verbatim`（用户原话核对）、`evidence_ok`（外部原文摘录核对）、`flat`。
 - **压缩** `myagent/compaction.py`（内核，D91）：约 11.2 万 token 时触发。压不成只能少压一次，**不能让用户这句话答不了**；空摘要当失败；这一轮用户说的原话由代码抄在摘要后面。改提示词要用 `python -m eval.compaction` 比过再换。
 - **旧对话** `talks.py`（D90）：换会话时带上一段的最后几句（`_last_talk` 钩子，进用户消息、不进 system prompt），只读工具 `chat_history` 翻主会话原文。拿旧对话出来的地方都要绕开 `MemoryManager.unlisted`（不进记忆的那几轮、彻底删除的记忆的原话）；引用过外部内容的回复只在用编号点开时给原文，并返回 `tools.External`。
+- **记忆的出处** `origins.py`（D101）：一条记忆出自日志里第几个事件，只算位置、不拿正文；给谁看哪些在 `talks.of_memory`（`chat_history` 的 `at` 填记忆编号，和 `/memory 出处 <编号>` 同一份）。
+  - 事实按 `source.events` 那一截里核对过的原话找；经历按整理时记下的 `source.at`，由模型写行号、代码换成事件编号。新增一种会写进 `memories` 的东西，要把 `session` 和 `events` 或 `at` 一起存。
+  - 翻出来的边界和 `chat_history` 一样：绕开 `unlisted`，引用过外部内容的回复只给编号。按词找的一律标明“不一定准”，不要去掉。
+  - 发现记错了由 `memory_fix.py` 出卡片（工具 `memory_fix`）：原话、数字由代码在日志里核对，**只有用户点了才改**，不要给模型加直接改记忆的工具。改正（`FIX`）和退回旧的一版（`BACK`）都是出一个新版本、日期照旧（`supersede(valid_from=…)`）。
+  - 桌面端跳转用 `memory_view.origin`（只给位置和每一版），历史里每条都带 `at`（第几个事件）；要跳到某一句，用 `openOrigin`，不要另写。
+  - `/memory 补出处` 给 D101 之前的经历补标，**只由用户点**；只写 `source.at`，对不上就存空的 `[]`（= 补过、没对上），不要改正文。
 - **规则** `rules.py`（D89，存取、用起来、卡片）+ `rule_actions.py`（命令和工具）：用户的纠正 = 怎么做 + 场合 + 原话，表 `user_rules`，只经 `rule_add / rule_update` 和 `/规则` 写；“以后怎么做”不要再写进 core memory。
   - 场合的固定清单在 `BASE`，扩展用 `orbit.occasion` 加。`chat` 的写进 system prompt 的 `<user_rules>`；带屏蔽词的由代码执行：**新增给用户推荐东西的地方，条目要过 `rules.allowed(store, 场合, 条目)`**，新增写笔记、写早晚报文字的模型调用，提示词后面接 `rules.for_writing`。
   - 是不是用户原话、有没有说“以后”由 `tool_guard` 核对（`LASTING / ONCE`），不要改成让模型判断。`rule_add` 的说明跟着场合变（`gw.refresh_rule_tool`）。
@@ -212,6 +218,7 @@
 | `quiz_grading.py` | 测验判分校准（D67） |
 | `nl_intents.py` | 自然语言命中率 |
 | `rules.py` | 纠正变规则（D89）：记不记得对 20 句 + 带 / 不带规则各 5 次，先用 `--limit 1` 试通；`--part watch` 看后台认不认得出纠正和抱怨、搬旧记录，共 10 次 |
+| `origins.py` | 从记忆翻到当时的对话（D101）：8 段编的对话，新旧代码各答一遍，看翻不翻、对不对、走几步，约 14 + 18 次主模型调用、53 万输入 token，先用 `--only title` 试通，结果在 `origins_report.md`（“看过每一条以后”往下是人写的，重写时留着）；`--real <目录>` 把自己的库拷一份逐条打开，由代码核对，不调模型；加 `--fill 3` 让后台模型在拷贝上补标几段，每段约 3.6 千输入 token；**结果有真实内容，只放 `runs/`** |
 | `followups.py` | 连带检查（D100）：20 条编的话 + 每条几样在跑的东西，看该改的找不找得全、会不会误伤，每条 1–2 次后台调用、共约 3 万输入 token，先用 `--limit 2` 试通；`--held` 是另外 8 条，只用来验证、不照着它们调；`--replay <目录>` 拿自己库里更新过记忆的话在本机重放（拷一份再用），每段约 2.5 千输入，**结果有真实内容，只放 `runs/`**；结果在 `followups_report.md` |
 | `teaching.py` | 讲法和摸底（D95、D96）：8 句编的话各 1 次调用，看该记的记不记、不该记的忍不忍得住；先用 `--limit 2` 试通；`--part probe` 走一遍摸底，约 6 次调用；每次调用约 1.4 万输入 token |
 | `paper_reading.py` | 论文深读（D94）：真的取正文、真的读，笔记写到 `runs/papers/`；先用 `--fetch` 只取正文，读一篇约 1 万输入、1 万输出 token；`--fit` 对照两张编的研究卡片，每篇约 8 千输入、8 千输出；`--learn ask / pick / quiz` 在临时网关里走一遍“弄懂”，分别约 6、1、6 次调用，前后两种每次约 1.5 万输入 |
@@ -230,8 +237,9 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D89 做完之后 955 个测试，D90 之后 984 个，D91 之后 993 个，D92 之后 1004 个，D93 之后 1021 个，D94 第 1 步之后 1043 个，第 2 步之后 1060 个，D95、D96 之后 1089 个，D94 第 3 步之后 1103 个，D97 第 1 步之后 1153 个，第 2 步之后 1185 个，D98 第 1 步之后 1225 个，第 2 步之后 1248 个，第 3 步之后 1266 个，第 4 步的离线部分之后 1284 个，D100 第 1 步之后 1315 个，第 2 步之后 1346 个（另有 `desktop/` 下 `npm test` 58 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D89 做完之后 955 个测试，D90 之后 984 个，D91 之后 993 个，D92 之后 1004 个，D93 之后 1021 个，D94 第 1 步之后 1043 个，第 2 步之后 1060 个，D95、D96 之后 1089 个，D94 第 3 步之后 1103 个，D97 第 1 步之后 1153 个，第 2 步之后 1185 个，D98 第 1 步之后 1225 个，第 2 步之后 1248 个，第 3 步之后 1266 个，第 4 步的离线部分之后 1284 个，D100 第 1 步之后 1315 个，第 2 步之后 1346 个，D101 第 1 步之后 1373 个，第 2 步之后 1395 个（另有 `desktop/` 下 `npm test` 58 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
 - `tests/test_durable.py` 测“不丢”（D97），其中一条真的杀掉一个进程；`tests/test_continue.py` 测“接着跑”，每写一次盘就断一次。`tests/test_sandbox.py` 测“看过再合”，`tests/test_sandbox_queue.py` 测后台、排队、插话、停、用量上限，都用假沙箱（等后台做完用 `helpers.coded`）；`tests/test_snippet.py` 测“跑一段代码”，`tests/test_bugfix_eval.py` 测评测自己有没有算错；`tests/test_sandbox_real.py` 真的在 WSL 里起沙箱、对着本机的假网站测代理（`sandbox_proxy_check.py`）、拿 bubblewrap 假装一台虚拟机跑云端那一半，没装 WSL 或 bubblewrap 的电脑上自动跳过，不联网，用单独的目录、跑完删掉；`tests/test_sandbox_cloud.py` 对着假的 E2B 测云端。要模拟“进程没了”，用 `helpers.freeze` 把目录拷一份、从副本起网关，不要去改收尾写过的状态。
+- `tests/test_origins.py` 测从记忆翻到当时的对话、照原话改正、桌面端跳转要的数据。
 - `tests/test_focus.py` 测重点清单，`tests/test_follow.py` 测连带检查（等卡片出来用里面的 `settle`，不要等 `gw.background` 清空：没有窗口时卡片会一直等着）。
 - `tests/conftest.py` 让测试库不等落盘（建一次网关从 0.7 秒降到几十毫秒），真实运行不受影响。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。

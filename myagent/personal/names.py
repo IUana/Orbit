@@ -15,7 +15,7 @@ BASE = {
     "metrics-weekly": "每周指标", "heartbeat": "例行巡检", "urgent-check": "截止日检查", "resend": "补发没送达的消息", "morning": "早报", "evening": "晚间消息",
     "facts": "抽取事实", "reflection": "归纳", "dream": "整理画像", "nightly": "夜间整理", "memory:archive": "整理旧会话",
     "direct": "提醒", "missed-reminders": "错过的提醒", "restart": "网关重启", "extension": "扩展已停用",
-    "memory_*": "查记忆", "chat_history*": "翻以前的对话", "rule_*": "记规则", "rule_list": "看规则", "focus_*": "改重点清单", "focus_list": "看重点清单", "follow_*": "改跟着旧安排的几处", "task_resume": "接着做没做完的事", "core_memory_*": "更新对你的了解", "goal_*": "更新目标", "decision_*": "整理决定", "config_*": "改设置",
+    "memory_*": "查记忆", "memory_fix": "核对一条记忆", "chat_history*": "翻以前的对话", "rule_*": "记规则", "rule_list": "看规则", "focus_*": "改重点清单", "focus_list": "看重点清单", "follow_*": "改跟着旧安排的几处", "task_resume": "接着做没做完的事", "core_memory_*": "更新对你的了解", "goal_*": "更新目标", "decision_*": "整理决定", "config_*": "改设置",
     "self_docs*": "查自己的说明书", "write_*": "写笔记", "note_*": "写笔记", "read_*": "读笔记", "list_*": "读笔记", "search_notes*": "读笔记",
     "grep*": "读笔记", "brief_*": "翻早报",
 }

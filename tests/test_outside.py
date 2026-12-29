@@ -58,8 +58,8 @@ def test_only_what_draws_on_those_replies_is_marked(tmp_path):
 def test_a_day_without_outside_reading_is_as_before(tmp_path):
     gw, memory, router, old = day(tmp_path, [ep("用户问该不该用 A")], script=("早", "没有网页可读", FAST, "吃面吧"))
     system, user = (m["content"] for m in router.calls["episode"][0])
-    assert OUTSIDE not in system + user and "lines" not in system and user.startswith("[")
-    assert system == episodes.EPISODE_PROMPT.format(start=system.split("对话时间：")[1].split(" 到 ")[0], end=system.split(" 到 ")[1].split("。")[0], note="", lines="")
+    assert OUTSIDE not in system + user and user.startswith("1. [")        # 行首的编号一直都有：记出处要用（D101）
+    assert system == episodes.EPISODE_PROMPT.format(start=system.split("对话时间：")[1].split(" 到 ")[0], end=system.split(" 到 ")[1].split("。")[0], note="")
     assert not memory.store.select(("episode",))[0]["source"].get("tainted")
 
 

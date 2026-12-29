@@ -190,14 +190,35 @@ function meHead(res) {
 }
 
 function sourceLine(it) {
-  if (it.quote) return h('blockquote', { class: 'mem-quote', text: `“${it.quote}”` });
   if (it.kind === 'reflection') return null;
   if (it.edited) return h('div', { class: 'muted small', text: '你亲手改写的（旧版本留在历史里）' });
-  if (it.session) {
-    return h('div', { class: 'muted small' }, `来自 ${when(it.valid_from)} 的对话 `,
-      h('button', { class: 'link', text: '打开那次对话', onclick: () => openSession(it.session) }));
-  }
+  if (it.quote) return h('div', {}, h('blockquote', { class: 'mem-quote', text: `“${it.quote}”` }), it.session ? h('div', { class: 'small' }, then(it.id)) : null);
+  if (it.session) return h('div', { class: 'muted small' }, `来自 ${when(it.valid_from)} 的对话 `, then(it.id));
   return h('div', { class: 'faint small', text: it.origin === 'owner' ? '来自你的对话（早期记忆，没记原话）' : '' });
+}
+
+// D101：跳到当时那几句并标亮
+const then = (id, text = '看当时的对话') => h('button', { class: 'link', text, onclick: () => openOrigin(id, (t) => flash(t, true)) });
+
+// 改过几次的：点开才去取，按时间列出每一版和当时的原话，能退回去
+function versionsOf(it) {
+  if (!it.changed) return null;
+  const box = h('ol', { class: 'mem-versions' });
+  const el = h('details', { class: 'mem-evidence small' }, h('summary', { text: `改过 ${it.changed} 次` }), box);
+  el.addEventListener('toggle', async () => {
+    if (!el.open || box.childElementCount) return;
+    try {
+      const { versions } = await request({ type: 'memory_origin', id: it.id });
+      box.replaceChildren(...versions.map((v) => h('li', { class: v.now ? 'now' : '' },
+        h('div', {}, h('span', { class: 'muted', text: `${when(v.ts)} ` }), h('span', { text: v.text }), v.now ? h('span', { class: 'pill', text: '现在用的' }) : null),
+        v.how ? h('span', { class: 'faint', text: `${v.how} ` }) : null, v.said ? h('span', { class: 'muted', text: `“${v.said}” ` }) : null,
+        v.can_open ? then(v.id) : null, ' ',
+        v.now || it.disabled ? null : h('button', { class: 'link', text: '改回这一版', title: '现在这版留在历史里，还能再改回来', onclick: () => act('back', v.id) }))));
+    } catch (e) {
+      box.replaceChildren(h('li', { class: 'faint', text: e.message }));
+    }
+  });
+  return el;
 }
 
 function usedLine(it) {
@@ -219,8 +240,8 @@ function memoryCard(it, tab) {
   const body = editing === it.id ? editBox(it) : h('div', { class: 'mem-text', text: it.text });
   const evidence = it.evidence?.length ? h('details', { class: 'mem-evidence small' },
     h('summary', { text: `依据 ${it.evidence.length} 条` }),
-    h('ul', {}, ...it.evidence.map((e) => h('li', { text: e.text })))) : null;
-  return h('article', { class: `mem-card${it.disabled ? ' dim' : ''}`, dataset: { mid: it.id } }, body, sourceLine(it), evidence, meta, actions(it, tab));
+    h('ul', {}, ...it.evidence.map((e) => h('li', {}, `${e.text} `, e.kind !== 'reflection' ? then(e.id) : null)))) : null;
+  return h('article', { class: `mem-card${it.disabled ? ' dim' : ''}`, dataset: { mid: it.id } }, body, sourceLine(it), evidence, versionsOf(it), meta, actions(it, tab));
 }
 
 function editBox(it) {
@@ -278,6 +299,18 @@ function decisionCard(d) {
       h('button', { class: 'btn ghost small', text: '撤回', onclick: async () => {
         if (await confirmDialog('撤回这条决定？', '历史还在，只是不再参与提醒。', '撤回')) act('decision_retract', d.id);
       } })) : null);
+}
+
+// 从一条记忆跳到当时那几句（记忆页和对话里“本轮参考了”共用）。翻不到就把原因交给 say 去显示
+export async function openOrigin(id, say) {
+  try {
+    const got = await request({ type: 'memory_origin', id });
+    if (got.missing) return say(got.missing);
+    openPage('chat');
+    await loadHistory(got.session, got);
+  } catch (e) {
+    say(e.message);
+  }
 }
 
 async function openSession(name) {

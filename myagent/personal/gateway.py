@@ -35,6 +35,7 @@ from .daily.planner import plan_candidates
 from .delivery import Delivery
 from .jobs import Jobs
 from .mailbox import Mailbox
+from .memory_fix import MemoryFix
 from .profile import advance_profile_init, has_active_profile_init
 from .prompts import build_personal_prompt
 from .ptools import make_note_tools
@@ -91,6 +92,7 @@ class Gateway:
         self.follow = follow.Follow(self)                    # 改了主意，连带着查一遍（D100）
         self.memory.watchers = [rule_watch.Watch(memory.store, self.clock), self.follow]      # 抽取时顺便认“没说以后的纠正”（D89）和改了主意
         self.talks = Talks(memory, cfg.home / "sessions", clock)            # 换会话时带几句、翻旧对话（D90）
+        self.memory_fix = MemoryFix(self.talks, lambda: memory.embedder, self._show_card)      # 照原话改正一条记忆（D101）
         self.delivery = Delivery(self)            # 主动发出去的话
         self.jobs = Jobs(self)                    # 早晚报和别的定时任务
         self.scheduler = Scheduler(cfg.home / "cron.json", clock, self.jobs.on_due, is_busy=self.busy)
@@ -162,6 +164,7 @@ class Gateway:
             focus_actions.make_focus_actions(store, self.clock, show_card=self._show_card, session=lambda: self.main_agent().session, llm=self.memory.llm,
                                              changed=self.follow.focus_changed, running=self.running_titles, more=lambda: follow.listing(store)),
             (self.follow.actions(), {}),
+            ([self.memory_fix.action()], {}),
             brief_actions(self),
             ([self.unfinished.action()], {}),
             make_config_actions(self.settings, self.apply_settings, self._config_changed),

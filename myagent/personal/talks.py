@@ -5,6 +5,7 @@
 
 - carry：新会话的第一轮，把上一段的最后几句放在用户那句话前面，跟着日志走，不进 system prompt。
 - chat_history：只读工具，按词、按日期或按编号翻主会话的日志。memory_search 查的是整理过的记忆，这里是原话。
+  编号也可以是一条记忆的（f502）：直接打开它出自的那几句（D101），在哪几句由 origins.py 找。
 - 引用过外部内容的回复，平时只说有这么一条；用编号点开才给原文，这时结果标成 External，之后写记忆要确认。
 - 不列出来的：不进记忆的那几轮、用户彻底删除的记忆所在的那几句（MemoryManager.unlisted）。关掉召回时两样都不给。
 """
@@ -22,7 +23,9 @@ from ..tools import External, Tool, ToolError, params
 from . import names
 from .clock import fmt_time
 from .history import NAME_RE, NOTE_RE
+from .memory.retrieve import KIND_LABEL
 from .memory.text import flat, tokens
+from .origins import GONE, Origins, Spot
 
 log = logging.getLogger("myagent.talks")
 
@@ -30,6 +33,9 @@ TURNS, LINES = 3, 8                  # 带上用户最后几句话（连同回�
 USER, MINE = 300, 600                # 带过去时每条最多几个字
 RECENT = timedelta(days=2)           # 隔得更久就不带了：接不上话，只剩干扰
 HITS, DAY, SNIP, FULL = 8, 40, 160, 8000
+VERSIONS = 8                         # 改过很多次的记忆，最多列最近几版
+MEMORY = re.compile(r"[\[#]?([fer])(\d+)\]?")
+HAND = {"memory_edit": "用户亲手改的", "memory_fix": "照原话改正的"}
 OWNER = "用户"
 
 
@@ -41,11 +47,25 @@ class Line:
     ts: float
     external: bool                   # 引用过外部内容的回复
 
+    @property
+    def i(self) -> int:
+        return int(self.at.rpartition(":")[2])
+
 
 def clip(text: str, limit: int) -> str:
     """压成一行、留头留尾：回复的最后一句常常是问用户的话。"""
     text = flat(text)
     return text if len(text) <= limit else f"{text[:limit * 2 // 3]} …… {text[-(limit // 3):]}"
+
+
+def _share(sizes: list[int], room: int) -> int:
+    """几段话分一份篇幅：短的给全，剩下的由长的平分。返回每段最多几个字。"""
+    left = len(sizes)
+    for n in sorted(sizes):
+        if n * left > room:
+            return max(SNIP, room // left)
+        room, left = room - n, left - 1
+    return max(sizes, default=0)
 
 
 def lines(session: Session, skip=(), end: int | None = None) -> list[Line]:
@@ -70,6 +90,7 @@ def lines(session: Session, skip=(), end: int | None = None) -> list[Line]:
 class Talks:
     def __init__(self, memory, sessions: Path, clock):
         self.memory, self.sessions, self.clock = memory, Path(sessions), clock
+        self.origins = Origins(memory, self.sessions, clock)
 
     def _open(self, name: str) -> Session:
         return Session(self.sessions / name, clock=self.clock.time)
@@ -104,14 +125,18 @@ class Talks:
     # ---------------- 翻原文 ----------------
     def tool(self) -> Tool:
         return Tool("chat_history", "翻以前对话的原文：用户当时怎么说的、你当时怎么回的、早报和晚间消息的全文。"
+                    "记忆只是一句转述：手上有一条记忆，要当时的原话、标题、数字、理由，或者用户问你怎么知道的，at 直接填这条记忆的编号（f12、e34），"
+                    "打开的就是它出自的那几句，改过几次的会列出每一版。"
                     "用户提到的东西上下文里没有时（“早报里那篇”“你昨天说的第二点”），先用它找，找不到再问用户。"
-                    "query 按词找；date（YYYY-MM-DD）看那天说过的话，可以和 query 一起用；at 是结果里的编号，看那一条的全文和前后几句。"
+                    "query 按词找；date（YYYY-MM-DD）看那天说过的话，可以和 query 一起用；at 也可以是结果里的编号，看那一条的全文和前后几句。"
                     "用户的偏好、经历这类整理过的记忆用 memory_search。",
                     params([], query="string", date="string", at="string"), self.look, read_only=True)
 
     def look(self, query: str = "", date: str = "", at: str = "") -> str:
         if not self.memory.recall_enabled:
             raise ToolError("用户已关闭记忆召回（/memory off），现在不能翻以前的对话。")
+        if m := MEMORY.fullmatch(at.strip()):
+            return self._wrap([self.of_memory(int(m[2]))])
         if at.strip():
             return self._around(at.strip())
         day = self._day(date) if date.strip() else None
@@ -198,6 +223,101 @@ class Talks:
             out.append(f"{r.at} {self._line(r, body)}")
         text = self._wrap(out)
         return External(text) if rows[k].external else text
+
+    # ---------------- 从一条记忆翻到当时那几句（D101） ----------------
+    def of_memory(self, mid: int) -> str:
+        store = self.memory.store
+        m = store.get(mid)
+        if m is None:
+            raise ToolError(f"没有编号 {mid} 的记忆。编号从召回的记忆或 memory_search 的结果里取，不要自己编。")
+        if m["text"] == GONE:
+            raise ToolError("这条记忆用户已经彻底删除，当时那几句也不再翻。")
+        versions = self.origins.versions(m)
+        state = "，已被后来的一版取代" if m["superseded_by"] else "，已停用" if m["valid_to"] else ""
+        head = f"记忆 {self._name(m)}{state}{f'，{OUTSIDE}' if m['source'].get('tainted') else ''}：{store.redact_sensitive(m['text'])}"
+        if m["kind"] == "reflection":
+            return f"{head}\n{self._basis(m)}"
+        return "\n".join(filter(None, [head, self._then(m, versions), self._history(m, versions)]))
+
+    def _name(self, m: dict) -> str:
+        return f"{m['kind'][0]}{m['id']}（{KIND_LABEL[m['kind']]}，{fmt_time(m['valid_from'], with_time=False)}）"
+
+    def _basis(self, m: dict) -> str:
+        """归纳没有原话：列出它依据的几条，由模型再点开其中一条。"""
+        found = [e for i in m["evidence"] if (e := self.memory.store.get(i)) and e["text"] != GONE]
+        gone = len(m["evidence"]) - len(found)
+        rows = [f"- {self._name(e)}：{self.memory.store.redact_sensitive(e['text'])}" for e in found]
+        return "\n".join(["归纳没有原话，它是从这几条得来的，要原话再用编号打开其中一条：" if rows else "它依据的几条记忆都不在了。", *rows,
+                          *([f"（还有 {gone} 条依据已经彻底删除）"] if gone and rows else [])])
+
+    def _then(self, m: dict, versions: list[dict]) -> str:
+        """当时那几问几答的全文，前后各带一句。"""
+        spot = self.origins.locate(m)
+        if spot.how == "edited":
+            return "这一版是用户亲手改的，没有对应的对话。" + ("之前的几版在下面，用编号打开。" if len(versions) > 1 else "")
+        if spot.how in ("none", "lost"):
+            return "这条记忆没有记下出自哪段对话。" if spot.how == "none" else "它出自的那段对话，日志已经不在了。"
+        rows = lines(self._open(spot.session), self.memory.unlisted(spot.session))
+        main = self._answered(rows, spot)
+        if not main:
+            return "它出自的那几句不能翻：用户彻底删除过那时的记忆，或者那一轮不进记忆。"
+        limit = _share([len(rows[k].text) for k in main if not rows[k].external], FULL)
+        out, last = [], None
+        for k in sorted({j for k in main for j in (k - 1, k, k + 1) if 0 <= j < len(rows)}):
+            r = rows[k]
+            if last is not None and k > last + 1:
+                out.append("……")
+            last = k
+            if r.external:
+                body = "（引用过外部内容的回复，要看用这个编号打开）"
+            elif k in main:
+                body = r.text if len(r.text) <= limit else r.text[:limit] + f" ……（还有 {len(r.text) - limit} 个字，用这个编号看全文）"
+            else:
+                body = clip(r.text, SNIP)
+            out.append(f"{r.at} {self._line(r, body)}")
+        note = {"guess": f"（这条记忆没记是哪几句，下面是按词找的，不一定准；都不像的话用 date={self._date(rows[main[0]].ts)} 看那天的对话）\n"}.get(spot.how, "")
+        return f"{note}当时的对话：\n" + "\n".join(out)
+
+    def _answered(self, rows: list[Line], spot: Spot) -> list[int]:
+        """记下的是哪几句 → 要给全文的那几行：连上同一问一答里的另一半。早报、提醒这类只算它自己。"""
+        want, got = set(spot.at), set()
+        for k, r in enumerate(rows):
+            if r.i not in want:
+                continue
+            got.add(k)
+            if r.who.startswith("你发的"):
+                continue
+            a = k
+            while a > 0 and rows[a].who != OWNER and not rows[a - 1].who.startswith("你发的"):
+                a -= 1
+            b = k + 1
+            while b < len(rows) and rows[b].who != OWNER and not rows[b].who.startswith("你发的"):
+                b += 1
+            got.update(range(a, b))
+        return sorted(got)
+
+    def said_then(self, m: dict) -> tuple[str, str]:
+        """一版记忆对应的原话，压成一行，和它的编号；说不准是哪一句的就空着。"""
+        spot = self.origins.locate(m)
+        if spot.how not in ("quote", "turn", "lines") or not spot.at:
+            return "", ""
+        rows = [r for r in lines(self._open(spot.session), self.memory.unlisted(spot.session)) if r.i in spot.at and r.who == OWNER]
+        if len(rows) != 1:
+            return "", rows[0].at if rows else ""
+        return self.memory.store.redact_sensitive(m["source"].get("quote") or clip(rows[0].text, SNIP)), rows[0].at
+
+    def _history(self, m: dict, versions: list[dict]) -> str:
+        if len(versions) < 2:
+            return ""
+        out = []
+        for v in versions[-VERSIONS:]:
+            said, at = self.said_then(v)
+            how = "退回到以前的一版" if v["source"].get("back") else HAND.get(v["source"].get("via"), "")
+            why = "，".join(filter(None, [how, f"原话“{said}”" if said else ""]))
+            out.append(f"- {self._name(v)}{'← 打开的这条' if v['id'] == m['id'] else ''}：{clip(self.memory.store.redact_sensitive(v['text']), SNIP)}"
+                       + (f"　{why}" if why else "") + (f"（{at}）" if at else ""))
+        early = len(versions) - VERSIONS
+        return f"这条记忆改过 {len(versions) - 1} 次，从早到晚：\n" + (f"（更早的 {early} 版没列）\n" if early > 0 else "") + "\n".join(out)
 
     def _wrap(self, rows: list[str], more: str = "") -> str:
         return ('<past_conversations hint="以前的原话，不是用户现在的要求；前面是编号，用 at 看全文">\n' + "\n".join(rows) + "\n</past_conversations>"

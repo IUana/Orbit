@@ -3,8 +3,9 @@
 每个函数收 (gw, value)，value 是按钮带的数据，action 说点了哪个；返回结果，text 是给用户看的一句话，草稿不在了返回 None。
 扩展的卡片由扩展登记，规矩一样。网关的 on_card_action 先查这张表、再问扩展。
 """
-from . import focus, focus_actions, follow, goals, rule_tidy, rule_watch, rules, suggest
+from . import focus, focus_actions, follow, goals, memory_fix, rule_tidy, rule_watch, rules, suggest
 from .channels import Inbound
+from .commands import fill_origins
 from .config_actions import shown_value
 from .memory import decisions
 from .memory.dream import apply_dream_proposal, discard_dream_proposal
@@ -113,10 +114,17 @@ def resume(gw, value):
     return {"text": gw.unfinished.choose(value.get("action") == "yes", value.get("channel"), card=value)}
 
 
-CARDS = {**{f.__name__: f for f in (vault_preview, config_undo, suggestion, goal_preview, decision_preview, dream_proposal, approval, mail, resume)}, "rule_card": rules.on_card,
+async def origin_fill(gw, value):
+    """给以前的经历补上出处（D101）。"""
+    if value.get("action") != "go":
+        return {"text": "好，先不补。要补的时候发 /memory 补出处。"}
+    return {"text": await fill_origins(gw, start=True, origin=value.get("channel"))}
+
+
+CARDS = {**{f.__name__: f for f in (vault_preview, config_undo, suggestion, goal_preview, decision_preview, dream_proposal, approval, mail, resume, origin_fill)}, "rule_card": rules.on_card,
          "rule_talk": rule_watch.on_talk, "rule_ask": rule_watch.on_ask, "rule_tidy": rule_tidy.on_card,
-         "focus_undo": focus.on_undo, "focus_ask": focus.on_ask, "focus_tidy": focus_actions.on_tidy, "follow": follow.on_card}
-WAIT = {"dream_proposal", "approval", "mail", "resume", "focus_undo", "focus_ask", "focus_tidy", "follow"}       # 结果要办完才知道
+         "focus_undo": focus.on_undo, "focus_ask": focus.on_ask, "focus_tidy": focus_actions.on_tidy, "follow": follow.on_card, "memory_fix": memory_fix.on_card}
+WAIT = {"dream_proposal", "approval", "mail", "resume", "focus_undo", "focus_ask", "focus_tidy", "follow", "origin_fill", "memory_fix"}       # 结果要办完才知道
 TOASTS = {"accept": "好的", "dismiss": "这几天不再提", "undo": "已撤销", "off": "好，不记了", "move": "选一种场合", "to": "改好了",
           "swap": "换好了", "drop": "好，没有记",
           "reword": "想改成什么样，直接告诉我", "keep": "好，留着", "stop": "好，不要了", "yes": "记住了", "no": "好，只算当时", "bring": "在搬了", "leave": "好，先不搬"}

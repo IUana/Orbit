@@ -30,6 +30,7 @@ MEMORY_WRITES = {"core_memory_append", "core_memory_replace", "rule_add", "rule_
 # 可撤销的写操作（D47 / D57）。actions.py 里 auto=True 的操作必须都在这里（测试保证）；扩展的由自带扩展自己登记（ext.py）
 AUTO_WRITES = {# D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
                "decision_propose", "goal_propose", "goal_update",
+               "memory_fix",         # 只出改正的卡片，用户点了才改（D101）
                "task_resume"}        # 接着做重启前那件事：里面的每一步照样各自审批
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
 MODES = ("main", "coder", "sandbox", "suggest")

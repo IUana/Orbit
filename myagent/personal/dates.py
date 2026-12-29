@@ -75,3 +75,11 @@ def end_named(s: str, today: date) -> date | None:
     if "年底" in s or "今年" in s or "元旦前" in s:
         return date(today.year, 12, 31)
     return next((today + timedelta(days=number(m[1]) * days) for rx, days in _SPANS if (m := rx.search(s))), None)
+
+
+def said_numbers(s: str, today: date) -> set[int]:
+    """一句话里说到的数字，中文数字、“下周五”也换算出来：核对模型写的数字是不是原话里有的。"""
+    out = {int(n) for n in re.findall(r"\d+", s)} | {number(n) for n in re.findall(NUMBER, s)}
+    if day := end_named(s, today):
+        out |= {day.year, day.month, day.day}
+    return out

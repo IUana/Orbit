@@ -15,7 +15,7 @@ from .profile_view import overview as profile_overview
 from .settings import CONFIG_FILES, SettingsError
 
 SLOW = {"trace_overview", "trace_detail"}      # 要读几 MB 的轨迹文件：另起任务，不挡后面的消息
-MEMORY_ACTIONS = ("edit", "disable", "enable", "space", "forget", "deny")
+MEMORY_ACTIONS = ("edit", "disable", "enable", "space", "forget", "deny", "back")
 RULE_ACTIONS = {        # 规则一栏的按钮 → 哪个操作、带哪些参数
     "rule_off": lambda i, arg, msg: ("rule_update", {"rule_id": i, "action": "off"}),
     "rule_on": lambda i, arg, msg: ("rule_update", {"rule_id": i, "action": "on"}),
@@ -104,11 +104,12 @@ def history(gw, msg):
     current = gw.main_agent().session
     path = hist.session_path(gw.cfg.home / "sessions", msg.get("session") or None, current.path)
     events = current.events if path == current.path else Session(path).events
-    before, store = msg.get("before"), gw.memory.store
+    before, at, store = msg.get("before"), msg.get("at"), gw.memory.store
     notes = {turn: text for got in gw.ext.collect("notes", path.name) for turn, text in got.items()}
     items = hist.items(events, memory_view.refs_by_turn(store, path.name), notes)
     return {"session": None if path == current.path else path.name,
-            **hist.page(items, int(before) if before is not None else None, int(msg.get("limit") or hist.PAGE))}
+            **hist.page(items, int(before) if before is not None else None, int(msg.get("limit") or hist.PAGE),
+                        int(at) if at is not None else None)}
 
 
 def history_sessions(gw, msg):
@@ -170,6 +171,11 @@ def memory_refs(gw, msg):
     if not hist.NAME_RE.match(session):
         raise ValueError("没有这个会话")
     return {"session": session, "turn": turn, "items": memory_view.turn_refs(gw.memory.store, session, turn)}
+
+
+def memory_origin(gw, msg):
+    """“看当时的对话”（D101）：给哪段对话、第几句，页面跳过去标亮。只给位置和每一版，不调模型。"""
+    return memory_view.origin(gw.talks, int(msg.get("id")), gw.main_agent().session.path.name)
 
 
 # ---------------- 执行轨迹（D82）：只读轨迹、会话日志和 token 记账 ----------------
@@ -240,7 +246,7 @@ PAGES = {
     "settings_get": settings_get, "settings_set": settings_set, "config_file_get": file_get, "config_file_set": file_set,
     "history": history, "history_sessions": history_sessions,
     "goals_overview": goals, "goal_detail": goal_detail, "goal_action": goal_action,
-    "memory_overview": memory, "memory_action": memory_action, "memory_refs": memory_refs,
+    "memory_overview": memory, "memory_action": memory_action, "memory_refs": memory_refs, "memory_origin": memory_origin,
     "memory_graph": lambda gw, msg: memory_view.graph(gw.memory.store),
     "trace_overview": trace, "trace_detail": trace_detail,
     "wizard_state": wizard_state, "wizard_finish": wizard_finish, "wizard_test_chat": wizard_test_chat,

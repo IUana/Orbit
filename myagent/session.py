@@ -155,7 +155,7 @@ class Session:
                 if e["type"] == "message" and e["message"]["role"] == "user" and "raw" in e]
 
     def transcript(self, start: int = 0, end: int | None = None, *, skip=()) -> list[dict]:
-        """原始对话（user 原话 + assistant 文本），不经过压缩投影。生成 episode 用。skip：[(从哪个事件, 到哪个事件)]，这几段不要。
+        """原始对话（user 原话 + assistant 文本），不经过压缩投影，at 是第几个事件。生成 episode 用。skip：[(从哪个事件, 到哪个事件)]，这几段不要。
         读外部内容那一轮的回复（tainted）只留一个占位，外部内容不经由摘要进入长期记忆；之后几轮的回复照常给，
         但注明可能参考过外部资料：它可能把网页里的说法又讲了一遍（D92）。"""
         out = []
@@ -164,11 +164,11 @@ class Session:
                 continue
             m = e["message"]
             if m["role"] == "user" and "raw" in e:
-                out.append({"role": "user", "text": e["raw"], "ts": e["ts"]})
+                out.append({"role": "user", "text": e["raw"], "ts": e["ts"], "at": i})
             elif m["role"] == "assistant" and m.get("content"):
                 near = not e.get("tainted") and bool(e.get("after_external"))
                 text = "（这条回复引用了外部内容，内容不进入长期记忆）" if e.get("tainted") else f"（{OUTSIDE}）" * near + m["content"]
-                out.append({"role": "assistant", "text": text, "ts": e["ts"], **({"after_external": True} if near else {})})
+                out.append({"role": "assistant", "text": text, "ts": e["ts"], "at": i, **({"after_external": True} if near else {})})
         return out
 
     def span(self) -> tuple[float, float] | None:
