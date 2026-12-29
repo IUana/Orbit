@@ -11,7 +11,7 @@
                      · home（D79）· memory_graph（D78）· trace_overview{show, routine, limit} · trace_detail{id}（D82），都只读
     网关 → 客户端：welcome{name, status, features, commands, extensions, names} · catalog{commands, extensions, names}（开关扩展之后） · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
                    · received{id}（这条存下来了，D97）· queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）· recovered{text}（重启前发的这句，现在接着处理）
-                   · approval_request{id, tool, summary, allow_task_grant} · approval_closed{id}（不等了，这张收起来）· card{id, title, text, buttons}
+                   · approval_request{id, tool, summary, allow_task_grant, labels（换掉默认的按钮文字）, aside?（后台的活问的，这一轮结束也不收起）} · approval_closed{id}（不等了，这张收起来）· card{id, title, text, buttons}
                    · card_result{card, text} · proactive{text, source, mirror, via?, missed?}（mirror：已经发到 via 那个渠道，这里是副本；missed：那个渠道没发出去，先在这里给用户看）· input_returned{texts}（中断后退回输入框）
                    · status{...} · error{text} · bye
                    · settings{env_file, groups, extensions, missing, files} · settings_result{changed, applied, later, restart, overridden}（later：正在跑的这轮结束后生效）
@@ -34,6 +34,7 @@
 """
 import asyncio
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -195,7 +196,8 @@ class LocalConn:
             self.cards[cid] = [b["value"] for b in buttons]
         self.write({"type": "card", "id": cid, "title": title, "text": body or text_fallback,
                     "fallback": text_fallback, "buttons": [b["label"] for b in buttons],
-                    "primary": next((i for i, b in enumerate(buttons) if b["primary"]), None)})      # 哪个是主按钮；没有就都一样
+                    "primary": next((i for i, b in enumerate(buttons) if b["primary"]), None),      # 哪个是主按钮；没有就都一样
+                    **({"local": card["local"]} if card.get("local") else {})})                      # 只给桌面端的扩展脚本看，见 cards.py
         await self.flush()
 
     def card_action(self, cid: str, index) -> dict | None:
@@ -212,7 +214,7 @@ class LocalConn:
         fut = asyncio.get_running_loop().create_future()
         self.pending[req.id] = fut
         self.write({"type": "approval_request", "id": req.id, "tool": req.tool, "summary": req.summary,
-                    "allow_task_grant": req.allow_task_grant})
+                    "allow_task_grant": req.allow_task_grant, "labels": req.labels, **({"aside": True} if req.aside else {})})
         await self.flush()
         try:
             return await fut
@@ -387,6 +389,15 @@ class LocalServer:
         conn.write(await self.gateway.request(msg))
         await conn.flush()
 
+    async def _card_done(self, conn: LocalConn, cid: str, res):
+        """按钮要做的事得一会儿（比如把改动合进项目）：做完再说结果。"""
+        try:
+            text = describe(await res)
+        except Exception as e:                  # 网关记过日志了
+            text = f"处理失败：{e}"
+        conn.write({"type": "card_result", "card": cid, "text": text})
+        await conn.flush()
+
     async def _dispatch(self, conn: LocalConn, msg: dict):
         gw = self.gateway
         kind = msg.get("type")
@@ -419,7 +430,11 @@ class LocalServer:
                 text = "这张卡片已经处理过了（或者网关重启过）。可以改用卡片里提示的 confirm / discard 命令。"
             else:
                 try:
-                    text = describe(gw.on_card_action(value, conn.name))
+                    res = gw.on_card_action(value, conn.name)
+                    if inspect.isawaitable(res):        # 要做一会儿的：做完再说，不挡这条连接后面的消息
+                        conn.spawn(self._card_done(conn, cid, res))
+                        return
+                    text = describe(res)
                 except Exception as e:      # 比如草稿已被清理：告诉用户，连接不断
                     log.exception("处理卡片按钮失败：%s", value)
                     text = f"处理失败：{e}"

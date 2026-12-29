@@ -79,6 +79,8 @@ def register(orbit):
     orbit.on("suggest", lambda turn: sections.suggest(store, clock, turn), order=20)
     orbit.on("occupied", lambda: {"what": "测验", "cancel": "/测验 cancel"} if quiz.has_active_quiz(store) else None)
     orbit.on("page", learn.page)
+    orbit.on("running", lambda: paths.running(store, clock))
+    orbit.on("restore", lambda key, data: paths.restore(store, clock, data))
     orbit.on("recall", learn.recall)
     orbit.on("turn_start", lambda turn: probe.reminder(store, clock, orbit.session_name()) if turn.from_user else None)
     orbit.on("said", learn.said)

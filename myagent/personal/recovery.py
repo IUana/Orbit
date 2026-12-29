@@ -30,6 +30,7 @@ class Recovery:
         self.cards: list[dict] = []          # 上次排着队、没来得及发的卡片
         self.wake = asyncio.Event()          # 有窗口或手机连上来了
         self.wait = 60.0
+        self.going = False           # run 正在跑
         self.approvals.on_parked = self.parked
 
     # ---------------- 对账 ----------------
@@ -124,7 +125,26 @@ class Recovery:
         self.gw.card_sent(row["id"])
 
     # ---------------- 接上 ----------------
+    def bring(self, card: dict, text: str, origin: str):
+        """后台的活做完了，把卡片送到派活的那边；电脑上的发到现在开着的窗口，没有窗口就等一会儿再发手机，都没有就等到有为止。存着，程序停了也不丢。"""
+        with self.store.db as db:
+            n = db.execute("INSERT INTO card_queue(channel, card, fallback, at) VALUES (?, ?, ?, ?)",
+                           (origin, json.dumps(card, ensure_ascii=False), text, self.clock.time())).lastrowid
+        self.todo.append((origin, partial(self._card, {"id": n, "card": json.dumps(card, ensure_ascii=False), "fallback": text})))
+        self.wake.set()
+        if not self.going:
+            self.gw.spawn(self.run(), name="bring", fresh=True)
+
     async def run(self):
+        if self.going:
+            return self.wake.set()
+        self.going = True
+        try:
+            await self._run()
+        finally:
+            self.going = False
+
+    async def _run(self):
         loop = asyncio.get_running_loop()
         start = loop.time()
         while self.todo:

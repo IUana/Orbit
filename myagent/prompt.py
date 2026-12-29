@@ -43,12 +43,13 @@ def environment_section(cwd: Path | None = None) -> str:
     return "<environment>\n" + "\n".join(lines) + "\n</environment>"
 
 
-def build_system_prompt(cwd: Path, skills: list[dict] = ()) -> str:
+def build_system_prompt(cwd: Path, skills: list[dict] = (), environment: str = "") -> str:
+    """environment：命令不在这台电脑上跑时（沙箱，D98），换成那边的情况。"""
     sections = [
         "You are MyAgent, a coding agent working in the user's repository. "
         "You read files, edit code and run commands through tools.",
         "<rules>\n" + "\n".join(f"- {r}" for r in RULES) + "\n</rules>",
-        environment_section(cwd),
+        environment or environment_section(cwd),
     ]
     for path in find_agents_md(cwd):
         sections.append(f'<project_instructions path="{path.as_posix()}">\n'

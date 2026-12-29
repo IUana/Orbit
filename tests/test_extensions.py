@@ -333,21 +333,26 @@ def test_feishu_runs_extension_and_dream_cards(tmp_path):
         async def reply(text):
             said.append(text)
         ch.reply = reply
-        for value in ({"kind": "trip_preview", "preview_id": pid, "action": "accept"},
+        async def slow(value):
+            await asyncio.sleep(0)
+            return {"text": "合进来了"}
+        gw.ext.loaded["life"].card("slow_thing", slow)
+        for value in ({"kind": "slow_thing", "action": "go"}, {"kind": "trip_preview", "preview_id": pid, "action": "accept"},
                       {"kind": "dream_proposal", "proposal_id": "nope", "action": "discard"},
                       {"kind": "judgment_mark", "prediction_id": 9, "action": "right"},          # 弹完“已标”才发现没标成：要补一句
                       {"kind": "unknown_kind"}):
             seen.append(ch._on_card(types.SimpleNamespace(event=types.SimpleNamespace(
                 operator=types.SimpleNamespace(open_id="ou_owner"), action=types.SimpleNamespace(value=value)))).payload["toast"]["content"])
-        for _ in range(5):
+        for _ in range(8):
             await asyncio.sleep(0)
     mod = types.ModuleType("p2")
     mod.P2CardActionTriggerResponse = Resp
     with pytest.MonkeyPatch.context() as mp:
         mp.setitem(sys.modules, "lark_oapi.event.callback.model.p2_card_action_trigger", mod)
         asyncio.run(go())
-    assert seen == ["收到，正在处理", "收到，正在处理", "已标：对", "已收到"] and len(said) == 3 and "9" in said[2]
-    assert said[0].startswith("已存为行程") and "上海" in said[0]
+    assert seen == ["收到，正在处理"] * 3 + ["已标：对", "已收到"] and "合进来了" in said and len(said) == 4
+    said.remove("合进来了")
+    assert "9" in said[2] and said[0].startswith("已存为行程") and "上海" in said[0]
     assert memory.store.db.execute("SELECT COUNT(*) FROM tasks WHERE kind = 'trip'").fetchone()[0] == 1
 
 

@@ -11,6 +11,7 @@
 
 写扩展需要的名字都能从这里导入：from myagent.personal.ext import Action, Tool, ToolError, empty, params, sub
 """
+import asyncio
 import hashlib
 import importlib
 import importlib.util
@@ -69,6 +70,8 @@ EVENTS = {
     "paper_read": "fn(paper)，读好一篇论文，或用户在论文页要某个扩展接着用；接手了就返回 True。paper：{key, no（编号）, title, short, url, note_path, "
                   "want（点名要哪个扩展，空的是刚读好）, outline（笔记正文）, points（每条要点 {text, hit}）, paragraphs（原文段落，外部内容，只能给隔离分读器）, point(raw)（核对 {text, quote}，对不上给 None）}",
     "ledger_link": "fn(ts) → 这一天的账关联到哪个事项的 id，没有就 None",
+    "running": "fn() → [places.Place]，照着用户的安排还在跑的东西（学习路径、关注话题）。他改了主意时一起查一遍；key 用 `类别:编号`",
+    "restore": "fn(key, data) → 把停掉、改掉的一处放回原样；不是自己的返回 None",
     "startup": "fn()，网关起来以后在后台跑一次；可以 async",
 }
 
@@ -144,12 +147,14 @@ class ExtensionAPI:
         self.jobs: list[tuple[Job, object]] = []
         self.setup: dict[str, dict] = {}                             # 首启向导里多问的问题
         self.channels: list = []                                     # 渠道：手机入口这类
+        self.asides: set = set()                                     # 正在后台跑的长活（run_aside）
 
     # 模型每次用的时候再取：主模型能调工具；bg 做后台整理；quarantine 是唯一可以读外部原文的（不变量 7）
     llm = property(lambda self: self._gw.llm)
     bg_llm = property(lambda self: self._gw.memory.llm)
     quarantine_llm = property(lambda self: self._gw.quarantine_llm)
     tracer = property(lambda self: self._gw.tracer)
+    opened = property(lambda self: self._gw.opened)                  # 网关已经跑起来了：现在是中途加载的
     session = property(lambda self: self._gw.main_agent().session)   # 当前主会话；用户原话用 session.user_turns() 取（不变量 3）
 
     def session_name(self) -> str:
@@ -201,7 +206,7 @@ class ExtensionAPI:
 
     def card(self, kind: str, handler, *, toasts: dict | None = None):
         """卡片按钮：handler(value) → {"text": 给用户看的一句话} / {"discarded": bool} / None（草稿不在了）。
-        value 里的 channel 是从哪个渠道点的，还要接着发卡片就传给 show_card。
+        value 里的 channel 是从哪个渠道点的，还要接着发卡片就传给 show_card。要读写很多文件的写成 async，做完才告诉用户结果。
         toasts：{action: 一句话}，结果点下去就知道的，飞书弹这一句就够了，不再补发消息；
         个别时候还得多说一句的，返回值里带上 "tell": True。"""
         self.cards[kind], self.toasts[kind] = handler, toasts or {}
@@ -314,14 +319,48 @@ class ExtensionAPI:
         """放到后台跑，不挡这条回复。出错由网关记日志。"""
         return self._gw.spawn(coro, name=name)
 
+    def run_aside(self, coro, name: str):
+        """很久的后台活（编码），和对话各跑各的。网关要关、这个扩展要关掉或重新加载时会被取消，所以进度要随时存好；
+        网关起来（startup）、扩展中途重新加载（register 时 orbit.opened 为真）之后，由你自己接着做。"""
+        task = self._gw.spawn(coro, name=name, fresh=True)
+        self.asides.add(task)
+        task.add_done_callback(self.asides.discard)
+        return task
+
+    def asked_from(self) -> str:
+        """这一轮、这条命令是从哪个渠道来的。后台做完了，结果经 bring 送回那边。"""
+        return self._gw.asked_from() or "local"
+
+    def bring(self, card: dict, text: str, to: str):
+        """后台的活做完了，把卡片送给用户：发到派活的那边（to 是当时的 asked_from），那边现在没人就等有地方可发。存着，不会丢。"""
+        self._gw.recovery.bring(card, text, to)
+
+    def note(self, text: str):
+        """补一句进主对话，只给模型看，接着聊时它知道有这回事。它不会被当成外部内容，所以不能带文件名、命令这些从外面来的话。"""
+        self._gw.note(self.manifest.title, text, not_memory=True, aside=True)
+
     async def show_card(self, card: dict, text: str, *, channel: str | None = None) -> bool:
         """把预览卡发给发起这一轮的渠道（跟在回复后面）。渠道不支持或发送失败返回 False，由调用方改发文字。"""
         return await self._gw._show_card(card, text, channel=channel)
 
-    async def run_coder(self, agent, prompt: str) -> str:
+    async def run_coder(self, agent, prompt: str, *, sealed: bool = False, aside: bool = False) -> str:
         """跑一个能改文件、有 shell 的子 agent：工作区内读写自动放行，其他操作逐条审批。
-        跑的时候用户的新消息转给它，/stop 会把它一起停掉。"""
-        return await self._gw.run_coder(agent, prompt)
+        sealed：它的每个工具都在沙箱里执行、碰不到这台电脑，不逐条问。跑的时候用户的新消息转给它，/stop 会把它一起停掉。
+        aside：在 run_aside 里跑，和对话互不相干（只给 sealed 的）。"""
+        sealed = sealed and self.manifest.is_bundled
+        return await self._gw.run_coder(agent, prompt, sealed=sealed, aside=aside and sealed)
+
+    def forget_steps(self, session: str):
+        """aside 的子 agent 不会再接着跑了：它每一步做没做完的记录删掉。自己跑完的不用管；跑完了、还没删就断掉的，和用户不要了的，要调。"""
+        self._gw.steps.clear_aside(session)
+
+    async def ask_user(self, what: str, detail: str, *, yes: str = "允许", always: str = "", to: str = "") -> str:
+        """当场问用户一句，等他点：返回 yes / always / no。没人点、发不出去都算 no。always：多一个按钮，是什么意思由你定。
+        to：后台的活要问的，写派活的那边（当时的 asked_from），问到现在开着的窗口或手机上。"""
+        labels = {"once": yes, "deny": "拒绝", **({"task": always} if always else {})}
+        ch = self._gw.channels.get(self._gw.recovery.place(to)) if to else None
+        choice = await self._gw.approvals.ask(what, detail, labels, ch or self._gw.approval_channel(), aside=bool(to))
+        return {"once": "yes", "task": "always"}.get(choice, "no")
 
     def saved_step(self) -> dict:
         """正在执行的这个工具，上次断掉之前用 save_step 存下的进度；第一次做就是空的。"""
@@ -472,7 +511,17 @@ class ExtensionHost:
         self.auto -= gone
         for ch in api.channels:
             self.gw.unplug(ch)
+        for task in api.asides:
+            task.cancel()
         _forget(api.manifest)
+
+    async def halt(self):
+        """网关要关了：后台的长活停在能接着做的地方。"""
+        tasks = [t for x in self.loaded.values() for t in x.asides]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=10)
 
     def follow(self, changed=(), modules: set[str] | None = None):
         """跟上设置：modules 是现在该开着的模块（没变就不传），changed 是自己的设置改过、要重新加载的扩展。

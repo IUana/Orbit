@@ -2,6 +2,8 @@
 import asyncio
 import inspect
 import os
+import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -11,6 +13,8 @@ from .progress import ProgressWatcher, collapse_cr, with_git_progress
 MAX_OUTPUT = 30_000  # 单个工具结果的字符上限
 PROGRESS_GRACE = 60      # 秒：下载 / clone 还在往前走时，最后一次有进展之后再等这么久才算超时
 PROGRESS_MAX = 3600      # 秒：有进展也不能无限跑
+# 名字像密钥的环境变量。PWD 单独成词时是当前目录，不算
+SECRET_NAME = re.compile(r"(?i)(?:^|_)(?:\w*KEY|\w*TOKENS?|\w*SECRETS?|PASS|\w*PASSWORD|\w*PASSWD|CREDENTIALS?|AUTH|COOKIES?|DSN)(?:_|$)|_PWD$")
 
 
 class ToolError(Exception):
@@ -95,8 +99,73 @@ async def _kill_tree(proc):
     await proc.wait()
 
 
-def make_tools(cwd: Path) -> dict[str, Tool]:
-    """coding agent 的四个工具。Personal Agent 的 coding sub-agent 原样复用它们。"""
+def command_env(hide=()) -> dict[str, str]:
+    """命令能看到的环境变量：去掉像密钥的，和 hide 里点名的。为什么（D98）：.env 会读进 os.environ，原样传下去的话，
+    模型写的命令、项目里的脚本、装的包都拿得到模型和邮箱的密钥。"""
+    env = {k: v for k, v in os.environ.items() if k not in hide and not SECRET_NAME.search(k)}
+    return {**env, "PYTHONUTF8": "1"}       # 让 Python 子进程输出 UTF-8
+
+
+async def run_command(argv, command: str, timeout: float, *, cwd=None, env=None, stdin: bytes | None = None, stop=None) -> tuple[bytes, bytes, int]:
+    """跑一条命令，返回 (标准输出, 标准错误, 退出码)。边跑边报进度，超时或被中断时连子进程一起杀。
+    stop：杀之前先做的事（async），比如命令其实跑在别的系统里，光杀这边的不够。"""
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=cwd, env=env, stdin=None if stdin is None else asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, creationflags=0 if stdin is None else getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out, err = bytearray(), bytearray()
+    watch = ProgressWatcher(command, cwd or Path())
+
+    async def pump(stream, buf, name):      # 边跑边读：进度要实时给用户看，不能等命令结束一次性拿
+        while chunk := await stream.read(65536):
+            buf += chunk
+            watch.feed(chunk, name)
+
+    async def give():
+        if stdin is not None:
+            try:
+                proc.stdin.write(stdin)
+                await proc.stdin.drain()
+            except ConnectionError:         # 没读完就退出了：看退出码
+                pass
+            proc.stdin.close()
+    work = asyncio.gather(give(), pump(proc.stdout, out, "out"), pump(proc.stderr, err, "err"), proc.wait())
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    try:
+        while not (await asyncio.wait({work}, timeout=0.3))[0]:
+            watch.poll()
+            # 看得到进展的下载 / clone 不按 timeout 掐断：眼看着进度条走到一半被杀掉最没道理
+            deadline = max(start + timeout, min(watch.last_advance + PROGRESS_GRACE, start + PROGRESS_MAX))
+            if loop.time() > deadline:
+                raise ToolError(f"命令超时（{timeout}s）。长任务请加大 timeout 或放到后台")
+        work.result()
+    finally:        # 超时，或用户 /stop：先杀子进程，别留孤儿进程
+        if not work.done():
+            work.cancel()
+            if stop:
+                await stop()
+            await _kill_tree(proc)
+            await asyncio.gather(work, return_exceptions=True)
+    return bytes(out), bytes(err), proc.returncode
+
+
+def show_output(out: bytes, err: bytes, code: int) -> str:
+    out, err = collapse_cr(decode(out)), collapse_cr(decode(err))
+    return truncate(out + (f"\n[stderr]\n{err}" if err else "") + f"\n[exit code {code}]")
+
+
+def _save(p: Path, text: str):
+    """已有的文件保持原来的换行：不然改一行，整个文件每一行都算改过。"""
+    if p.is_file():
+        crlf = b"\r\n" in p.read_bytes()
+        p.write_bytes(text.replace("\n", "\r\n" if crlf else "\n").encode("utf-8"))
+    else:
+        p.write_text(text, encoding="utf-8")
+
+
+def make_tools(cwd: Path, hide=()) -> dict[str, Tool]:
+    """coding agent 的四个工具。Personal Agent 的 coding sub-agent 原样复用它们，沙箱里的文件工具也是它（D98）。
+    hide：另外还有哪些环境变量不给命令看。"""
 
     def read_file(path: str, offset: int = 1, limit: int = 2000) -> str:
         p = resolve_within(cwd, path)
@@ -113,7 +182,7 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
     def write_file(path: str, content: str) -> str:
         p = resolve_within(cwd, path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        _save(p, content)
         return f"已写入 {path}（{len(content.splitlines())} 行）"
 
     def edit_file(path: str, old_text: str, new_text: str) -> str:
@@ -127,7 +196,7 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
                             "注意空格、缩进和换行必须完全一致（不要带行号前缀）")
         if count > 1:
             raise ToolError(f"old_text 出现了 {count} 次，不唯一。请多带几行上下文让它唯一")
-        p.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
+        _save(p, text.replace(old_text, new_text, 1))
         return f"已编辑 {path}"
 
     async def shell(command: str, timeout: int = 120) -> str:
@@ -135,33 +204,7 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
             argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", with_git_progress(command)]
         else:
             argv = ["bash", "-lc", with_git_progress(command)]
-        env = {**os.environ, "PYTHONUTF8": "1"}  # 让 Python 子进程输出 UTF-8
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = bytearray(), bytearray()
-        watch = ProgressWatcher(command, cwd)
-
-        async def pump(stream, buf, name):      # 边跑边读：进度要实时给用户看，不能等命令结束一次性拿
-            while chunk := await stream.read(65536):
-                buf += chunk
-                watch.feed(chunk, name)
-        work = asyncio.gather(pump(proc.stdout, out, "out"), pump(proc.stderr, err, "err"), proc.wait())
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        try:
-            while not (await asyncio.wait({work}, timeout=0.3))[0]:
-                watch.poll()
-                # 看得到进展的下载 / clone 不按 timeout 掐断：眼看着进度条走到一半被杀掉最没道理
-                deadline = max(start + timeout, min(watch.last_advance + PROGRESS_GRACE, start + PROGRESS_MAX))
-                if loop.time() > deadline:
-                    raise ToolError(f"命令超时（{timeout}s）。长任务请加大 timeout 或放到后台")
-            work.result()
-        finally:        # 超时，或用户 /stop：先杀子进程，别留孤儿进程
-            if not work.done():
-                work.cancel()
-                await _kill_tree(proc)
-        out, err = collapse_cr(decode(bytes(out))), collapse_cr(decode(bytes(err)))
-        return truncate(out + (f"\n[stderr]\n{err}" if err else "") + f"\n[exit code {proc.returncode}]")
+        return show_output(*await run_command(argv, command, timeout, cwd=cwd, env=command_env(hide)))
 
     tools = [
         Tool("read_file", "读取文本文件，输出带行号。大文件用 offset/limit 分段读。",

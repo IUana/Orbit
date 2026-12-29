@@ -65,7 +65,7 @@ def test_toggling_an_extension_tells_open_clients(tmp_path):
     local = Local("local")
     gw, *_ = make_gateway(tmp_path, [], channels={"local": local})
     first = gw.catalog()
-    assert {"papers", "learning", "life", "judgment", "research"} <= set(first["extensions"]) and "coding" not in first["extensions"]
+    assert {"papers", "learning", "life", "judgment", "research"} <= set(first["extensions"]) and "coding" in first["extensions"] and "travel" not in first["extensions"]
 
     async def toggle(cmd):
         gw.ext.run_command(cmd)

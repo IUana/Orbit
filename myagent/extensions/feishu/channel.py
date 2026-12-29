@@ -17,6 +17,7 @@ start() 用它 run_until_complete。如果它拿到的恰好是我们主线程�
 import asyncio
 import contextlib
 import importlib
+import inspect
 import json
 import logging
 import threading
@@ -44,6 +45,7 @@ class FeishuChannel:
         self.pairing, self.on_pair = pairing, on_pair      # 配对期间收到 6 位数字就交给 on_pair(发送者, 文本)
         self.ws_loop, self.closing = None, False
         self.pending: dict[str, asyncio.Future] = {}
+        self.words: dict[str, dict] = {}            # 换过按钮文字的审批：点了以后弹的那句也跟着换
         self.seen = deque(maxlen=500)   # 飞书可能重复投递同一事件：按 message_id 去重
 
     @property
@@ -163,7 +165,7 @@ class FeishuChannel:
             fut = self.pending.get(value.get("approval_id", ""))
             if fut:
                 self.loop.call_soon_threadsafe(self._answer, fut, dict(value), choice)
-                return say(LABELS.get(choice, "已处理"))
+                return say(self.words.get(value.get("approval_id"), {}).get(choice) or LABELS.get(choice, "已处理"))
             self.loop.call_soon_threadsafe(self._run_card, dict(value))       # 那一轮已经结束了，或者网关重启过（D97）
             return say("收到，正在处理")
         toast = card_actions.toast(self.gateway, kind, value.get("action", ""))
@@ -176,6 +178,9 @@ class FeishuChannel:
         """弹 toast 时还不知道结果的，办完补一句。quiet：toast 已经说清楚了，除非结果里说还要多讲一句（tell）。"""
         try:
             res = self.gateway.on_card_action(value, self.name)
+            if inspect.isawaitable(res):
+                self.gateway.spawn(self._card_done(res), name="ext_card")
+                return
             if quiet and not (isinstance(res, dict) and res.get("tell")):
                 return
             text = card_actions.describe(res)
@@ -183,6 +188,13 @@ class FeishuChannel:
             log.exception("处理卡片按钮失败：%s", value.get("kind"))
             text = f"处理失败：{type(e).__name__}"
         self.gateway.spawn(self.reply(text), name="ext_card")
+
+    async def _card_done(self, res):
+        try:
+            text = card_actions.describe(await res)
+        except Exception as e:                  # 网关记过日志了
+            text = f"处理失败：{type(e).__name__}"
+        await self.reply(text)
 
     # ---------- 发送 ----------
     def _create(self, msg_type: str, content: dict):
@@ -208,15 +220,15 @@ class FeishuChannel:
         await self._markdown(text, title="主动提醒")
 
     async def send_card(self, card: dict, text_fallback: str = ""):
-        await asyncio.to_thread(self._create, "interactive", card)
+        await asyncio.to_thread(self._create, "interactive", {k: v for k, v in card.items() if k != "local"})
 
     async def ask_approval(self, req):
         fut = self.loop.create_future()
-        self.pending[req.id] = fut
+        self.pending[req.id], self.words[req.id] = fut, req.labels
         buttons = [("允许一次", "once", "primary")]
         if req.allow_task_grant:
             buttons.append(("本任务内总是允许", "task", "default"))
-        buttons.append(("拒绝", "deny", "danger"))
+        buttons = [(req.labels.get(choice, label), choice, style) for label, choice, style in [*buttons, ("拒绝", "deny", "danger")]]
         card = cards.card(f"需要审批：{req.tool}", [*([cards.md(req.preface[:1000])] if req.preface else []), cards.md(f"```\n{req.summary}\n```")],
                           *(cards.button(label, style, kind="approval", approval_id=req.id, choice=choice) for label, choice, style in buttons),
                           template="orange")
@@ -225,3 +237,4 @@ class FeishuChannel:
             return await fut
         finally:
             self.pending.pop(req.id, None)
+            self.words.pop(req.id, None)

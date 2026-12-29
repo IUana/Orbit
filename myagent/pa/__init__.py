@@ -50,8 +50,9 @@ def _tty_approve(msg: dict) -> str:
     """orbit ask 在终端里跑时可以当场审批；被脚本调用（非 tty）时一律拒绝。"""
     if not sys.stdin.isatty():
         return "deny"
-    grant = " / [t] 本任务内总是允许" if msg.get("allow_task_grant") else ""
-    ans = input(f"\n  ? {msg.get('summary')}\n  [y] 允许一次{grant} / [n] 拒绝: ").strip().lower()
+    say = {"once": "允许一次", "task": "本任务内总是允许", "deny": "拒绝", **(msg.get("labels") or {})}
+    grant = f" / [t] {say['task']}" if msg.get("allow_task_grant") else ""
+    ans = input(f"\n  ? {msg.get('summary')}\n  [y] {say['once']}{grant} / [n] {say['deny']}: ").strip().lower()
     return {"y": "once", "t": "task"}.get(ans, "deny")
 
 

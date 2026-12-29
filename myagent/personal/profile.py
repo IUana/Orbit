@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import focus
 from .memory.write_filter import describe_reason
 
 PROFILE_BLOCKS = ("user_profile", "study_profile", "life_profile", "current_focus", "proactive_prefs")
@@ -190,6 +191,9 @@ def profile_add(store, clock, block_alias: str, text: str) -> str:
         store.log_blocked("CORE_BLOCKED", raw, blocked, actor="user", label=label)
         raise ValueError(f"写入被安全策略拦截（{blocked}：{describe_reason(blocked)}），禁止写入核心画像。")
     today_str = clock.now().strftime("%Y-%m-%d")
+    if label == focus.BLOCK:                     # 这一块由重点清单生成（D100）
+        focus.take_lines(store, clock, [raw])
+        return "已加进重点清单，下一轮对话生效。\n" + focus.listing(store)
     entry = ensure_dated(raw, today_str)
     block = store.block(label)
     lines = split_lines(block["value"]) if block else []
@@ -198,6 +202,12 @@ def profile_add(store, clock, block_alias: str, text: str) -> str:
     _check_block_value(store, label, new_val)
     store.set_block(label, new_val, actor="user", op="PROFILE_ADD")
     return f"已追加到 {label} 第 {len(lines)} 条（{len(new_val)}/{block['limit_chars']} 字符），下一轮对话生效。"
+
+
+def _own_text(store, label: str):
+    """有了重点清单之后，近期重心那一块不能按行改：改的是清单。"""
+    if label == focus.BLOCK and focus.started(store):
+        raise ValueError("近期重心现在是一份清单：/重点 看编号，/重点 放下 <编号>、/重点 完成 <编号>、/重点 延 <编号> <哪天>。")
 
 
 def profile_edit(store, clock, block_alias: str, line_no: int, new_text: str) -> str:
@@ -209,6 +219,7 @@ def profile_edit(store, clock, block_alias: str, line_no: int, new_text: str) ->
     if blocked:
         store.log_blocked("CORE_BLOCKED", raw, blocked, actor="user", label=label)
         raise ValueError(f"写入被安全策略拦截（{blocked}：{describe_reason(blocked)}），禁止写入核心画像。")
+    _own_text(store, label)
     block = store.block(label)
     lines = split_lines(block["value"]) if block else []
     if line_no < 1 or line_no > len(lines):
@@ -223,6 +234,7 @@ def profile_edit(store, clock, block_alias: str, line_no: int, new_text: str) ->
 
 def profile_remove(store, block_alias: str, line_no: int) -> str:
     label = resolve_block(block_alias)
+    _own_text(store, label)
     block = store.block(label)
     lines = split_lines(block["value"]) if block else []
     if line_no < 1 or line_no > len(lines):
@@ -235,6 +247,7 @@ def profile_remove(store, block_alias: str, line_no: int) -> str:
 
 def profile_clear(store, block_name: str) -> str:
     label = resolve_block(block_name, strict=True)
+    _own_text(store, label)
     store.set_block(label, "", actor="user", op="PROFILE_CLEAR")
     return f"已清空 {label}（下一轮对话生效）。"
 
@@ -270,7 +283,7 @@ def start_profile_init(store, clock, *, reset: bool = False) -> dict:
 
 
 def _merge_block_lines(store, label: str, additions: list[str], *, reset: bool) -> str:
-    base = [] if reset else split_lines((store.block(label) or {}).get("value", ""))
+    base = [] if reset or label == focus.BLOCK else split_lines((store.block(label) or {}).get("value", ""))
     seen = set(base)
     for ln in additions:
         if ln and ln not in seen:
@@ -324,7 +337,18 @@ def draft_from_answers(store, clock, answers: dict, *, reset: bool) -> dict[str,
     return draft
 
 
-def commit_profile_init(store) -> dict:
+def save_draft(store, clock, draft: dict[str, str], *, reset: bool, op: str):
+    """草稿落库。近期重心的那几行变成重点清单里的几件（D100），其余整块写回。"""
+    for label, val in draft.items():
+        if label != focus.BLOCK:
+            store.set_block(label, val, actor="user", op=op)
+        elif val or focus.items(store):
+            focus.take_lines(store, clock, split_lines(val), clear=reset)
+        elif reset:
+            store.set_block(label, "", actor="user", op=op)
+
+
+def commit_profile_init(store, clock) -> dict:
     state = store.kv_get(_KV_KEY)
     if not state or state.get("stage") != "confirm":
         raise ValueError("当前没有待确认的画像草稿。")
@@ -332,12 +356,9 @@ def commit_profile_init(store) -> dict:
     op = str(state.get("op") or "PROFILE_INIT")
     for label, val in draft.items():
         _check_block_value(store, label, val)
-    updated: list[str] = []
-    for label, val in draft.items():
-        store.set_block(label, val, actor="user", op=op)
-        updated.append(label)
+    save_draft(store, clock, draft, reset=bool(state.get("reset")), op=op)
     store.kv_set(_KV_KEY, None)
-    return {"committed": True, "updated": updated, "op": op}
+    return {"committed": True, "updated": list(draft), "op": op}
 
 
 def advance_profile_init(store, clock, user_input: str) -> dict:
@@ -350,7 +371,7 @@ def advance_profile_init(store, clock, user_input: str) -> dict:
     if state.get("stage") == "confirm":
         low = raw.lower()
         if low in _CONFIRM_WORDS:
-            res = commit_profile_init(store)
+            res = commit_profile_init(store, clock)
             return {
                 "done": True,
                 "committed": True,
@@ -491,8 +512,7 @@ def import_profile_seed(
             draft[blk] = merged
 
     if apply:
-        for blk, val in draft.items():
-            store.set_block(blk, val, actor="user", op="PROFILE_IMPORT")
+        save_draft(store, clock, draft, reset=reset, op="PROFILE_IMPORT")
         return {
             "applied": True,
             "path": str(target),

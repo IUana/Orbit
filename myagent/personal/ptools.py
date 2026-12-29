@@ -89,7 +89,8 @@ def glob_regex(pattern: str) -> re.Pattern:
     return re.compile(out, re.I)
 
 
-def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
+def make_note_tools(roots: list[Path], write_dir: Path | None, book=None) -> list[Tool]:
+    """book（places.FileBook）：哪些文件是 agent 写的、用户后来改没改过。"""
     roots = [r.resolve() for r in roots]
 
     def find(path: str) -> Path | None:
@@ -204,7 +205,10 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
                 return write_fork(orig, content, mode)
             target = write_target(path)
             target.parent.mkdir(parents=True, exist_ok=True)
+            mine = book is not None and (mode != "append" or not target.exists() or book.mine(target))
             _write(target, content, mode)
+            if mine:                        # 往用户的文件后面加一段，不算整个文件是 agent 写的
+                book.wrote(target)
             return f"已{'追加到' if mode == 'append' else '写入'} {target}"
 
         def copy_back_plan(path: str) -> tuple[Path, Path, Path]:

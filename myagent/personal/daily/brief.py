@@ -46,7 +46,7 @@ async def compose_morning(host, store, llm, clock, *, cal_info: dict, own=(), lo
         return "\n".join(lines + [x for more in await host.gather("agenda") for x in more])
 
     async def plan():      # 排在日程后面：邮件里新的截止日这时已经进了候选
-        picked = rules.allowed(store, "brief", plan_candidates(host, store))[:plan_capacity(cal_info)]
+        picked = rules.allowed(store, "brief", plan_candidates(host, store, clock))[:plan_capacity(cal_info)]
         prose = await _plan_prose(llm, picked, cal_info, rules.for_writing(store, "reply", "brief"))
         lines = [f"**🎯 今日计划（{len(picked)} 项）**", *([prose] if prose else []),
                  *(f"{i}. {p['title']} — {p['detail']}" for i, p in enumerate(picked, 1))]
@@ -66,8 +66,8 @@ def _dream(store) -> Section | None:
         return None
     text = format_dream_proposal(p, compact=True)
     value = {"kind": "dream_proposal", "proposal_id": p["id"]}
-    return Section(text, [{"tag": "hr"}, cards.md(text), cards.row(cards.button("采纳画像更新", "primary", **value, action="accept"),
-                                                                   cards.button("暂不更新", **value, action="discard"))])
+    press = [cards.button("采纳画像更新", "primary", **value, action="accept"), cards.button("暂不更新", **value, action="discard")]
+    return Section(text, [{"tag": "hr"}, cards.md(text), cards.row(*(press if p["ops"] else [cards.button("知道了", **value, action="discard")]))])
 
 
 async def _plan_prose(llm, picked: list[dict], cal_info: dict, ruled: str = "") -> str:

@@ -14,6 +14,7 @@
 import asyncio
 import contextvars
 import dataclasses
+import inspect
 import json
 import logging
 import sqlite3
@@ -52,7 +53,7 @@ from .reminders import ReminderBook
 from .scheduler import Job, Scheduler, first_run
 from .ext import ExtensionHost, Turn, done
 from . import goals as goals_mod
-from . import rule_actions, rule_watch, rules
+from . import focus, focus_actions, follow, places, rule_actions, rule_watch, rules
 from .telemetry import Tracer, attach_usage_recorder
 from .unfinished import Unfinished
 
@@ -87,7 +88,8 @@ class Gateway:
         self.pending_undo: list[dict] = []       # D71 ⑨：这一轮直接执行的设置改动，回复后发“撤销”卡片
         self.memory.by_side = True               # 召回分学习 / 生活两边，主次每句话由代码判断（D79）
         self.memory.ext = self.ext               # 召回、抽取、归档时顺带问扩展（D83）
-        self.memory.watch = rule_watch.Watch(memory.store, self.clock)      # 抽取时顺便认“没说以后的纠正”（D89）
+        self.follow = follow.Follow(self)                    # 改了主意，连带着查一遍（D100）
+        self.memory.watchers = [rule_watch.Watch(memory.store, self.clock), self.follow]      # 抽取时顺便认“没说以后的纠正”（D89）和改了主意
         self.talks = Talks(memory, cfg.home / "sessions", clock)            # 换会话时带几句、翻旧对话（D90）
         self.delivery = Delivery(self)            # 主动发出去的话
         self.jobs = Jobs(self)                    # 早晚报和别的定时任务
@@ -157,6 +159,9 @@ class Gateway:
                                         permission=lambda: self.autonomy.permission(),
                                         judged=lambda conclusion: self.ext.first("judged", conclusion)),
             rule_actions.make_rule_actions(store, self.clock, show_card=self._show_card, session=lambda: self.main_agent().session, llm=self.memory.llm),
+            focus_actions.make_focus_actions(store, self.clock, show_card=self._show_card, session=lambda: self.main_agent().session, llm=self.memory.llm,
+                                             changed=self.follow.focus_changed, running=self.running_titles, more=lambda: follow.listing(store)),
+            (self.follow.actions(), {}),
             brief_actions(self),
             ([self.unfinished.action()], {}),
             make_config_actions(self.settings, self.apply_settings, self._config_changed),
@@ -172,7 +177,7 @@ class Gateway:
             + list(extra)
         )
         if self.cfg.notes_roots:
-            tools += make_note_tools(self.cfg.notes_roots, self.cfg.notes_write_dir)
+            tools += make_note_tools(self.cfg.notes_roots, self.cfg.notes_write_dir, places.FileBook(self.memory.store, self.clock))
         return {t.name: t for t in tools}
 
     def refresh_goal_tool(self):
@@ -239,18 +244,31 @@ class Gateway:
             self.recovery.wake.set()
 
     def coder_running(self) -> bool:
-        return any(getattr(a, "name", "") == "coder" for a in self.active)
+        """有没有直接在这台电脑上跑命令的子 agent。沙箱里的不算：它读不到本机接口的 token（D98）。"""
+        return any(getattr(a, "name", "") == "coder" and not getattr(a, "sealed", False) for a in self.active)
 
-    async def run_coder(self, coder: Agent, prompt: str) -> str:
+    async def run_coder(self, coder: Agent, prompt: str, *, sealed: bool = False, aside: bool = False) -> str:
         """跑一个有 shell 的子 agent：按 coder 档审批，进度转给这一轮的渠道；它排在 active 最后，
-        用户的新消息因此转给它，/stop 也会一路取消到它。"""
-        coder.name = "coder"
-        coder.on("before_tool", self.approvals.hook(coder, self.policy("coder"), self.approval_channel, task_grants=True))
-        coder.on("event", self.forward_event)
+        用户的新消息因此转给它，/stop 也会一路取消到它。sealed：它的工具都在沙箱里，里面的操作不逐条问。
+        aside：在后台跑，和对话互不相干：进度不发到对话里，/stop 停不到它。被取消就当成程序要关了，留着以后接着跑；
+        用户真的叫停的，叫停的那边先把 coder.leaving 设成 False。"""
+        coder.name, coder.sealed, coder.aside, coder.leaving = "coder", sealed, aside, aside
+        coder.on("before_tool", self.approvals.hook(coder, self.policy("sandbox" if sealed else "coder"), self.approval_channel, task_grants=True))
+        coder.on("event", self.tracer.agent_event_hook() if aside else self.forward_event)
         coder.on("event", self._logged)
         coder.perform = partial(self.steps.run, coder)
         if self.steps.fill(coder):               # 接着做重启前的：断在的那一步要么没轮到，要么可能只做了一半
             coder.session.close_calls(INTERRUPTED if self.steps.half(coder.session, coder.tools) else NOT_STARTED)
+        if aside:
+            keep = False
+            try:
+                return await coder.run(prompt, from_user=False)
+            except asyncio.CancelledError:
+                keep = coder.leaving
+                raise
+            finally:
+                if not keep:
+                    self.steps.clear_aside(coder.session.path.name)
         self.active.append(coder)
         try:
             return await coder.run(prompt, from_user=False)
@@ -310,6 +328,10 @@ class Gateway:
         if exts or mods is not None:
             self.ext.follow(exts, mods)
         return applied
+
+    def running_titles(self) -> list[str]:
+        """还在跑的东西的名字，整理重点清单时给模型参考。"""
+        return [f"定时任务：{name}" for _, name in self.jobs.lasting()] + [f"目标：{g['goal']}" for g in goals_mod.live_goals(self.memory.store)]
 
     def _config_changed(self, key: str, old: str, new: str):
         self.pending_undo.append({"key": key, "old": old, "new": new})
@@ -388,8 +410,9 @@ class Gateway:
         if ch is not None and hasattr(ch, "on_event"):
             ch.on_event(type_, data)
 
-    def spawn(self, coro, name: str = "bg"):
-        task = asyncio.create_task(coro, name=name)
+    def spawn(self, coro, name: str = "bg", *, fresh: bool = False):
+        """fresh：不带现在这一轮的上下文（排队的卡片、正在做的那一步、轨迹）。比这一轮活得久的都要这样，不然它的卡片会排进一个再也不发的队里。"""
+        task = asyncio.create_task(coro, name=name, context=contextvars.Context() if fresh else None)
         self.background.add(task)
 
         def _on_done(t: asyncio.Task):
@@ -551,7 +574,7 @@ class Gateway:
                     if self.unfinished.running:
                         self.unfinished.finished(resumed=tries > 0)
                     await self._flush_cards()       # 中断或出错时，已经生成的预览照样给用户看
-                    self.ext.collect("turn_end", turn, own=[(0, lambda t: rule_watch.after_turn(self.memory.store, self.clock, t))])
+                    self.ext.collect("turn_end", turn, own=[(0, lambda t: rule_watch.after_turn(self.memory.store, self.clock, t)), (1, lambda t: self.follow.wake())])
                 self.active = []
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
@@ -606,7 +629,8 @@ class Gateway:
 
     async def _turn_context(self, _text: str) -> str:
         """before_run 钩子：上次没守住的规则，和扩展要带进这一轮的话。"""
-        own = [(0, lambda t: rule_watch.nudge(self.memory.store, self.clock, t.text) if t.from_user else "")]
+        own = [(0, lambda t: rule_watch.nudge(self.memory.store, self.clock, t.text) if t.from_user else ""),
+               (0, lambda t: focus.reminder(self.memory.store, self.clock) if t.from_user else "")]
         return "".join(f"\n{x}" for x in await self.ext.gather("turn_start", self.turn, own=own))
 
     def _interrupt_note(self, _text: str) -> str:
@@ -719,12 +743,18 @@ class Gateway:
                     a.leaving = True
                 self.main_task.cancel()
                 await asyncio.wait([self.main_task], timeout=10)
+            await self.ext.halt()
             await self.memory.drain()
             for ch in list(self.channels.values()):
                 try:
                     await ch.stop()
                 except Exception:
                     log.exception("关闭渠道 %s 失败", getattr(ch, "name", "?"))
+            # 剩下的后台任务在这里停，不留给 asyncio.run：它把所有任务一起取消，正好有命令刚要启动时会一直等下去，网关退不掉
+            if rest := [t for t in self.background if not t.done()]:
+                for t in rest:
+                    t.cancel()
+                await asyncio.wait(rest, timeout=10)
             loop.set_exception_handler(prev_handler)
 
     async def handle(self, item: Inbound):
@@ -882,13 +912,15 @@ class Gateway:
 
     def on_card_action(self, value: dict, channel: str | None = None):
         """用户点了卡片上的按钮：底座自己的在 card_actions.py，其余是扩展登记的。返回结果，或者 None（草稿不在了）。
-        channel：从哪个渠道点的，写进 value，接着还要发卡片的就发回那里。"""
+        channel：从哪个渠道点的，写进 value，接着还要发卡片的就发回那里。
+        处理函数是 async 的（要读写很多文件），返回的是能 await 的：渠道等它做完再说结果；渠道先断了，它照样做完。"""
         kind = value.get("kind")
         value = {"channel": channel, **value}
         with self.tracer.span("card", str(kind or "unknown"), attrs={"action": value.get("action")}):
             fn = CARDS.get(kind)
             handler = partial(fn, self) if fn else self.ext.card(kind)
-            return handler(value) if handler else None
+            res = handler(value) if handler else None
+        return asyncio.shield(self.spawn(res, name=f"card:{kind}")) if inspect.isawaitable(res) else res
 
     async def command(self, text: str, *, channel: str | None = None) -> str:
         """一条斜杠命令归谁：没开的扩展 → 命令即工具（D57，和模型工具走同一个函数）→ 扩展的处理函数 → 底座自己的（commands.py）。"""
@@ -906,4 +938,4 @@ class Gateway:
         return "可用命令：\n" + "\n".join(f"- {c['cmd']}  {c['desc']}" for c in self.command_catalog())
 
     def plan_candidates(self) -> list[dict]:
-        return plan_candidates(self.ext, self.memory.store)
+        return plan_candidates(self.ext, self.memory.store, self.clock)

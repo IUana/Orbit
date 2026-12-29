@@ -1,0 +1,30 @@
+#!/usr/bin/env -S python3 -I
+"""装 uv（Python 的包和版本管理）到 /deps/bin。Ubuntu 默认没有 pip，也只有一个 Python 版本。
+从 PyPI 取官方的包，核对 PyPI 给的指纹；在沙箱里跑，装在这个项目自己的依赖目录里。"""
+import hashlib
+import io
+import json
+import os
+import platform
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+target = Path("/deps/bin/uv")
+if target.is_file():
+    sys.exit(print("uv 已经装过了"))
+info = json.load(urllib.request.urlopen("https://pypi.org/pypi/uv/json", timeout=60))
+wheel = next(f for f in info["urls"] if "manylinux" in f["filename"] and platform.machine() in f["filename"])
+print(f"下载 {wheel['filename']}（{wheel['size'] / 2**20:.0f} MB）", flush=True)
+data = urllib.request.urlopen(wheel["url"], timeout=300).read()
+if hashlib.sha256(data).hexdigest() != wheel["digests"]["sha256"]:
+    sys.exit("指纹对不上，没有装")
+target.parent.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(io.BytesIO(data)) as z:
+    name = next(n for n in z.namelist() if n.endswith("/scripts/uv"))
+    tmp = target.with_suffix(".part")
+    tmp.write_bytes(z.read(name))
+    tmp.chmod(0o755)
+    os.replace(tmp, target)
+print("装好了：uv " + info["info"]["version"])

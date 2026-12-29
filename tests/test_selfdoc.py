@@ -26,6 +26,7 @@ def test_overview_facts_match_the_code():
     from myagent.personal.settings import CHAT_SETTABLE
     assert "/ext enable" in OVERVIEW and "PA_HOME/extensions" in OVERVIEW            # D83：扩展只能由用户启用
     assert f"每种场合最多 {rules.MAX_PER_OCCASION} 条" in OVERVIEW and "rule_add" in OVERVIEW
+    assert "where=pc" in OVERVIEW and "/编码" in OVERVIEW                              # D98：默认在沙箱里，合进来由用户点
     assert "config_set" in OVERVIEW and not any(k.endswith("_KEY") for k in CHAT_SETTABLE)   # 密钥不能在对话里改
 
 

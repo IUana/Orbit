@@ -22,6 +22,8 @@ def register(orbit):
     for id_, at in SLOTS.items():
         orbit.job(id_, f.start_due, kind="daily", at=at, quiet=True)
     orbit.tool(discuss.make_tool(orbit, f.posts))
+    orbit.on("running", lambda: focus.running(f.store))
+    orbit.on("restore", lambda key, data: focus.restore(f.store, data))
     orbit.on("startup", f.start_due)          # 开机只补最近一批
     orbit.request(["feed_overview"], f.overview)
     orbit.request(["feed_act"], lambda msg: {"type": "feed_act", **f.posts.act(int(msg["id"]), str(msg.get("act")), str(msg.get("reason") or ""))})

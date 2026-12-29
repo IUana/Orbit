@@ -306,10 +306,26 @@ CREATE INDEX IF NOT EXISTS idx_approvals_state ON approvals(state);
 CREATE TABLE IF NOT EXISTS steps(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, call_id TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
   touched INTEGER NOT NULL, done INTEGER NOT NULL, result TEXT NOT NULL, failed INTEGER NOT NULL, external INTEGER NOT NULL,
-  data TEXT NOT NULL, agreed INTEGER NOT NULL DEFAULT 0, UNIQUE(session, at, call_id)
+  data TEXT NOT NULL, agreed INTEGER NOT NULL DEFAULT 0, aside INTEGER NOT NULL DEFAULT 0, UNIQUE(session, at, call_id)
 );
 CREATE TABLE IF NOT EXISTS card_queue(
   id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, card TEXT NOT NULL, fallback TEXT NOT NULL, at REAL NOT NULL
+);
+
+-- D100：重点清单（见 personal/focus.py）。focus_log 是每次改动，before 是动过的行原来的样子（新添的是 null），撤回用；
+-- plan_changes 是“改了主意”牵连到的几处（见 personal/follow.py）：places 里每处的旧写法、新写法、改没改、怎么放回去
+CREATE TABLE IF NOT EXISTS focus_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, level TEXT NOT NULL CHECK(level IN ('main','side','parked','done')),
+  since TEXT NOT NULL, until TEXT, next TEXT NOT NULL DEFAULT '', quote TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, seen_at REAL NOT NULL, asked_at REAL
+);
+CREATE TABLE IF NOT EXISTS focus_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, by TEXT NOT NULL, quote TEXT NOT NULL DEFAULT '', item INTEGER NOT NULL,
+  before TEXT NOT NULL, undone_at REAL
+);
+CREATE TABLE IF NOT EXISTS plan_changes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, quote TEXT NOT NULL, what TEXT NOT NULL, item INTEGER, origin TEXT NOT NULL,
+  places TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('open','done','no','undone')), closed_at REAL
 );
 """
 
@@ -367,6 +383,8 @@ class MemoryStore:
         for col, typ in (("session", "TEXT"), ("turn", "INTEGER"), ("via", "TEXT")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE recalls ADD COLUMN {col} {typ}")
+        if "aside" not in {r["name"] for r in self.db.execute("PRAGMA table_info(steps)")}:       # D98 第 2 步：后台子 agent 的，不跟着对话的一轮删
+            self.db.execute("ALTER TABLE steps ADD COLUMN aside INTEGER NOT NULL DEFAULT 0")
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(mastery_events)")}
         for col, typ in MASTERY_COLUMNS.items():
             if col not in cols:
@@ -778,8 +796,9 @@ class MemoryStore:
 
     def ensure_block(self, label, value, limit_chars, description):
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO core_blocks(label, value, limit_chars, description, updated_at)"
-                            " VALUES (?, ?, ?, ?, ?)", (label, value, limit_chars, description, self.clock.time()))
+            self.db.execute("INSERT INTO core_blocks(label, value, limit_chars, description, updated_at) VALUES (?, ?, ?, ?, ?)"
+                            " ON CONFLICT(label) DO UPDATE SET description = excluded.description WHERE description != excluded.description",
+                            (label, value, limit_chars, description, self.clock.time()))      # 说明是写给模型看的，改了老库也跟着换
 
     def set_block(self, label, value, *, actor, op="CORE_EDIT"):
         # 允许 value="" 用于清空/删光整个块；非空内容必须通过黑名单校验，防止密钥进常驻 system prompt

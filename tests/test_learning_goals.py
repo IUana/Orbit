@@ -58,7 +58,7 @@ def test_quota_behind_overload_and_adjustments(tmp_path):
     assert not learning.status(store, clock, g)["overloaded"] and learning.evening_section(store, clock) is None
     g, title = learning.skip_step(store, clock, g["id"], "奖励")
     assert title == "奖励模型" and learning.status(store, clock, g)["total"] == 5
-    g = learning.extend(store, clock, g["id"], datetime(2026, 12, 25, 23, 59, tzinfo=clock.now().tzinfo).timestamp())
+    g = goals.set_deadline(store, clock, g["id"], datetime(2026, 12, 25, 23, 59, tzinfo=clock.now().tzinfo).timestamp())
     st = learning.status(store, clock, g)
     assert st["days_left"] == 8 and st["quota"] == 1
     clock.set(datetime(2026, 12, 26, 9, 0))                                   # 过了截止日还没学完

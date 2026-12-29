@@ -7,7 +7,7 @@
 - 会动文件、跑命令的（Tool.outside）：动手之前先记 touched。只有 touched、没有做完的，就是可能只做了一半，代码查不出来。
 时间长的工具（编码、排行程）还能用 save_step 存下自己的进度，重启后从那里接着做。
 
-只读的工具什么都不记：再查一次就行。一轮结束，这一轮的记录全部删掉。
+只读的工具什么都不记：再查一次就行。一轮结束，这一轮的记录全部删掉；在后台跑的子 agent（Agent.aside）不跟着对话走，它自己跑完才删。
 """
 import asyncio
 import contextvars
@@ -33,6 +33,7 @@ class Step:
     before: dict = field(default_factory=dict)    # 上次断掉之前存下的进度
     data: dict = field(default_factory=dict)      # 现在的进度：before 加上这次 save_step 存的
     touched: bool = False
+    aside: bool = False # 后台子 agent 的
     open: bool = True
 
 
@@ -59,7 +60,7 @@ class Steps:
         old = self._row(agent.session, CURRENT_CALL.get() or "")
         before = json.loads(old["data"]) if old else {}
         step = Step(agent.session.path.name, asked_at(agent.session), CURRENT_CALL.get() or "", tool, _sign(args),
-                    before, dict(before), touched=tool.outside)
+                    before, dict(before), touched=tool.outside, aside=getattr(agent, "aside", False))
         token = STEP.set(step)
         try:
             return await (self._outside(step, args) if tool.outside else _Parts(self, step, tool.call(**args)))
@@ -82,11 +83,11 @@ class Steps:
         external = bool(result) and not failed and (step.tool.untrusted or isinstance(text, External))
         with self.db.aside():
             self.db.execute(
-                "INSERT INTO steps(session, at, call_id, tool, args, touched, done, result, failed, external, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO steps(session, at, call_id, tool, args, touched, done, result, failed, external, data, aside) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(session, at, call_id) DO UPDATE SET touched = excluded.touched, done = excluded.done, result = excluded.result,"
                 " failed = excluded.failed, external = excluded.external, data = excluded.data",
                 (step.session, step.at, step.call, step.tool.name, step.args, step.touched, result is not None, str(text), failed, external,
-                 json.dumps(step.data, ensure_ascii=False)))
+                 json.dumps(step.data, ensure_ascii=False), step.aside))
 
     def _part(self, step: Step, result: tuple | None = None, *, always: bool = False):
         """把攒下的这一段一次提交，该记的一起记上。"""
@@ -173,7 +174,12 @@ class Steps:
     def clear(self, *, after: int = 0, upto: int | None = None):
         """删掉用不着的：一轮结束，结果都在日志里了。还有一件没做完的等着用户决定时，它那几行（到 upto 为止）留着。"""
         with self.db:
-            self.db.execute("DELETE FROM steps WHERE id > ? AND id <= ?", (after, upto if upto is not None else 1 << 60))
+            self.db.execute("DELETE FROM steps WHERE id > ? AND id <= ? AND aside = 0", (after, upto if upto is not None else 1 << 60))
+
+    def clear_aside(self, session: str):
+        """一个后台子 agent 跑完了，或者用户不要它接着跑了。"""
+        with self.db:
+            self.db.execute("DELETE FROM steps WHERE session = ? AND aside = 1", (session,))
 
 
 class _Parts:

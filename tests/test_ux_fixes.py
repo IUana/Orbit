@@ -451,7 +451,7 @@ def test_words_before_approval_arrive_first_and_reach_feishu_card(tmp_path):
     sent = []
 
     async def ask():
-        ch.loop, ch.pending = asyncio.get_running_loop(), {}
+        ch.loop, ch.pending, ch.words = asyncio.get_running_loop(), {}, {}
         ch._create = lambda kind, card: (sent.append(card), ch.loop.call_soon_threadsafe(ch.pending["a1"].set_result, "once"))
         return await ch.ask_approval(ApprovalRequest("a1", "write_note", {}, "write_note {}", False, "我把这条记进 issue 文档。"))
     assert asyncio.run(ask()) == "once"

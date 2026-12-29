@@ -205,6 +205,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .card.approval .card-title { color: var(--accent); }
 .card.done { box-shadow: none; opacity: .85; }
 .card .lead { font-weight: 500; white-space: pre-wrap; }
+.card .notes { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .card details { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .card details pre { white-space: pre-wrap; }
 .card-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }

@@ -34,6 +34,7 @@ Copy-Item -Recurse examples/extensions/water "$HOME/.myagent-personal/extensions
 | `orbit.on("事件", fn)` | 在某个时机被问一次，见下表 |
 | `orbit.occasion("键", "叫法", "什么话归这里", chat=True)` | 多一种用户能定规则的场合，比如“记账”。`chat=False, words="required"` 的由你自己执行：取条目时过一遍 `rules.allowed(orbit.store, "键", 条目)` |
 | `orbit.job("id", fn, kind="daily", at="09:00")` | 定时任务，到点跑 `fn()`；`kind` 还有 `weekly`（加 `days=[0]`，0 是周一）、`every`（加 `minutes`） |
+| `orbit.run_aside(coro, "名字")` | 很久的后台活，和对话各跑各的。网关关了会被取消，进度自己存、起来后自己接着做；做完用 `orbit.bring(卡片, 文字, to)` 送给用户，`to` 是开始时记下的 `orbit.asked_from()` |
 | `orbit.request(("消息名",), handler)` | 本机渠道的页面请求，`handler(msg)` 返回一个 dict；要联网的加 `slow=True` |
 
 常用的事件：

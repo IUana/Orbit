@@ -15,6 +15,7 @@ D93：掌握度可以由剩下的事件从头重放出来（rebuild），所以�
 import math
 
 from ...llm import parse_json
+from ...personal import focus
 from ...personal.memory.text import squeeze
 from ...personal.review_filter import filter_reviewable
 from ...personal.rules import allowed
@@ -202,9 +203,8 @@ def record_mastery_event(
 
 
 def compute_spot_importances(store) -> dict[str, float]:
-    """根据入链数、current_focus 命中和未决疑问数，确定性重算所有 spot 的 importance。"""
-    focus_block = store.block("current_focus")
-    focus_text = (focus_block["value"] if focus_block else "").lower()
+    """根据入链数、是不是最近在忙的事（重点清单）和未决疑问数，确定性重算所有 spot 的 importance。"""
+    focus_text = focus.active_text(store).lower()
     spots = [dict(r) for r in store.db.execute("SELECT id, title FROM spots")]
     scores: dict[str, float] = {}
     with store.db:

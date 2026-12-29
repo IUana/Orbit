@@ -20,6 +20,7 @@ class ExtensionUI {
   }
 
   // 共用页面里自己的那一份。slot 有哪些、各要什么字段，见各页面顶上的说明（tasks / goals / profile），另有 chips（空白页上的示例）、message（主动消息下面的按钮），
+  // card（对话里的卡片，render(local) → 元素；local 是网关那边放在卡片上的，不是自己的就返回 null），
   // paper（论文页的一篇笔记后面，render(n, { point, again }) → 元素；again(扩展名) 请论文扩展把这篇再交过来一次；切回论文页时元素会收到 shown 事件），settings（设置页里跟在自己设置项后面的一行，render() → 元素）和 wizard（首启向导最后一步的一块，render() → 元素）
   part(slot, part) { this.parts.push({ slot, order: 100, ext: this.name, ...part }); }
 

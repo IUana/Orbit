@@ -70,6 +70,13 @@ LOCAL_COMMANDS = [{"cmd": "/exit", "desc": "退出 pa（网关继续在后台运
                   {"cmd": "/clear", "desc": "清屏"},
                   {"cmd": "/copy", "desc": "复制上一条回复到剪贴板（/copy all 复制整段对话，/copy 2 复制倒数第 2 条）"},
                   {"cmd": "/card", "desc": "重新打开收起的确认卡片"}]
+
+
+def approval_words(req: dict) -> dict:
+    """审批的三个选项叫什么：网关给了就用网关的。"""
+    return {"once": "允许一次", "task": "本任务内总是允许", "deny": "拒绝", **(req.get("labels") or {})}
+
+
 TEXTS_LIMIT = 400
 BUSY_CHOICES = (("interrupt", "打断当前任务，马上处理这条"), ("queue", "排到下一轮，等当前任务结束再处理"))
 QUEUE = 1                 # 默认选中的一项：排队不会丢掉正在做的事
@@ -107,7 +114,7 @@ class View:
         self.buf: list[str] = []            # 正在流式输出的正文
         self.thinking: list[str] = []
         self.pending: list[dict] = []       # 运行中的工具
-        self.approval: dict | None = None   # 待答的审批请求
+        self.asks: list[dict] = []          # 待答的审批请求，先答最前面那个。后台的活也会问，所以可能不止一个
         self.card: dict | None = None       # 等用户选的确认卡片 {id, title, text, buttons}
         self.card_hidden: dict | None = None   # Esc 收起、还没处理的卡片（/card 重新打开）
         self.texts: list[tuple[str, str]] = []   # (谁, 纯文本)：/copy 用，rich 块里取不回原文
@@ -161,6 +168,10 @@ class View:
             self.texts.append((who, text))
             del self.texts[:-TEXTS_LIMIT]
 
+    @property
+    def approval(self) -> dict | None:
+        return self.asks[0] if self.asks else None
+
     def where(self, channel) -> str:
         """别的渠道叫什么：飞书……"""
         return self.names.get(channel, channel or "手机")
@@ -168,7 +179,7 @@ class View:
     def handle(self, msg: dict) -> list:
         th = self.theme
         t = msg.get("type")
-        if t in ("delta", "tool_start", "tool_progress", "tool_end", "interim", "approval_request", "compaction"):
+        if t in ("delta", "tool_start", "tool_progress", "tool_end", "interim", "approval_request", "compaction") and not msg.get("aside"):
             self.waiting_since = None
             self.turn = True
             if not self.running:        # 比如排队的后续消息开始跑了
@@ -185,8 +196,7 @@ class View:
             self.remember("我", text)
             return [user_block(text, th)]
         if t == "approval_closed":
-            if self.approval and self.approval.get("id") == msg.get("id"):
-                self.approval = None
+            self.asks = [a for a in self.asks if a.get("id") != msg.get("id")]
             return []
         if t == "turn_started":
             text = self.unshown.pop(msg.get("id"), None)
@@ -237,8 +247,8 @@ class View:
                     setattr(self, attr, None)
             return [Text(f"· {msg.get('text')}", style=th["muted"])]
         if t == "approval_request":
-            self.approval = msg
-            return self._commit()
+            self.asks.append(msg)
+            return [] if msg.get("aside") else self._commit()
         if t == "proactive":
             source = msg.get("source")
             title = self.names.get(source, "提醒" if source else "主动消息")
@@ -253,14 +263,14 @@ class View:
         if t == "error":
             out = self._commit() + self._flush_pending("（没有结果：出错了）")
             out.append(Text(msg.get("text") or "出错了", style=th["error"]))
-            self.approval = None
+            self.asks = [a for a in self.asks if a.get("aside")]
             self._done()
             return out
         if t in ("_closed", "bye"):
             out = self._commit() + self._flush_pending("（没有结果：网关断开）")
             out.append(Text("网关停了。orbit start 之后再运行 orbit。" if t == "bye" else "网关断开了，正在等它自己起来…", style=th["error"]))
             self.closed = True
-            self.approval = None
+            self.asks = []
             self._done()
             return out
         if t == "reply":
@@ -275,7 +285,7 @@ class View:
             out = self._commit_reply(reply, last, streamed, out)
             if not reply.startswith("["):
                 self.remember("PA", reply)
-            self.approval = None
+            self.asks = [a for a in self.asks if a.get("aside")]
             self._done()
             return out
         return []
@@ -319,9 +329,10 @@ class View:
         if text:
             parts += [Text(""), assistant_block(text)]
         if self.approval:
-            grant = " · [t] 本任务内总是允许" if self.approval.get("allow_task_grant") else ""
+            say = approval_words(self.approval)
+            grant = f" · [t] {say['task']}" if self.approval.get("allow_task_grant") else ""
             summary = self.approval.get("summary") or self.approval.get("tool") or ""
-            parts += [Text(""), approval_panel(f"{summary}\n\n[y] 允许一次{grant} · [n] 拒绝（Esc 也是拒绝）", th)]
+            parts += [Text(""), approval_panel(f"{summary}\n\n[y] {say['once']}{grant} · [n] {say['deny']}（Esc 也是拒绝）", th)]
         if self.queued:
             parts.append(Text(""))
             parts += [Text(f"· 排到下一轮：{' '.join(t.split())[:80]}", style=th["muted"]) for t in self.queued]
@@ -337,7 +348,8 @@ class View:
         if self.choice:
             return "按 1 打断 · 2 排队（Enter = 选中的那项，↑↓ 切换）· Esc 放回输入框"
         if self.approval:
-            return "等待审批：y 允许一次 · n 拒绝" + (" · t 本任务内总是允许" if self.approval.get("allow_task_grant") else "")
+            say = approval_words(self.approval)
+            return f"等待审批：y {say['once']} · n {say['deny']}" + (f" · t {say['task']}" if self.approval.get("allow_task_grant") else "")
         if self.running:
             sec = int(self.clock() - (self.started or self.clock()))
             return f"运行中 {sec}s · Esc 中断 · 可以继续输入" + ("（发送时选打断还是排队）" if self.turn else "")
@@ -772,9 +784,9 @@ class Tui:
         choice = {"y": "once", "t": "task"}.get(key, "deny")
         if choice == "task" and not req.get("allow_task_grant"):
             return
-        self.view.approval = None
+        self.view.asks.pop(0)
         await self.client.send({"type": "approval", "id": req["id"], "choice": choice})
-        label = {"once": "已允许一次", "task": "本任务内总是允许", "deny": "已拒绝"}[choice]
+        label = {"once": "已允许一次", "task": "本任务内总是允许", "deny": "已拒绝", **(req.get("labels") or {})}[choice]
         await self.emit([Text(f"· {label}：{req.get('tool') or req.get('summary') or ''}", style=self.theme["muted"])])
 
     async def stop(self):

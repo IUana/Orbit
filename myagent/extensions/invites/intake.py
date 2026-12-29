@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from ...personal.daily.quarantine import parse_strict_json, scrub_line
-from ...personal.dates import WEEKDAY, day_named
+from ...personal.dates import WEEKDAY, day_named, number as num
 from ...personal.memory.text import flat, squeeze
 
 RAW_CHARS = 3000
@@ -34,7 +34,6 @@ CITIES = tuple("""北京 上海 天津 重庆 广州 深圳 杭州 南京 苏州
 贵阳 遵义 昆明 大理 丽江 拉萨 西安 咸阳 宝鸡 兰州 西宁 银川 乌鲁木齐 太原 大同 石家庄 保定 唐山 秦皇岛 廊坊 邯郸 呼和浩特 包头
 沈阳 大连 鞍山 长春 哈尔滨 大庆 香港 澳门 台北""".split())
 
-_CN = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
 _N = r"(\d{1,2}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
 _NEAR = {"大后天": 3, "后天": 2, "明天": 1, "明晚": 1, "明早": 1, "今天": 0, "今晚": 0}
 _WEEKEND = re.compile(r"(下下|下|这|本)?个?周末")
@@ -50,15 +49,6 @@ MEAL = re.compile(r"饭|火锅|聚餐|烧烤|烤肉|喝酒|夜宵|宵夜|日料|
 AWAY = re.compile(r"学校|大学|校区|老家|[这那]边|[这那]儿|[这那]里|[他她我]那|城市|找(?:他|她|TA|ta|我)")      # 说的是对方那边：不能默认同城
 SCHOOL = re.compile(r"大学|学院|中学|校区|[一-龥]大$")
 LOCAL = "同城"             # 没填常住城市、也没说去哪：当成就在本地，不为这个去问
-
-
-def num(s: str) -> int:
-    if s.isdigit():
-        return int(s)
-    if "十" in s:
-        a, b = s.split("十")
-        return (_CN[a] if a else 1) * 10 + (_CN[b] if b else 0)
-    return _CN[s]
 
 
 def parse_day(text: str, today: date) -> tuple[date | None, str]:

@@ -5,7 +5,8 @@
 
 三种任务：对话（查记忆 → 记账 → 回答）、编码（读 → 写文件 → 跑命令 → 汇报）、排行程（查车次 → 规划 → 改一次 → 出预览）。
 每次写会话日志、提交数据库、动工作区里的文件都是一个存盘点，前后各杀一次；再起一个进程，看它自己接不接得上。
-假模型只看对话做到哪了：上文里已经有的步骤不会再要一遍，断在哪都接得上，所以没接上就是程序的问题。
+假模型只看对话做到哪了：上文里做过的步骤不会再要一遍，断在哪都接得上，所以没接上就是程序的问题。
+做没做完看实际结果（账本里有没有那笔、文件写了没有），不看它自己怎么说。
 """
 import argparse
 import asyncio
@@ -22,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "8c918af"
-TASKS = {"对话": "午饭 35，记一下", "编码": "给计数器加一", "排行程": "12-20 去上海开会，帮我排一下"}
+TASKS = {"对话": "午饭 35，记一下", "编码": "不用沙箱，给计数器加一", "排行程": "12-20 去上海开会，帮我排一下"}
 LIVE = "## 真模型演示"
 DONE = {"对话": "记好了", "编码": "改好了", "排行程": "排好了"}
 
@@ -70,6 +71,7 @@ def build(home: Path, task: str, points: Points):
     from helpers import OfflineSources, call, make_gateway, plan_for
 
     from myagent.extensions import coding
+    pc = getattr(coding, "direct", None)            # D98 起默认在沙箱里；这里比的是断了接不接得上，两版都直接在临时目录里跑
     from myagent.llm import FakeLLM
     from myagent.personal.channels import FakeChannel
     from myagent.tools import make_tools
@@ -87,7 +89,12 @@ def build(home: Path, task: str, points: Points):
             raise RuntimeError("400: tool_calls must be followed by tool messages")       # 真的模型服务就是这样拒绝的
         last = messages[-1]
         if "coding agent" in messages[0]["content"]:
-            done = [c["function"]["name"] for m in messages for c in m.get("tool_calls") or []]
+            got = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+
+            def did(c):         # 上文写明没执行的要做；说不清做没做的，像真的模型那样先看一眼再决定
+                text = got[c["id"]]
+                return not text.startswith("没有执行") and (not text.startswith("程序在执行这一步时被强行结束") or c["function"]["name"] != "write_file" or (ws / "n.txt").exists())
+            done = [c["function"]["name"] for m in messages for c in m.get("tool_calls") or [] if did(c)]
             steps = (call("a", "read_file", path="n.txt"), call("b", "write_file", path="n.txt", content="1"), call("c", "shell", command="echo ok"))
             return next(({"tool_calls": [s]} for s in steps if s["function"]["name"] not in done), "n.txt 改成了 1")
         n = sum(1 for m in messages if m["role"] == "tool")
@@ -96,7 +103,7 @@ def build(home: Path, task: str, points: Points):
                 call(f"m{n}", "ledger_add", amount=35, note="午饭") if last["role"] == "tool" else call(f"m{n}", "memory_search", query="午饭")]}
         if last["role"] == "tool":
             return DONE[task]
-        return {"tool_calls": [call(f"m{n}", "delegate_coding", task="给计数器加一", workspace=str(ws)) if task == "编码" else
+        return {"tool_calls": [call(f"m{n}", "delegate_coding", task="给计数器加一", workspace=str(ws), **({"where": "pc"} if pc else {})) if task == "编码" else
                                call(f"m{n}", "travel_plan", request="12-20 从北京去上海 3 天 参加会议")]}
 
     def travel(messages):
@@ -122,8 +129,8 @@ def build(home: Path, task: str, points: Points):
             write("lookup")
             return await super().train_search(*a, **kw)
 
-    def tools(root):
-        out = make_tools(root)
+    def tools(root, *hide):
+        out = make_tools(root, *hide)
         for name in ("write_file", "shell"):
             def run(_name=name, _run=out[name].run, **args):
                 def act():
@@ -132,7 +139,7 @@ def build(home: Path, task: str, points: Points):
                 return points(act)
             out[name].run = run
         return out
-    coding.make_tools = tools
+    (pc or coding).make_tools = tools
     train = {"code": "G1", "from": "北京南", "to": "上海虹桥", "depart": "06:30", "arrive": "11:24", "duration": "04:54",
              "seats": {"二等座": "有"}, "price": {"二等座": 795.0}}
     extra = {"ext": {"PA_WORKSPACES": str(ws)}} if task == "编码" else {}
@@ -201,7 +208,8 @@ def outcome(home: Path, task: str, gw, clicks: int, before: list) -> dict:
         did = db.execute("SELECT COUNT(*) FROM kv WHERE key LIKE 'trip_preview:%' AND value LIKE '%pending%'").fetchone()[0]
     messages = gw.main_agent().session.messages()
     ids = {c["id"] for m in messages for c in m.get("tool_calls") or []}
-    return {"told": any(k == "reply" and DONE[task] in t for k, t in said), "early": any(k == "reply" and DONE[task] in t for k, t in before),
+    # 说做完了、其实什么都没做的不算：假模型只管照着说，不核对的话会把“工具被拒绝了”也算成做完
+    return {"told": did > 0 and any(k == "reply" and DONE[task] in t for k, t in said), "early": did > 0 and any(k == "reply" and DONE[task] in t for k, t in before),
             "kept": kept, "did": did, "clicks": clicks, "model": count["model"], "lookup": count["lookup"],
             "stuck": bool(ids - {m["tool_call_id"] for m in messages if m["role"] == "tool"})}
 
@@ -309,6 +317,8 @@ def main():
         if not args.keep:
             shutil.rmtree(tmp, ignore_errors=True)
     rows = {j: (next(r for r in rs if r["home"] == "whole"), [r for r in rs if r["home"] != "whole"]) for j, rs in rows.items()}
+    if empty := [j for j, (w, _) in rows.items() if not w["told"]]:
+        raise SystemExit(f"没断的时候就没做成，比不出什么：{empty}")
     text = table(rows)
     print(text)
     for (t, label), (whole_, results) in rows.items():

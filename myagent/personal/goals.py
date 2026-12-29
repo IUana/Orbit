@@ -172,6 +172,13 @@ def set_level(store, clock, goal_id: str, level: str) -> dict:
     return update_constraints(store, clock, goal_id, autonomy=level)
 
 
+def set_deadline(store, clock, goal_id: str, ts: float) -> dict:
+    g = get_goal(store, goal_id)
+    with store.db:
+        store.db.execute("UPDATE tasks SET deadline = ?, updated_at = ? WHERE id = ?", (ts, clock.time(), g["id"]))
+    return get_goal(store, g["id"])
+
+
 def update_constraints(store, clock, goal_id: str, **changes) -> dict:
     g = get_goal(store, goal_id)
     c = {**g["constraints"], **changes}

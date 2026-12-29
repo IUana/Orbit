@@ -163,6 +163,21 @@ def test_can_type_while_running_and_answer_approval_inline(tmp_path):
     assert "已允许一次" in _text(tui.emitted)
 
 
+def test_a_question_from_the_background_outlives_the_turn(tmp_path):
+    """后台的活问的（D98）：不算这一轮在跑，这一轮回完了它还等着；和这一轮的审批撞上时一个一个答。"""
+    tui = _tui(tmp_path)
+    aside = {"type": "approval_request", "id": "b1", "tool": "沙箱要连一个网站", "summary": "想连 data.example.com", "allow_task_grant": True,
+             "labels": {"once": "只这次任务", "task": "这个项目以后都行"}, "aside": True}
+    _feed(tui, [aside])
+    assert tui.view.approval["id"] == "b1" and not tui.view.running
+    asyncio.run(tui.submit("撤销最近一笔"))
+    _feed(tui, [{"type": "approval_request", "id": "a1", "tool": "ledger_undo", "summary": "ledger_undo {}", "allow_task_grant": False},
+                {"type": "reply", "text": "没有批准，先不撤"}])
+    assert [a["id"] for a in tui.view.asks] == ["b1"] and not tui.view.running
+    asyncio.run(tui.answer("t"))
+    assert tui.client.sent[-1] == {"type": "approval", "id": "b1", "choice": "task"} and tui.view.approval is None and "这个项目以后都行" in _text(tui.emitted)
+
+
 def test_ctrl_c_clears_then_stops_then_exits(tmp_path):
     tui = _tui(tmp_path)
     buf = Buffer()

@@ -11,6 +11,7 @@ import logging
 
 import numpy as np
 
+from ...personal import focus
 from ...personal.review_filter import filter_reviewable
 from .config import DEFAULT_SECURITY_KEYWORDS
 from ...personal.daily.arxiv import match_keywords
@@ -32,8 +33,7 @@ def _item_text(item: dict) -> str:
 
 
 def _load_profile_from_store(store) -> tuple[str, list[dict], list[dict], dict[str, float]]:
-    block = store.block("current_focus")
-    current_focus = block["value"] if block else ""
+    current_focus = focus.active_text(store)            # 先放着的不算（D100）
     # 路径里的占位知识点（path 为空）不算兴趣画像（D77 ④）
     spots = filter_reviewable([dict(r) for r in store.db.execute(
         "SELECT id, title, level, due, importance FROM spots WHERE path IS NOT NULL")])

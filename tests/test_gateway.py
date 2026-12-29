@@ -285,7 +285,7 @@ def test_tainted_run_requires_approval_for_memory_writes():
 def test_delegate_coding_runs_subagent_in_workspace():
     script = [
         {"content": None, "tool_calls": [call("m1", "delegate_coding", task="写一个 hello.py", workspace="__WS__",
-                                              context="用户用 conda")]},
+                                              context="用户用 conda", where="pc")]},
         {"content": None, "tool_calls": [call("c1", "write_file", path="hello.py", content="print('hi')\n")]},  # coder
         {"content": None, "tool_calls": [call("c2", "shell", command="python hello.py")]},                    # coder
         {"content": "写好了 hello.py，运行输出 hi"},                                                             # coder
@@ -293,7 +293,7 @@ def test_delegate_coding_runs_subagent_in_workspace():
     ]
 
     async def scenario(gw, llm, memory, channels, ws):
-        await say(gw, "帮我写个 hello world")
+        await say(gw, "帮我写个 hello world，不用沙箱")
         assert (ws / "hello.py").read_text(encoding="utf-8") == "print('hi')\n"
         assert channels["fake"].replies[-1] == "搞定：hello.py 已创建"
         assert [r.tool for r in channels["fake"].asked] == ["delegate_coding", "shell"]

@@ -3,6 +3,7 @@
 由代码认而不是交给模型：模型换算“下周五”会差一周，而且每次不一定一样。学习路径的期限和邀约的日子共用。
 一周从周一算起，“下周五”是下一个周一开始的那一周的周五。
 """
+import calendar
 import re
 from datetime import date, timedelta
 
@@ -32,3 +33,45 @@ def day_named(s: str, today: date) -> date | None:
         day = monday + timedelta(days=idx + 7 * weeks)
         return day if day >= today else day + timedelta(days=7)
     return None
+
+
+_DIGIT = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
+NUMBER = r"(\d{1,3}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
+_SPANS = [(re.compile(rf"(?<!第){NUMBER}\s*{unit}(?!前)"), days)
+          for unit, days in (("(?:天|日)", 1), ("(?:个)?\\s*(?:周|星期|礼拜)", 7), ("个月", 30))]
+_MONTH_END = re.compile(rf"{NUMBER}\s*月(?:份)?(?:底|末|前|结束|$|(?=[，。,.\s]))")
+_NEAR = {"今天": 0, "今晚": 0, "明天": 1, "明晚": 1, "后天": 2}
+
+
+def number(s: str) -> int:
+    if s.isdigit():
+        return int(s)
+    if "十" in s:
+        a, b = s.split("十")
+        return (_DIGIT[a] if a else 1) * 10 + (_DIGIT[b] if b else 0)
+    return _DIGIT[s]
+
+
+def _month_end(year: int, month: int) -> date:
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+def end_named(s: str, today: date) -> date | None:
+    """一件事做到哪天为止（重点清单用，D100）：点名的日子、“下周”“月底”“一月底”“年底”，和“再延三天”。认不出是 None。"""
+    s = " ".join(str(s or "").split())
+    if day := day_named(s, today):
+        return day
+    if near := next((n for word, n in _NEAR.items() if word in s), None):
+        return today + timedelta(days=near)
+    if m := re.search(r"(下下|下|这|本)个?(?:周|星期|礼拜)", s):
+        return today - timedelta(days=today.weekday()) + timedelta(days={"下下": 20, "下": 13}.get(m[1], 6))
+    if re.search(r"下个?月", s):
+        return _month_end(today.year, today.month + 1)
+    if (m := _MONTH_END.search(s)) and 1 <= (month := number(m[1])) <= 12:
+        return _month_end(today.year + (month < today.month), month)
+    if "月底" in s or "这个月" in s or "本月" in s:
+        return _month_end(today.year, today.month)
+    if "年底" in s or "今年" in s or "元旦前" in s:
+        return date(today.year, 12, 31)
+    return next((today + timedelta(days=number(m[1]) * days) for rx, days in _SPANS if (m := rx.search(s))), None)

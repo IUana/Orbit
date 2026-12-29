@@ -8,7 +8,7 @@ import re
 from ..compaction import estimate_tokens
 from ..tools import ToolError, params
 from . import goals as goals_mod
-from . import rule_actions, rules
+from . import focus, focus_actions, rule_actions, rules
 from .actions import Action, sub
 from .approval import late_card
 from .autonomy import PERMISSION_MODES, set_permission
@@ -153,7 +153,7 @@ async def memory(gw, arg: str) -> str:
     if sub == "export":
         try:
             paths = export_memories(store, gw.cfg.home / "exports", fmt=rest or "md", clock=gw.clock,
-                                    extra=lambda space: (rules.exported(store) if space == GLOBAL else []) + gw.ext.collect("export", space))
+                                    extra=lambda space: (focus.exported(store) + rules.exported(store) if space == GLOBAL else []) + gw.ext.collect("export", space))
         except ValueError as e:
             return str(e)
         return "已按空间导出：\n" + "\n".join(f"- {p}" for p in paths)
@@ -215,7 +215,7 @@ def profile(gw, arg: str) -> str:
         if sub_low == "cancel":
             return "已取消当前 /profile 冷启动引导。" if cancel_profile_init(store) else "当前没有进行中的画像引导。"
         if sub_low == "confirm":
-            res = commit_profile_init(store)
+            res = commit_profile_init(store, gw.clock)
             return f"画像已写入（{', '.join(res['updated'])}），下一轮对话生效。"
         if sub_low == "init":
             gw.check_free("启动冷启动", skip="profile")
@@ -363,6 +363,7 @@ COMMANDS = {
     "/brief": ("立即生成一份早报（不发送）；/brief show [YYYY-MM-DD] 看已发的", brief),
     "/checkin": ("立即生成晚间打卡（不发送）", checkin),
     "/规则": ("你定的规矩：/规则 看全部 · <场合> <怎么做> · 停用 <编号> · 恢复 <编号> · 场合 <编号> <场合> · 又犯 <编号> · 整理", lambda gw, arg: rule_actions.USAGE),
+    "/重点": ("最近在忙什么：/重点 看全部 · 主线 <事> 到 <哪天> · 同时 <事> · 放下 | 完成 <编号> · 延 <编号> <哪天> · 撤回 · 整理", lambda gw, arg: focus_actions.USAGE),
     "/目标": ("目标（科研跟踪 / 学习目标）：/目标 看全部 · pause | resume | close <id> · level <id> <档位> · run <id> · deadline | skip | cap · confirm | discard <草稿 id>", goal),
     "/决定": ("决策记忆：/决定 看全部 · <结论> 因为 <理由>[；前提：…] · review <id> · retract <id> · confirm | discard <预览 id>", decision),
     "/reflect": ("立即反思一次", reflect),

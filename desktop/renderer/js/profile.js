@@ -1,4 +1,4 @@
-// 我的画像页（D76，只读）。壳管三样：今天的场景、核心画像写成的一段话、“谁能看到”；其余由各扩展交（D83）：
+// 我的画像页（D76）。壳管四样：今天的场景、重点清单（profile-focus.js，能改）、核心画像写成的一段话、“谁能看到”；其余由各扩展交（D83）：
 // ui.part('profile', { order,
 //   tab: { id, title, render: () => 节点 },      自己的一个标签页
 //   load: (page) => {},                          总览数据到了。要再等别的数据就自己取，取到后调 page.render()
@@ -7,12 +7,13 @@
 //   phrases: () => ({ lead, max, items: [...] }),  接在核心画像后面的一句，每个短语点开看原文和来源
 //   brief: () => 节点,                           总览最下面的一小块
 //   note: 一句话 })                              “谁能看到”里的补充说明
-// page 就是下面的 page 对象。按钮只做两件事：跳到别的页，或把一句话填进输入框由用户自己发。
+// page 就是下面的 page 对象。除了重点清单，按钮只做两件事：跳到别的页，或把一句话填进输入框由用户自己发。
 // 画像原文、知识点标题、原话一律 textContent。
 import { $, h, icon } from './dom.js';
 import { onExtensions, parts } from './extensions.js';
 import { request } from './gw.js';
 import { restartGateway } from './settings.js';
+import { focusBlock } from './profile-focus.js';
 import { btn, head, link, muted, tip, toMemory } from './profile-kit.js';
 import { drawScene, hhmm } from './profile-scene.js';
 import { draftInChat, openPage } from './sidebar.js';
@@ -115,6 +116,7 @@ function overview() {
     h('section', { class: 'pf-scene' }, h('div', { class: 'pf-copy' },
       h('h2', { class: 'pf-serif' }, c.title.map((t) => h('span', { text: t }))),
       c.sub ? h('p', { text: c.sub }) : null, h('div', { class: 'pf-row' }, c.actions))),
+    data.focus ? focusBlock(data, render) : null,
     portrait(),
     briefs.length ? h('div', { class: 'pf-two' }, briefs) : null,
   ];
@@ -138,7 +140,7 @@ function corePhrase(r) {
 function portrait() {
   const { core } = data;
   const about = [...core.user_profile, ...core.study_profile, ...core.life_profile, ...core.proactive_prefs].sort((a, b) => a.setup - b.setup).map(corePhrase);
-  const focus = core.current_focus.map(corePhrase);
+  const focus = data.focus ? [] : core.current_focus.map(corePhrase);          // 有清单的在上面单独一块；没有的是旧网关
   const more = mine().map((p) => p.phrases?.()).filter((x) => x?.items.length);
   const all = new Map([about, focus, ...more.map((x) => x.items)].flat().map((x) => [x.id, x]));
   if (!all.size) {

@@ -1,11 +1,29 @@
 title = "编码子 agent"
-description = "把写代码的任务交给一个有 shell 的子 agent。要先填允许它动的工作区，没填就没有这个工具"
+description = "把写代码的任务交给一个子 agent：在后台的沙箱里改一份副本，你看过再合进原项目，要先填允许它做的项目文件夹。另有一个小工具：聊天时在断网的沙箱里跑一小段 Python，算表格、画图、转格式。沙箱要装 WSL 和 bubblewrap，编码任务也可以点名放到 E2B 的云端跑"
 unlisted = "on"
 
+[commands]
+"/编码" = "编码任务：/编码 看全部 · <编号> 看改动或做到哪了 · <编号> 合 | 撤销 | 不要 | 停 | 接着做 · <编号> 说 <补一句> · <编号> <文件名> · 网站 删 <域名> · 密钥 删 <名字>"
+
 [settings.PA_WORKSPACES]
-label = "允许它动的工作区"
+label = "允许它做的项目文件夹"
 kind = "paths"
-help = "完整的文件夹路径，多个用 ; 分隔；留空就没有这个工具"
+help = "完整的文件夹路径，多个用 ; 分隔；留空就不能派编码任务"
+
+[settings.E2B_API_KEY]
+label = "云端沙箱（E2B）的密钥，可以不填"
+kind = "secret"
+help = "在 e2b.dev 注册后拿到。填了以后，你点名“放到云端跑”的任务会在它的虚拟机里做：项目会传上去，按开着的时间扣你的 E2B 额度。平时还是在本机的沙箱里做"
 
 [names]
 "delegate_coding*" = "交给编程助手"
+"coding_*" = "处理编码任务"
+coding_jobs = "查编码任务"
+coding = "编码"
+"coding:job" = "在沙箱里做编码任务"
+"open_site*" = "申请放行网站"
+"use_key*" = "申请用密钥"
+coding_job = "编码结果"
+"run_code*" = "跑一段代码"
+coding_made = "做好的文件"
+"coding-clean" = "清理过期的编码结果"

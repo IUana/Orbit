@@ -14,7 +14,7 @@ import json
 import logging
 import secrets
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..agent import CURRENT_CALL, Later
 from . import cards
@@ -35,6 +35,8 @@ class ApprovalRequest:
     summary: str
     allow_task_grant: bool   # 卡片上是否出现“本任务内总是允许”
     preface: str = ""        # 模型发起调用前说的那句话：不显示流式输出的渠道（飞书）要写进卡片，不然用户看不到
+    labels: dict = field(default_factory=dict)      # 换掉默认的按钮文字：{once / task / deny: 文字}
+    aside: bool = False      # 后台的活问的，和对话这一轮无关：这一轮结束时别跟着收起来
 
 
 def summarize(name: str, args: dict, describe=None) -> str:
@@ -86,7 +88,7 @@ class Approvals:
             row = self._ask(tool, args, summary, agent, channel) if keep else None
             # 编号不能重复用：手机上几天前的旧卡片还能点，编号从头数的话，会点到现在正等着的另一步（D97）
             req = ApprovalRequest(f"p{row}" if row else f"t{secrets.token_hex(4)}", tool.name, args, summary, task_grants,
-                                  last_words(agent))
+                                  preface=last_words(agent))
             shown = not (row and agent.run_state.get("parked"))      # 这一轮已经等过一次、没人在：后面的不再各等 5 分钟
             choice = "timeout"
             if shown:
@@ -122,6 +124,24 @@ class Approvals:
                 return None
             return None if choice in ("once", "task") else "用户拒绝了这次调用"
         return before_tool
+
+    async def ask(self, what: str, summary: str, labels: dict, channel, *, aside: bool = False) -> str:
+        """代码要当场问用户一句，不是某个工具调用的审批（比如沙箱要不要放行一个网站）。返回 once / task / deny；
+        没人点、发不出去都算 deny。这里没有“本任务内总是允许”那种按工具名放行，task 是什么意思由问的人定。"""
+        if channel is None:
+            return "deny"
+        req = ApprovalRequest(f"t{secrets.token_hex(4)}", what, {}, summary, "task" in labels, labels=labels, aside=aside)
+        with self.span("approval", what) as sp:
+            try:
+                choice = await asyncio.wait_for(channel.ask_approval(req), self.timeout)
+            except TimeoutError:
+                choice = "timeout"
+            except Exception:
+                log.exception("没有问成（%s）", what)
+                choice = "gone"
+            if sp is not None:
+                sp.set_attr("choice", choice)
+        return choice if choice in ("once", "task") else "deny"
 
     # ---------- 存着的那些（D97）----------
     def _ask(self, tool, args, summary, agent, channel) -> int:

@@ -24,6 +24,8 @@ _SECRET_PATTERNS = (
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b", re.IGNORECASE),
 )
 
+_PRIVATE_KEY_BODY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(.+?)-----END", re.S)
+
 # 敏感键赋值形态（如 MAIL_PASS=realpass123 / LLM_API_KEY: abcdef1234 / cookie=sid_123456）
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)\b[A-Z0-9_]*?(?:API_?KEY|APP_?SECRET|ACCESS_?TOKEN|REFRESH_?TOKEN|AUTH_?TOKEN"
@@ -73,6 +75,25 @@ def _has_secret(text: str) -> bool:
         if not _is_placeholder(m.group(1)):
             return True
     return False
+
+
+def swap_secrets(text: str, swap, *, assigned: bool = False) -> tuple[str, int]:
+    """把文本里的密钥换成 swap(原文) 给的东西，返回 (新文本, 换了几处)。assigned：连“密码 = xxx”这种赋值也换，
+    只适合配置文件，代码里 password = get_password() 太多了。"""
+    count = 0
+
+    def put(m, group=0):
+        nonlocal count
+        count += 1
+        a, b = m.start(group) - m.start(), m.end(group) - m.start()
+        return m.group(0)[:a] + swap(m.group(group)) + m.group(0)[b:]
+    text = _PRIVATE_KEY_BODY.sub(lambda m: put(m, 1), text)
+    for p in _SECRET_PATTERNS:
+        if "PRIVATE KEY" not in p.pattern:
+            text = p.sub(put, text)
+    if assigned:
+        text = _SECRET_ASSIGN_RE.sub(lambda m: m.group(0) if _is_placeholder(m.group(1)) else put(m, 1), text)
+    return text, count
 
 
 def _has_pii(text: str) -> bool:

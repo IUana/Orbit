@@ -90,8 +90,8 @@ def _numbered(items) -> str:
 
 
 async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, context, source,
-                        mode="update", similar_k=5, space=None, watch=None, session=None) -> dict:
-    """watch（rule_watch.Watch）：顺便认一下用户有没有在纠正助手，不多一次调用。
+                        mode="update", similar_k=5, space=None, watchers=(), session=None) -> dict:
+    """watchers：顺便认一下别的事（用户在纠正助手、改了主意），不多一次调用。每个有 prompt() → (说明, 附的材料) 和 take(模型给的, 会话, 原话)。
     返回 {"ADD": n, "UPDATE": n, "DELETE": n, "NOOP": n, "BLOCKED": n, "importance": 累计重要度}。"""
     stats = {"ADD": 0, "UPDATE": 0, "DELETE": 0, "NOOP": 0, "BLOCKED": 0, "importance": 0.0}
     side = lambda f: space or label_of(f.get("space"))     # space：这一轮用的工具已经定了哪一边（D79）
@@ -102,19 +102,19 @@ async def extract_facts(llm, store, retriever, embedder, clock, *, user_turns, c
     new_text = "\n".join(f"[{fmt_time(t['ts'])}] {t['text']}" for t in user_turns)
     ctx_text = "\n".join(f"{c['role']}: {c['text'][:300]}" for c in context) or "（无）"
     related = await retriever.search(new_text, k=10, kinds=("fact",), log=False)
-    asks, known = watch.prompt() if watch else ("", "")
+    extra = [w.prompt() for w in watchers]
     raw = await llm.complete([
-        {"role": "system", "content": EXTRACT_PROMPT.format(today=today) + asks},
+        {"role": "system", "content": EXTRACT_PROMPT.format(today=today) + "".join(ask for ask, _ in extra)},
         {"role": "user", "content": f"<context>\n{ctx_text}\n</context>\n\n<existing>\n"
                                     f"{_numbered([h.text for h in related])}\n</existing>\n\n"
-                                    f"<new_messages>\n{new_text}\n</new_messages>{known}"},
+                                    f"<new_messages>\n{new_text}\n</new_messages>{''.join(known for _, known in extra)}"},
     ], json_mode=True)
     got, said = parse_json(raw), [t["text"] for t in user_turns]
-    if watch:
+    for w in watchers:
         try:
-            watch.take(got.get("asks"), session, said)
-        except Exception:       # 认纠正出了错，不能连累事实
-            log.exception("登记纠正失败")
+            w.take(got, session, said)
+        except Exception:       # 顺便认的出了错，不能连累事实
+            log.exception("%s 没有登记成", type(w).__name__)
     facts = [f for f in got.get("facts", []) if str(f.get("text", "")).strip()]
     # 前置黑名单过滤：在向量化、比对和记日志前就截断敏感内容，防止明文密钥流入 embedder 或 NOOP/DELETE 日志
     allowed_facts = []

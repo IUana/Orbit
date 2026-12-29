@@ -3,8 +3,11 @@ import asyncio
 import logging
 import tempfile
 
+import pytest
+
 from helpers import Router, gateway_on, make_memory
 from myagent.llm import FakeLLM
+from myagent.tools import ToolError
 from myagent.personal.memory.text import fts_query, tokens
 from myagent.extensions.learning.spots import discover_candidates, list_spot_candidates
 
@@ -118,10 +121,13 @@ def test_core_memory_tools():
         await tools["core_memory_replace"].call(label="user_profile", old_text="用中文", new_text="用中文并给例子")
         assert "用中文并给例子" in memory.store.block("user_profile")["value"]
         try:
-            await tools["core_memory_append"].call(label="current_focus", text="x" * 2000)
+            await tools["core_memory_append"].call(label="proactive_prefs", text="x" * 2000)
             raise AssertionError("应该超出上限")
         except Exception as e:
             assert "超出上限" in str(e)
+        for name, kw in (("core_memory_append", {"text": "写论文"}), ("core_memory_replace", {"old_text": "a", "new_text": "b"})):
+            with pytest.raises(ToolError, match="focus_set"):                 # 近期重心由重点清单生成（D100）
+                await tools[name].call(label="current_focus", **kw)
         assert any(e["op"] == "CORE_REPLACE" for e in memory.store.events())
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         memory, _ = make_memory(tmp)

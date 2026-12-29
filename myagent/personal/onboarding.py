@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 
 from .modules import MODULES, dump
-from .profile import ONBOARDING_QUESTIONS, draft_from_answers
+from .profile import ONBOARDING_QUESTIONS, draft_from_answers, save_draft
 from .settings import FIELDS, Settings, SettingsError
 
 TEST_TIMEOUT = 20.0
@@ -182,8 +182,7 @@ def profile_submit(store, clock, answers: dict, *, confirm: bool) -> dict:
         return {"committed": False, "draft": {}, "message": "都跳过了，画像没有改。以后可以在对话里说 /profile init。"}
     if not confirm:
         return {"committed": False, "draft": draft}
-    for label, value in draft.items():
-        store.set_block(label, value, actor="user", op="PROFILE_WIZARD")
+    save_draft(store, clock, draft, reset=False, op="PROFILE_WIZARD")
     return {"committed": True, "draft": draft}
 
 

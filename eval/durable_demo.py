@@ -2,6 +2,7 @@
 
     python -m eval.durable_demo                # 假模型走一遍，不花钱，先看脚本通不通
     python -m eval.durable_demo --live         # 真模型：对话、编码各断一次，约 10 次调用，每次约 1 万输入 token
+    python -m eval.durable_demo --only table   # 给一张表，让它算一算、画张图（D98 第 4 步的“跑一段代码”），不杀网关；加 --live 约 2–4 次调用
 
 数据目录、工作区都是临时的；只把主模型的配置传给网关，后台整理和向量走本机的假服务，飞书、邮箱、日历一概不带。
 超过 MAX_CALLS 次调用或 MAX_SECONDS 秒就停。审批只放行派编码任务，和在工作区里跑测试、看文件的命令。
@@ -25,6 +26,18 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_CALLS, MAX_SECONDS = int(os.environ.get("DEMO_MAX_CALLS", 20)), 180
 SAFE = re.compile(r"^(python|py|pytest|dir|ls|type|cat|cd|Get-ChildItem|Get-Content)\b[^;|&<>`$]*$", re.I)
 CHAT = "今天午饭 35 元，奶茶 18 元，分两笔记上，再告诉我这个月一共花了多少"
+CHECK = """python -c "import test_stats as t; done = [f() for n, f in vars(t).items() if n.startswith('test_')]; print(len(done), 'passed')\""""      # 沙箱里没装 pytest，不为演示去下载
+TABLE = "看看 {path} 这张表，算一下每个人三科的总分和平均分，谁的英语进步空间最大，再画一张总分的柱状图"
+SCORES = "姓名,数学,英语,物理\n小林,91,78,88\n小周,84,93,79\n小吴,67,59,95\n小郑,96,85,90\n"
+SUMS = ("257", "256", "221", "271")
+DRAW = """import csv, struct, zlib
+rows = [(r["姓名"], sum(int(r[k]) for k in ("数学", "英语", "物理"))) for r in csv.DictReader(open("成绩.csv", encoding="utf-8"))]
+for name, n in rows: print(name, n, round(n / 3, 1))
+w, h = 480, 300        # 演示脚本不为了画图去装库：自己拼一张最简单的图
+line = lambda y: b"\\0" + b"".join(b"\\x3a\\x6e\\xa5" if 20 < x % 120 < 100 and h - y < rows[x // 120][1] else b"\\xff" * 3 for x in range(w))
+part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+open("总分.png", "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(map(line, range(h))))) + part(b"IEND", b""))
+"""
 CODE = "工作区 {ws} 里的 stats.py，median 遇到偶数个数时算错了。修好它，再跑一遍 test_stats.py 确认"
 STATS = '''def mean(xs):
     return sum(xs) / len(xs)
@@ -64,11 +77,15 @@ def scripted(messages) -> dict | str:
     if "coding agent" in str(messages[0]["content"]):
         steps = (call("r", "read_file", path="stats.py"),
                  call("e", "edit_file", path="stats.py", old_text="return s[len(s) // 2]", new_text="n = len(s) // 2\n    return s[n] if len(s) % 2 else (s[n - 1] + s[n]) / 2"),
-                 call("s", "shell", command="python -m pytest -q test_stats.py"))
+                 call("s", "shell", command=CHECK))
         return next(({"tool_calls": [s]} for s in steps if s["function"]["name"] not in done), "修好了，测试全过")
     asked = str([m["content"] for m in messages if m["role"] == "user"][-1])
+    if found := re.search(r"看看 (\S+成绩\.csv)", asked):
+        if messages[-1]["role"] != "tool":
+            return {"tool_calls": [call("t", "run_code", code=DRAW, files=[found[1]])]}
+        return "算好了：\n" + str(messages[-1]["content"]).split("\n做出来的文件")[0]
     if "stats.py" in asked:
-        return "修好了" if messages[-1]["role"] == "tool" else {"tool_calls": [call("d", "delegate_coding", task="修好 median", workspace=re.search(r"工作区 (\S+)", asked)[1])]}
+        return "派出去了" if messages[-1]["role"] == "tool" else {"tool_calls": [call("d", "delegate_coding", task="修好 median", workspace=re.search(r"工作区 (\S+)", asked)[1])]}
     n = done.count("ledger_add")
     return "记好了，一共 53 元" if n == 2 else {"tool_calls": [call(f"l{n}", "ledger_add", amount=(35, 18)[n], note=("午饭", "奶茶")[n])]}
 
@@ -164,8 +181,17 @@ class User:
             await asyncio.sleep(0.2)
         raise SystemExit("网关没起来")
 
-    async def watch(self, *, kill_after: str = "") -> str | None:
-        """看着它跑，该批的批。kill_after：这个工具做完、正在等模型的时候杀掉网关。返回最后的回复。"""
+    async def kill(self):
+        """杀掉网关，等它自己起来。"""
+        pid = self.pid()
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        say("★ 正在等模型回答，杀掉网关")
+        t = time.time()
+        await self.connect(pid)
+        say(f"  网关自己起来了，用了 {time.time() - t:.1f} 秒")
+
+    async def watch(self, *, kill_after: str = "", until: str = "") -> str | None:
+        """看着它跑，该批的批。kill_after：这个工具做完、正在等模型的时候杀掉网关。返回最后的回复；写了 until 的，等到标题里有它的那张卡片。"""
         started = time.time()
         while True:
             if time.time() - started > MAX_SECONDS or self.spent()[0] > MAX_CALLS:
@@ -182,13 +208,7 @@ class User:
                 say("  做完一步：", m.get("name"))
                 if m.get("name") == kill_after:
                     await asyncio.sleep(1)
-                    pid = self.pid()
-                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-                    say("★ 正在等模型回答，杀掉网关")
-                    t = time.time()
-                    await self.connect(pid)
-                    say(f"  网关自己起来了，用了 {time.time() - t:.1f} 秒")
-                    return None
+                    return await self.kill()
             elif kind == "approval_request":
                 ok = m["tool"] == "delegate_coding"
                 if m["tool"] == "shell":
@@ -198,20 +218,56 @@ class User:
                 say("  要批准：", m["tool"], self.commands[-1] if m["tool"] == "shell" else "", "→", "允许" if ok else "拒绝")
                 await self.conn.send({"type": "approval", "id": m["id"], "choice": "once" if ok else "deny"})
             elif kind in ("proactive", "card"):
-                say("  Orbit：", str(m.get("text"))[:160].replace("\n", " "))
-            elif kind == "reply" and not m.get("running"):
+                say("  Orbit：", m.get("title") or "", str(m.get("text"))[:160].replace("\n", " "))
+                if until and until in str(m.get("title")):
+                    return m["text"]
+            elif kind == "reply" and not m.get("running") and not until:
                 say("  回复：", str(m["text"])[:400].replace("\n", " "))
                 return m["text"]
 
-    async def task(self, title: str, text: str, kill_after: str):
+    async def edited(self):
+        """后台的编码不往对话里报每一步，看它的日志：改完文件、正在等模型的时候。"""
+        t = time.time()
+        while time.time() - t < MAX_SECONDS:
+            for p in (self.home / "subagents").glob("*.jsonl"):
+                if '"edit_file"' in (text := p.read_text(encoding="utf-8", errors="replace")) and '"role": "tool"' in text.split('"edit_file"')[-1]:
+                    return await asyncio.sleep(1)
+            await asyncio.sleep(0.1)
+        raise SystemExit("等了很久也没改文件")
+
+    async def task(self, title: str, text: str, kill_after: str = ""):
         before, t = self.spent(), time.time()
         say(f"== {title}：{text}")
         await self.conn.send({"type": "input", "text": text, "id": title, "if_busy": "queue"})
-        await self.watch(kill_after=kill_after)
-        reply = await self.watch()
+        if kill_after:
+            await self.watch(kill_after=kill_after)
+            reply = await self.watch()
+        else:
+            reply = await self.watch()          # 编码：派出去就回话，在后台做
+            await self.edited()
+            await self.kill()
+            await self.watch(until="编码结果")
         calls, given, got = (b - a for a, b in zip(before, self.spent()))
         say(f"  这件事：{calls} 次调用，输入 {given}、输出 {got} token，{time.time() - t:.0f} 秒（被杀那一刻正在等的那次请求没有记到，另算）")
         return reply
+
+
+async def table(user: User, path: Path):
+    """给一张表：代码在断网的沙箱里跑，没有审批，图跟在回复后面。"""
+    before, t = user.spent(), time.time()
+    say(f"== 算一张表：{TABLE.format(path=path)}")
+    await user.conn.send({"type": "input", "text": TABLE.format(path=path), "id": "table", "if_busy": "queue"})
+    reply = await user.watch()
+    await user.watch(until="做好的文件")
+    calls, given, got = (b - a for a, b in zip(before, user.spent()))
+    made = [p for p in (user.home / "ext_data" / "coding" / "made").rglob("*") if p.is_file()]
+    say(f"  这件事：{calls} 次调用，输入 {given}、输出 {got} token，{time.time() - t:.0f} 秒")
+    say(f"  核对：总分说对了 {sum(n in reply for n in SUMS)} / {len(SUMS)} 个；做出来 {'、'.join(f'{p.name}（{p.stat().st_size / 1024:.0f} KB）' for p in made)}")
+    keep = ROOT / "runs" / "demo" / "table"
+    keep.mkdir(parents=True, exist_ok=True)
+    for p in made:
+        shutil.copyfile(p, keep / p.name)
+    say(f"  图留了一份在 {keep}")
 
 
 def dangling(path: Path) -> int:
@@ -223,7 +279,7 @@ def dangling(path: Path) -> int:
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true", help="用真的模型，花钱")
-    ap.add_argument("--only", choices=["chat", "code"])
+    ap.add_argument("--only", choices=["chat", "code", "table"])
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     tmp = Path(tempfile.mkdtemp(prefix="orbit-demo-"))
@@ -236,11 +292,19 @@ async def main():
     try:
         say(user.orbit("start"))
         await user.connect()
-        if args.only != "code":
+        if args.only == "table":
+            (tmp / "成绩.csv").write_text(SCORES, encoding="utf-8")
+            await table(user, tmp / "成绩.csv")
+        if args.only in (None, "chat"):
             await user.task("对话", CHAT, "ledger_add")
             say("  核对：账本里", user.rows("SELECT note, amount FROM ledger ORDER BY id"))
-        if args.only != "chat":
-            await user.task("编码", CODE.format(ws=ws.as_posix()), "edit_file")
+        if args.only in (None, "code"):
+            before = (ws / "stats.py").read_bytes()
+            await user.task("编码", CODE.format(ws=ws.as_posix()))
+            say("  核对：没点合之前，原项目", "没有动" if (ws / "stats.py").read_bytes() == before else "被改了（不对）")
+            for text in ("/编码 1", "/编码 1 合"):
+                await user.conn.send({"type": "input", "text": text, "id": text, "if_busy": "queue"})
+                await user.watch()
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_stats.py"], cwd=ws, capture_output=True, encoding="utf-8", errors="replace")
             logs = list((home / "subagents").glob("*.jsonl"))
             edits = sum(c["function"]["name"] in ("edit_file", "write_file") for p in logs for line in p.read_text(encoding="utf-8").splitlines()

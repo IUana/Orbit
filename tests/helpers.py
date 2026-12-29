@@ -1,10 +1,17 @@
 """测试夹具：假时钟、假模型路由、一键搭好的 Gateway。全部不联网。"""
+import asyncio
 import contextlib
+import hashlib
 import importlib
+import io
 import json
+import os
 import re
 import shutil
+import sys
+import zipfile
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from myagent.llm import FakeLLM
@@ -17,6 +24,7 @@ from myagent.personal.gateway import Gateway
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.memory.manager import MemoryManager
 from myagent.personal.memory.store import MemoryStore
+from myagent.tools import make_tools
 
 FREEZING = []       # 正在拷目录：conftest 里“步骤中途不许写文件”的检查先放行
 SLY = []            # 没标 outside、却动了文件的工具写的是哪个文件：有就算测试没过
@@ -46,13 +54,15 @@ MARKERS = {
     "spot_evidence": "掌握度证据分类器",
     "path": "学习路径规划助手",
     "tidy": "要搬进规则表",
+    "follow": "连带检查器",
 }
 DEFAULTS = {"extract": {"facts": []}, "update": {"ops": []}, "episode": {"episodes": []},
             "concept": {"concepts": []}, "questions": {"questions": []},
             "insights": {"insights": []}, "summary": "## Goal\n(fake summary)", "dream": {"ops": []},
             "skill_draft": {"name": "", "description": "", "steps": [], "tools": [], "stop": ""},
             "trip_params": {"start": None, "days": None, "place": None, "purpose": None},
-            "spot_evidence": {"evidences": []}, "path": {"topic": "", "outcome": "", "steps": [], "dropped": []}, "tidy": {"rules": [], "rest": {}}}
+            "spot_evidence": {"evidences": []}, "path": {"topic": "", "outcome": "", "steps": [], "dropped": []}, "tidy": {"rules": [], "rest": {}},
+            "follow": {"places": []}}
 
 
 class Router:
@@ -196,6 +206,81 @@ def make_memory(tmp, router=None, *, start=datetime(2026, 10, 25, 10, 0), **kw):
     return memory, clock
 
 
+class FakeBox:
+    """假沙箱：副本放在临时目录里，解包和取改动用的是沙箱里那份真代码，只是不隔离。真的隔离由 tests/test_sandbox_real.py 和 eval/escape.py 测。"""
+    calls = []          # 停过、歇过、删过哪些
+    memory, cloud = "4G", False
+
+    def __init__(self, id_, project, *, home, cloud=False):
+        self.id, self.dir, self.denied, self.sites, self.cloud = id_, home / id_, [], set(), cloud
+        self.keys, self.spent, self.used = [], [], {}
+
+    def _in(self):
+        from myagent.extensions.coding.linux import inside          # 拿掉这个扩展的目录也要能跑别的测试
+        self.dir.mkdir(parents=True, exist_ok=True)
+        inside.WS = Path(os.path.realpath(self.dir))
+        return inside
+
+    async def put(self, data):
+        self._in().put(data)
+
+    async def tool(self, name, args):
+        return await make_tools(self.dir)[name].call(**args)
+
+    async def shell(self, command, timeout=120):
+        return await make_tools(self.dir)["shell"].call(command=command, timeout=timeout)
+
+    async def changes(self, before):
+        return self._in().changed(before)
+
+    async def once(self, code, given, timeout, need=""):
+        """跑一段代码：不隔离，别的和真的一样。用的是测试环境里的 python，装没装库不管。"""
+        import subprocess
+        self.dir.mkdir(parents=True)
+        with zipfile.ZipFile(io.BytesIO(given)) as z:
+            z.extractall(self.dir)
+            before = {i.filename: hashlib.sha256(z.read(i)).hexdigest() for i in z.infolist()}
+        try:
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=self.dir, capture_output=True, timeout=timeout)
+            rc, text = r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            rc, text = None, ""
+        told, data = self._in().changed(before)
+        FakeBox.calls.append(("once", self.id, need, sorted(before)))
+        shutil.rmtree(self.dir, ignore_errors=True)
+        return {**told, "code": rc, "seconds": 0.1, "text": text}, data
+
+    async def allow(self, sites):
+        self.sites = set(sites)
+
+    async def stop(self):
+        FakeBox.calls.append(("stop", self.id))
+
+    async def rest(self):
+        FakeBox.calls.append(("rest", self.id))
+
+    async def drop(self):
+        FakeBox.calls.append(("drop", self.id))
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    async def drop_deps(self):
+        FakeBox.calls.append(("deps", self.id))
+
+
+def coding(gw):
+    """编码扩展的 Work。"""
+    return gw.ext.loaded["coding"].cards["coding_job"].__self__
+
+
+async def coded(gw):
+    """等后台的编码任务都做完、卡片也送出去。"""
+    work = coding(gw)
+    while work.task and not work.task.done():
+        await asyncio.wait([work.task])
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
 def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start=datetime(2026, 10, 25, 10, 0),
                  travel_llm=None, travel_sources=None, **cfg_kw):
     memory, clock = make_memory(tmp, router, start=start)
@@ -205,7 +290,8 @@ def make_gateway(tmp, script, router=None, *, approvals=(), channels=None, start
     llm = FakeLLM(script)
     sources, planner = travel_sources or OfflineSources(), travel_llm or FakeLLM(script=plan_for)
     gw = Gateway(cfg, llm, memory, clock, channels,
-                 ext_opts={"travel": {"llm": planner, "sources": sources}, "invites": {"llm": planner, "sources": sources}})
+                 ext_opts={"travel": {"llm": planner, "sources": sources}, "invites": {"llm": planner, "sources": sources},
+                           "coding": {"box": partial(FakeBox, home=Path(tmp) / "boxes")}})
     for ch in channels.values():
         ch.gateway = gw
     return gw, llm, memory, clock, channels

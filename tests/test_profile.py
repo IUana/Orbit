@@ -23,12 +23,12 @@ def test_profile_crud_commands_and_guard(tmp_path):
     r1 = asyncio.run(gw.command("/profile add p 身份：城市规划方向研究生"))
     assert "user_profile 第 1 条" in r1
     r2 = asyncio.run(gw.command("/profile add f 推进 Personal Agent 联调"))
-    assert "current_focus 第 1 条" in r2
+    assert "已加进重点清单" in r2                                   # 近期重心是一份清单（D100）
     assert not is_profile_empty(memory.store)
 
     shown = asyncio.run(gw.command("/profile show"))
     assert "1. 身份：城市规划方向研究生（2026-10-25）" in shown
-    assert "1. 推进 Personal Agent 联调（2026-10-25）" in shown
+    assert "1. 主线：[1] 推进 Personal Agent 联调（2026-10-25 起）" in shown
 
     # 按行号原地替换
     r_edit = asyncio.run(gw.command("/profile edit p 1 偏好：结论先行，中文交流保留英文术语"))
@@ -45,8 +45,11 @@ def test_profile_crud_commands_and_guard(tmp_path):
     assert "安全策略拦截" in r_work
 
     # 按行号删除与 clear 严格校验完整块名
-    r_rm = asyncio.run(gw.command("/profile rm f 1"))
-    assert "已删除 current_focus 第 1 条" in r_rm
+    asyncio.run(gw.command("/profile add p 常用编辑器是 VS Code"))
+    r_rm = asyncio.run(gw.command("/profile rm p 2"))
+    assert "已删除 user_profile 第 2 条" in r_rm and "VS Code" not in memory.store.block("user_profile")["value"]
+    assert "/重点 完成" in asyncio.run(gw.command("/profile rm f 1"))
+    asyncio.run(gw.command("/重点 完成 1"))
     assert memory.store.block("current_focus")["value"] == ""
 
     r_clear_short = asyncio.run(gw.command("/profile clear p"))
@@ -140,7 +143,7 @@ def test_profile_import_seed_preview_apply_and_security(tmp_path):
     seed_path.write_text("## current_focus\n- 切换到 W4 Vault 与掌握度\n", encoding="utf-8")
     applied = asyncio.run(gw.command("/profile import --reset --apply"))
     assert "已从" in applied
-    assert memory.store.block("current_focus")["value"].startswith("切换到 W4 Vault 与掌握度")
+    assert memory.store.block("current_focus")["value"] == "主线：[2] 切换到 W4 Vault 与掌握度（2026-10-25 起）"
     assert "W2" not in memory.store.block("current_focus")["value"]
 
     # 越界路径必须拒绝

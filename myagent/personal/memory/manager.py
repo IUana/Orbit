@@ -66,7 +66,7 @@ class MemoryManager:
         self.last_lead: str | None = None          # 最近一句话以哪边为主：study / life / both / None
         self.not_memory: set[str] = set()          # 用了这些工具的那一轮不做抽取（账目不是记忆，不变量 11），扩展登记时往里加
         self.ext = None                            # 扩展宿主，Gateway 挂上来；评测里没有，召回和抽取就只管记忆本身
-        self.watch = None                          # rule_watch.Watch，Gateway 挂上来：抽取事实时顺便认纠正（D89）
+        self.watchers = []                         # Gateway 挂上来：抽取事实时顺便认纠正（D89 rule_watch.Watch）和改了主意（D100 follow.Follow）
         for label, value, limit, desc in DEFAULT_BLOCKS:
             store.ensure_block(label, value, limit, desc)
 
@@ -190,7 +190,7 @@ class MemoryManager:
                                         user_turns=turns, context=context, source=source_of(session, cursor, stop),
                                         mode=self.mode,
                                         space=space if since is not None and cursor >= since else None,
-                                        watch=self.watch, session=session)
+                                        watchers=self.watchers, session=session)
             self.bump_importance(stats["importance"])
             await self._tell("said", turns, f"session:{session.path.name}", space or lead)
         self.store.kv_set(key, end)  # 游标最后才推进：抽取中途失败，下次会重做这一段

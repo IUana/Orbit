@@ -14,9 +14,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ...llm import parse_json
+from ...tools import ToolError
 from ...personal.cards import button, card
-from ...personal.dates import day_named
+from ...personal.dates import NUMBER, day_named, number
 from ...personal.goals import live_goals
+from ...personal.places import Place
 from ...personal.tasks import create_task, get_task, list_tasks, set_status
 from . import placeholders
 from ...personal.vault import parse_frontmatter
@@ -42,26 +44,15 @@ PATH_PROMPT = """你是学习路径规划助手。用户用 <goal> 说了想学�
 只输出 JSON：{"topic": "...", "outcome": "...", "steps": [{"name": "...", "focus": "...", "requires": ["..."]}], "dropped": ["..."]}"""
 
 # ---------------- 期限（D77 ①：代码解析，不交给模型） ----------------
-_CN = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
-_NUM = r"(\d{1,3}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
 _NOT = r"(?<![每第前近上过了\d一二两三四五六七八九十])"
 _PAST = r"(?!\s*了)"                                                       # “学两周了”是已经过去的时间
 _PER_DAY = r"(?!\s*(?:学|花|抽)?\s*(?:\d|[一二两三四五六七八九十半])+\s*(?:个)?\s*(?:小时|分钟|h|H|节|道))"     # “一天两小时”说的是每天的量
 _DONE = r"(?:学完|学会|搞定|搞懂|弄懂|弄完|看完|掌握|速成|过一遍)"
-_DAYS = re.compile(_NOT + _NUM + r"\s*(?:天|日)(?!前)" + _PAST + _PER_DAY)
-_WEEKS = re.compile(_NOT + _NUM + r"\s*(?:个)?\s*(?:周|星期|礼拜)" + _PAST)
-_MONTHS = re.compile(_NOT + _NUM + r"\s*个月" + _PAST)
+_DAYS = re.compile(_NOT + NUMBER + r"\s*(?:天|日)(?!前)" + _PAST + _PER_DAY)
+_WEEKS = re.compile(_NOT + NUMBER + r"\s*(?:个)?\s*(?:周|星期|礼拜)" + _PAST)
+_MONTHS = re.compile(_NOT + NUMBER + r"\s*个月" + _PAST)
 _WEEK = re.compile(r"(下|这|本)个?(?:周|星期|礼拜)(前|之前)?")
 _NEAR = re.compile(r"(今天|今晚|明天|后天)(?=(?:之|以)?[内前]|.{0,16}?" + _DONE + ")")
-
-
-def _num(s: str) -> int:
-    if s.isdigit():
-        return int(s)
-    if "十" in s:
-        a, b = s.split("十")
-        return (_CN[a] if a else 1) * 10 + (_CN[b] if b else 0)
-    return _CN[s]
 
 
 # “一天学完，但不是今天学”：一天是用量，不是期限（D77 ⑨）
@@ -83,7 +74,7 @@ def parse_schedule(text: str, now: datetime, *, no_deadline: bool = False) -> tu
         start = today + timedelta(days=near) if near is not None else day_named(begin.group(1), today) or start
         s = s[:begin.start()] + " " + s[begin.end():]
     n = next((v for rx, unit in ((_DAYS, 1), (_WEEKS, 7), (_MONTHS, 30))
-              if (m := rx.search(s)) and (v := _num(m.group(1)) * unit) > 0), None) or (1 if re.search(_NOT + "半天", s) else None)
+              if (m := rx.search(s)) and (v := number(m.group(1)) * unit) > 0), None) or (1 if re.search(_NOT + "半天", s) else None)
     end = day_named(s, today)
     if end is None and not begin and _LATER.search(s):
         no_deadline = True
@@ -397,7 +388,7 @@ def describe_commit(res: dict) -> str:
     if res["proposed_edges"]:
         parts.append(f"{res['proposed_edges']} 条落在你改过的笔记上，只作提议、没有写入。")
     if res.get("room") and not res.get("deadline"):
-        parts.append(f"没有设期限。想学的那天说一句“今天学完 {res['goal']}”，我再按那天排。")
+        parts.append(f"没有设期限，早报也先不拿它催。想学的那天说一句“今天学完 {res['goal']}”，我再按那天排。")
     elif res.get("next"):
         parts.append(f"现在就可以开始：说“给我讲讲「{res['next']}」”，讲完发 `/测验 {res['next']}`。")
     return "".join(parts)
@@ -428,6 +419,15 @@ def step_focus(store, spot_id: str) -> str:
 
 def active_paths(store) -> list[dict]:
     return [t for t in list_tasks(store, statuses=("active",)) if t["kind"] == "path"]
+
+
+_WHENEVER = re.compile(r"(?:想学|有空|有时间)(?:的)?(?:时候|时)?(?:我)?再|(?:以后|之后|到时候)再|改天|不固定(?:日子|时间)")
+
+
+def on_hold(store, clock, task: dict) -> bool:
+    """用户说的是“想学的时候再学”，而且定下来之后一步都没练过：早报不拿它催（D100）。从他当时那句话现算，以前存的路径也认。"""
+    said = str((task.get("constraints") or {}).get("request") or "")
+    return bool(_WHENEVER.search(said)) and not any((s["last_review"] or 0) >= task["created_at"] for s in path_states(store, clock, task))
 
 
 def next_steps(store, clock) -> list[tuple[dict, dict]]:
@@ -481,3 +481,22 @@ def format_paths(store, clock, task_id: str = "") -> str:
         if not states:         # D77 之前存下的空路径
             out.append("这条路径没有步骤，重新规划一次：/路径 <想学的主题>；不要了发 /task close " + t["id"])
     return "\n".join(out)
+
+
+# ---------------- 改了主意，跟着停（D100） ----------------
+def running(store, clock) -> list[Place]:
+    """进行中的路径。只能暂停：里面的步骤不替用户改。"""
+    def pause(task_id):
+        set_status(store, clock, task_id, "paused")
+        return {"path": task_id}
+    return [Place(f"task:{t['id']}", "学习路径", t["goal"], "、".join([t["goal"], *(s["title"] for s in path_states(store, clock, t)[:12])]),
+                  lambda _why, i=t["id"]: pause(i), stop_word="暂停") for t in active_paths(store)]
+
+
+def restore(store, clock, data: dict) -> bool:
+    if "path" not in data:
+        return False
+    if find_path(store, get_task(store, data["path"])["goal"], exact=True):
+        raise ToolError("后来又建了一条同名的，没有动")
+    set_status(store, clock, data["path"], "active")
+    return True

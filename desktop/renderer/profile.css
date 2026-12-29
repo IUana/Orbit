@@ -65,6 +65,28 @@
 .pf-mark text { fill: var(--scene-ink); font-size: 13px; } .pf-mark .t { fill: var(--scene-muted); font-size: 12.5px; }
 
 /* 一段话的画像 */
+/* 重点清单（D100） */
+.pf-focus { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 6px 40px; padding-bottom: 28px; margin-bottom: 30px; border-bottom: 1px solid var(--line); }
+.pf-level { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; }
+.pf-level + .pf-level { margin-top: 10px; }
+#profile-body .pf-level h4 { padding-top: 8px; font-weight: 400; color: var(--muted); }
+#profile-body .pf-level p { padding: 9px 0 0 12px; }
+.pf-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; width: 100%; border: 0; background: none; border-radius: 10px; padding: 6px 12px; text-align: left; font-size: 14.5px; line-height: 1.7; color: var(--text); overflow-wrap: anywhere; }
+.pf-item:hover, .pf-item.on { background: var(--side); }
+.pf-item small { font-size: 13px; color: var(--muted); } .pf-item small.over { color: var(--alert); }
+.pf-item.main span { font-size: 21px; line-height: 1.5; } .pf-item.parked span { color: var(--muted); }
+.pf-focus .pf-margin { margin-top: 0; }
+.pf-until { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--muted); white-space: nowrap; }
+.pf-until input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; color-scheme: light dark; }
+.pf-foot { grid-column: 1 / -1; } .pf-foot .pf-link { font-size: 13px; margin-left: 8px; }
+#profile-body .pf-note { margin-top: 12px; color: var(--muted); } #profile-body .pf-note.bad { color: var(--alert); } .pf-note .pf-link { font-size: 13px; }
+.pf-changes { grid-column: 1 / -1; display: grid; gap: 10px; margin-bottom: 18px; }
+.pf-change.open { background: var(--alert-soft); border-radius: 12px; padding: 14px 18px; }
+#profile-body .pf-change ul { margin: 8px 0 12px; } .pf-change li + li { margin-top: 6px; }
+.pf-change label { display: flex; gap: 9px; align-items: baseline; } .pf-change input { width: auto; flex: none; accent-color: var(--accent); } .pf-change span, .pf-change p { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.6; font-size: 14px; }
+.pf-change summary { cursor: pointer; color: var(--muted); } .pf-change .pf-link { font-size: 13px; }
+.pf-start { margin-bottom: 32px; } #profile-body .pf-start ul { margin: 10px 0; } #profile-body .pf-start li { margin-top: 5px; line-height: 1.6; overflow-wrap: anywhere; }
+
 .pf-portrait { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 40px; padding-bottom: 32px; }
 #profile-body .pf-prose p { font-size: 18.5px; line-height: 2.05; text-wrap: pretty; overflow-wrap: anywhere; }
 #profile-body .pf-prose p + p { margin-top: 6px; }

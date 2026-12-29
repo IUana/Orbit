@@ -8,7 +8,7 @@ import pytest
 from helpers import (FakeLLM, Router, call, make_gateway, make_memory, plan_candidates, profile_overview,
                      safe_write_vault_file, say, select_daily_plan)
 from myagent.extensions.learning import goal as learning
-from myagent.personal import goals
+from myagent.personal import focus, goals
 from myagent.extensions.learning import kb, paths, placeholders, quiz
 from myagent.extensions.learning.index import scan_vault
 from myagent.extensions.learning.mastery import record_mastery_event, select_review_questions
@@ -107,6 +107,17 @@ def test_later_keeps_the_amount_but_sets_no_deadline(tmp_path):
     assert [a["value"]["action"] for a in p["card"]["elements"][1]["actions"]] == ["accept", "discard"]
     res = paths.commit_path(None, store, clock, p["preview_id"])
     assert "没有设期限" in paths.describe_commit(res) and goals.live_goals(store, "learning") == []
+    # D100：他说了“想学的时候再学”，早报就不拿它催；放进清单、或者开始练了，才排进来
+    shown = lambda: [c["title"] for c in plan_candidates(store, clock) if c["kind"] == "path_step"]
+    assert shown() == []
+    focus.change(store, clock, text="学 Redis", level="side")
+    assert len(shown()) == 1
+    focus.undo(store, clock)
+    assert shown() == []
+    clock.advance(days=1)
+    with store.db:
+        store.db.execute("UPDATE spots SET last_review = ? WHERE id = ?", (clock.time(), _sid(store, NAMES[0])))
+    assert len(shown()) == 1
 
 
 def test_retry_in_one_turn_sends_one_card_and_reconfirm_replaces(tmp_path):

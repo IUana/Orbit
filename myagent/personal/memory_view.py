@@ -191,7 +191,8 @@ def overview(store, *, tab: str = "facts", space: str | None = None, q: str = ""
         prop = get_pending_dream(store)
         out["dream"] = {"id": prop["id"], "date": prop.get("date"), "ops": [
             {"n": i, "op": op["op"], "block": BLOCK_LABELS.get(op["block"], op["block"]), "text": op.get("text"),
-             "old_text": op.get("old_text"), "reason": op.get("reason")} for i, op in enumerate(prop["ops"], 1)]} if prop else None
+             "old_text": op.get("old_text"), "reason": op.get("reason")} for i, op in enumerate(prop["ops"], 1)],
+            "left_out": [{**x, "block": BLOCK_LABELS.get(x["block"], x["block"])} for x in prop.get("left_out") or []]} if prop else None
         out["denials"] = [{"memory_id": d["memory_id"], "text": d["text"], "created_at": d["created_at"], "hits": d["hits"]}
                           for d in list_denials(store)]
     return out

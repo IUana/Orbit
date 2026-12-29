@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from ..agent import Agent
 from ..session import Session
+from . import focus, follow
 from . import goals as goals_mod
 from .clock import fmt_time
 from .daily.brief import compose_morning
@@ -85,10 +86,14 @@ class Jobs:
                "resend": self.resend, "metrics_weekly": self.metrics_snapshot}
         if fn := own.get(job.handler) or self.gw.ext.job(job.id):
             await done(fn())
+        elif (held := focus.hold(self.store, self.clock, f"job:{job.id}", job.name))[0] and job.kind != "once":
+            # 主线到日子了、还没说接下来做什么：跟着它的周期任务先停着，晚间和第二天早报都会说（D100）
+            log.info("定时任务 %s（%s）先停一次：%s", job.name, job.id, held[1])
+            self.gw.reminders.finish(self.gw.reminders.begin(job, self.clock.time()), job, "skipped")
         elif job.handler == "reminder":   # 用户提醒：代码原样发送，不调模型（D56）
-            await self.gw.delivery.user_job(job, f"⏰ 提醒：{job.prompt}")
+            await self.gw.delivery.user_job(job, f"⏰ 提醒：{job.prompt}" + (f"\n{more}" if (more := follow.note(self.store, job)) else ""))
         else:
-            await self._run_agent(job, sp)
+            await self._run_agent(job, sp, "\n".join(filter(None, (held[1], follow.note(self.store, job)))))
 
     async def nightly(self):
         if not self.gw.busy() and self.gw.needs_reset(self.gw.main_agent().session, ahead=timedelta(hours=1)):
@@ -99,6 +104,7 @@ class Jobs:
         await self.urgent()
         await self._tell_stopped_extensions()
         self.gw.redo_archives()
+        self.gw.follow.wake()                        # 上次没查成的连带检查
 
     async def _ask(self, job_id: str, prompt: str, sp=None) -> str:
         """隔离会话里跑一轮只读 agent，返回它要说的话；没话说就是空串。"""
@@ -117,11 +123,15 @@ class Jobs:
                 sp.set_attr("events", [start, len(session.events)])
         return "" if out == "NO_REPLY" or out.endswith("\nNO_REPLY") else out
 
-    async def _run_agent(self, job: Job, sp=None):
-        """用户用自然语言定的任务。"""
+    def lasting(self) -> list[tuple[str, str]]:
+        """用户定的、一直在重复的任务：[(在重点清单里怎么认它, 名字)]。"""
+        return [(f"job:{j.id}", j.name) for j in self.gw.scheduler.jobs.values() if not j.builtin and j.enabled and j.kind != "once"]
+
+    async def _run_agent(self, job: Job, sp=None, about: str = ""):
+        """用户用自然语言定的任务。about：它是为已经放下的事定的，要告诉它别再催。"""
         rid = self.gw.reminders.begin(job, self.clock.time())
         try:
-            out = await self._ask(job.id, f"{job.prompt}\n\n<last_result>\n{job.last_result or '（无）'}\n</last_result>", sp)
+            out = await self._ask(job.id, f"{job.prompt}\n\n" + (f"<now>\n{about}\n</now>\n\n" if about else "") + f"<last_result>\n{job.last_result or '（无）'}\n</last_result>", sp)
         except Exception as e:
             log.exception("job %s failed", job.id)
             # 用户定的任务不能因为模型欠费 / 出错就消失：退回发送任务原文（D56 ②）
@@ -178,14 +188,14 @@ class Jobs:
         return got[0] if got else {"events": [], "free_hours": DAY_FREE_HOURS, "max_block_hours": DAY_FREE_HOURS}
 
     def _morning_own(self) -> list:
-        """底座自己的两段：目标框架攒下的周报、没送达的提醒。"""
+        """底座自己的三段：目标框架攒下的周报、主线到期停着的任务、没送达的提醒。"""
         store = self.store
 
         def digests():
             rows = goals_mod.pending_digests(store)
             return Section("\n\n".join(r["digest"] for r in rows),
                            sent=lambda: goals_mod.mark_digests(store, self.clock, [r["id"] for r in rows])) if rows else None
-        return [(40, digests), (1000, lambda: Section(sent=self.gw.delivery.report_missed))]
+        return [(40, digests), (55, lambda: focus.morning(store, self.clock, self.lasting())), (1000, lambda: Section(sent=self.gw.delivery.report_missed))]
 
     async def _brief(self, kind: str, compose, deliver: bool) -> dict | None:
         with self.gw.tracer.span("brief", kind, attrs={"deliver": deliver}):
@@ -216,7 +226,8 @@ class Jobs:
 
     async def evening(self, *, deliver: bool = True) -> dict | None:
         async def compose():
-            msg = await compose_evening(self.gw.ext, self.store, self.gw.llm, self.clock, look=self.look("evening") if deliver else None)
+            own = [(80, lambda: focus.evening(self.store, self.clock, self.lasting())), (81, self.gw.follow.evening)]
+            msg = await compose_evening(self.gw.ext, self.store, self.gw.llm, self.clock, own=own, look=self.look("evening") if deliver else None)
             # 本机渠道一张卡只能点一次，晚间这张按钮多的就只发文字
             return {**msg, "card": None} if getattr(self.gw.push_channel(), "one_click_cards", False) else msg
         return await self._brief("evening", compose, deliver)
@@ -228,6 +239,7 @@ class Jobs:
             log.exception("catch_up failed on startup")
         await self._tell_stopped_extensions()
         self.gw.redo_archives()
+        self.gw.follow.wake()
         try:   # 周一凌晨电脑没开也不丢快照：上一周的文件不存在就补写
             self.metrics_snapshot()
         except Exception:

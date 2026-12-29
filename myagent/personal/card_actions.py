@@ -3,7 +3,7 @@
 每个函数收 (gw, value)，value 是按钮带的数据，action 说点了哪个；返回结果，text 是给用户看的一句话，草稿不在了返回 None。
 扩展的卡片由扩展登记，规矩一样。网关的 on_card_action 先查这张表、再问扩展。
 """
-from . import goals, rule_tidy, rule_watch, rules, suggest
+from . import focus, focus_actions, follow, goals, rule_tidy, rule_watch, rules, suggest
 from .channels import Inbound
 from .config_actions import shown_value
 from .memory import decisions
@@ -114,7 +114,9 @@ def resume(gw, value):
 
 
 CARDS = {**{f.__name__: f for f in (vault_preview, config_undo, suggestion, goal_preview, decision_preview, dream_proposal, approval, mail, resume)}, "rule_card": rules.on_card,
-         "rule_talk": rule_watch.on_talk, "rule_ask": rule_watch.on_ask, "rule_tidy": rule_tidy.on_card}
+         "rule_talk": rule_watch.on_talk, "rule_ask": rule_watch.on_ask, "rule_tidy": rule_tidy.on_card,
+         "focus_undo": focus.on_undo, "focus_ask": focus.on_ask, "focus_tidy": focus_actions.on_tidy, "follow": follow.on_card}
+WAIT = {"dream_proposal", "approval", "mail", "resume", "focus_undo", "focus_ask", "focus_tidy", "follow"}       # 结果要办完才知道
 TOASTS = {"accept": "好的", "dismiss": "这几天不再提", "undo": "已撤销", "off": "好，不记了", "move": "选一种场合", "to": "改好了",
           "swap": "换好了", "drop": "好，没有记",
           "reword": "想改成什么样，直接告诉我", "keep": "好，留着", "stop": "好，不要了", "yes": "记住了", "no": "好，只算当时", "bring": "在搬了", "leave": "好，先不搬"}
@@ -122,7 +124,7 @@ TOASTS = {"accept": "好的", "dismiss": "这几天不再提", "undo": "已撤�
 
 def toast(gw, kind: str, action: str) -> str | None:
     """点下去马上能说的一句（飞书三秒内要回应）。空串 = 要等结果，办完再补一句；None = 没人认识这种卡片。"""
-    if kind in CARDS and kind not in ("dream_proposal", "approval", "mail", "resume"):
+    if kind in CARDS and kind not in WAIT:
         return TOASTS.get(action, "已处理")
     return gw.ext.toast(kind, action) or ("" if kind in CARDS or gw.ext.card(kind) else None)
 

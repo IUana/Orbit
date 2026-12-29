@@ -11,6 +11,7 @@ import re
 import uuid
 
 from ...llm import parse_json
+from .. import focus
 from ..profile import PROFILE_BLOCKS, ensure_dated, split_lines
 from .write_filter import describe_reason, log_blocked
 
@@ -42,7 +43,8 @@ life_profile 只放日常办事时用得上的：
 2. 已有等价条目不要重复 add；一次性的闲聊、临时报错、密钥/Token/密码、公司内部信息严禁写入。
 3. proactive_prefs 尽量写成“关注主题：… / 屏蔽主题：… / 早报偏好：… / 打扰节奏：…”格式。
 4. user_profile 里只和一边有关的条目，可以挪到 study_profile 或 life_profile：同时给一条 remove 和一条 add，内容不变。
-5. 如果当前画像已经足够准确，输出 {{"ops": []}}。
+5. 块名后面的括号里是（已用/上限）字数。放不下的 add 不会生效：快满的块，先用 remove、replace 去掉过时的、说重复的，腾出地方再 add。
+6. 如果当前画像已经足够准确，输出 {{"ops": []}}。
 
 只输出 JSON：
 {{"ops": [{{"block": "user_profile", "op": "add", "text": "...", "reason": "...", "evidence": [12]}}]}}"""
@@ -90,10 +92,15 @@ def collect_trusted_memories(
     return combined
 
 
+def _blocks(store) -> list[str]:
+    """归并哪几块。近期重心有了清单之后由清单生成（D100），这里不管。"""
+    return [b for b in PROFILE_BLOCKS if b != focus.BLOCK or not focus.started(store)]
+
+
 def _render_current_blocks(store) -> tuple[str, dict[str, list[str]]]:
     parts: list[str] = []
     lines_map: dict[str, list[str]] = {}
-    for label in PROFILE_BLOCKS:
+    for label in _blocks(store):
         b = store.block(label)
         val = b["value"] if b else ""
         lines = split_lines(val)
@@ -149,18 +156,19 @@ def _validate_ops(
     lines_map: dict[str, list[str]],
     valid_evidence_ids: set[int],
     today_str: str,
-) -> list[dict]:
-    """代码层严格校验：证据真实性、黑名单硬拦截、行号合法性、防冲突与字符上限。"""
+) -> tuple[list[dict], list[dict]]:
+    """代码层严格校验：证据真实性、黑名单硬拦截、行号合法性、防冲突与字符上限。返回（能用的，放不下的）。"""
     accepted: list[dict] = []
+    left_out: list[dict] = []
     touched_lines: set[tuple[str, int]] = set()
     existing_norm = {blk: {_norm_content(x) for x in lns} for blk, lns in lines_map.items()}
 
-    for raw in (raw_ops or [])[:8]:
-        if not isinstance(raw, dict):
-            continue
+    # 先删、再改、最后加：模型把要加的写在前面，也用得上删出来的地方
+    first = {"remove": 0, "replace": 1}
+    for raw in sorted([x for x in (raw_ops or [])[:8] if isinstance(x, dict)], key=lambda x: first.get(str(x.get("op") or "").strip().lower(), 2)):
         blk = str(raw.get("block") or "").strip()
         op = str(raw.get("op") or "").strip().lower()
-        if blk not in PROFILE_BLOCKS or op not in ("add", "replace", "remove"):
+        if blk not in lines_map or op not in ("add", "replace", "remove"):
             continue
         ev_raw = raw.get("evidence")
         if not isinstance(ev_raw, list):
@@ -198,11 +206,12 @@ def _validate_ops(
             if op == "add":
                 existing_norm[blk].add(_norm_content(text))
 
-        # 预演是否超过字符上限：单条超限直接丢弃，不连累同批其余合法提议
+        # 预演是否超过字符上限：放不下的单独列出来给用户看（以前是悄悄丢掉），不连累同批其余合法提议
         trial_ops = accepted + [item]
         simulated = _apply_ops_to_lines(lines_map, trial_ops, today_str)
         b_info = store.block(blk)
         if b_info and len(simulated.get(blk, "")) > b_info["limit_chars"]:
+            left_out.append({"block": blk, "text": item["text"], "used": f"{len(b_info['value'])}/{b_info['limit_chars']}"})
             continue
 
         if "line" in item:
@@ -210,7 +219,7 @@ def _validate_ops(
         accepted.append(item)
         if len(accepted) >= 5:
             break
-    return accepted
+    return accepted, left_out
 
 
 async def generate_dream_proposal(
@@ -238,7 +247,7 @@ async def generate_dream_proposal(
     raw = await llm.complete([{"role": "user", "content": prompt}], json_mode=True)
     data = parse_json(raw)
     valid_ids = {m["id"] for m in trusted}
-    ops = _validate_ops(store, data.get("ops", []), lines_map=lines_map, valid_evidence_ids=valid_ids, today_str=today_str)
+    ops, left_out = _validate_ops(store, data.get("ops", []), lines_map=lines_map, valid_evidence_ids=valid_ids, today_str=today_str)
     if embedder is not None and ops:
         # D74 ⑥：和用户否认过的推断相似的画像条目不进提案（不调模型，只比向量）
         from . import denials
@@ -248,7 +257,7 @@ async def generate_dream_proposal(
 
     max_id = max(m["id"] for m in trusted)
     store.kv_set(_CURSOR_KEY, max_id)
-    if not ops:
+    if not ops and not left_out:
         return None
 
     pid = f"drm-{uuid.uuid4().hex[:8]}"
@@ -258,6 +267,7 @@ async def generate_dream_proposal(
         "created_at": clock.time(),
         "date": today_str,
         "ops": ops,
+        "left_out": left_out,
         "max_mem_id": max_id,
     }
     store.kv_set(f"dream_proposal:{pid}", proposal)
@@ -278,6 +288,11 @@ def get_pending_dream(store) -> dict | None:
 def format_dream_proposal(proposal: dict, *, compact: bool = False) -> str:
     """渲染提案摘要：compact=True 用于早报末尾搭便车展示，False 用于 /dream 详细预览。"""
     ops = proposal.get("ops") or []
+    full = [f"- [{x['block']}，{x['used']} 字] {x['text'][:80]}" for x in proposal.get("left_out") or []]
+    if full:
+        full = ["放不下、没写进去的（先到记忆页删几句旧的，再发 `/dream run`）：", *full]
+    if not ops:
+        return "\n".join(["**🌙 画像满了，有新的内容写不进去**", *full])
     if compact:
         lines = [f"**🌙 夜间画像整理提议（{len(ops)} 条，id=`{proposal['id']}`）**"]
         for i, op in enumerate(ops, 1):
@@ -289,7 +304,7 @@ def format_dream_proposal(proposal: dict, *, compact: bool = False) -> str:
             else:
                 lines.append(f"{i}. [删 {op['block']}#{op['line']}] {op.get('old_text', '')[:40]}（依据 {ev}）")
         lines.append("发 `/dream accept`（或 `/dream accept 1,2`）采纳，`/dream discard` 忽略。")
-        return "\n".join(lines)
+        return "\n".join(lines + full)
 
     lines = [f"【画像归并提议 · `{proposal['id']}` · {proposal.get('date', '')}】"]
     for i, op in enumerate(ops, 1):
@@ -306,6 +321,7 @@ def format_dream_proposal(proposal: dict, *, compact: bool = False) -> str:
                 f"{i}. [删除 {op['block']} 第 {op['line']} 行] {op.get('old_text', '')}\n"
                 f"   原因：{op['reason']}（依据：{ev}）"
             )
+    lines += full
     lines.append(
         "\n操作：`/dream accept` 全部采纳 · `/dream accept 1,3` 按序号部分采纳 · `/dream discard` 忽略"
     )
@@ -337,6 +353,7 @@ def apply_dream_proposal(
         chosen = picked
     else:
         chosen = list(all_ops)
+    chosen = [op for op in chosen if op["block"] in _blocks(store)]       # 出提案之后近期重心改成了清单：那几条不算数了
     if not chosen:
         raise ValueError("未选中任何可应用的提议条目。")
 

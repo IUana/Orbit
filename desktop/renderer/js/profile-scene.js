@@ -30,13 +30,15 @@ export function dayWindow(hour) {
 // 太阳高度 0–1：6 点升起、15 点最高、24 点落到底
 export const altitude = (t) => Math.max(0, Math.sin(((t - 6) / 18) * Math.PI));
 
-// 标签排布：先放想要的那一侧，挤不下换另一侧，都挤不下就不写字（悬停仍能看到）。marks 按重要程度排好
+// 标签排布：先放想要的那一侧，挤不下换另一侧，都挤不下就不写字（悬停仍能看到）。marks 按重要程度排好。
+// 傍晚那段轨道很陡，前一个的下侧和后一个的上侧会落在同一高度，所以连高度一起比；y 是轨道上那个点
+const labelY = (m, side) => (m.y || 0) + (side === 'up' ? -33 : 42);
 export function placeMarks(marks, gap) {
-  const taken = { up: [], down: [] };
+  const taken = [];
   return marks.map((m) => {
     const order = m.side === 'up' ? ['up', 'down'] : ['down', 'up'];
-    const side = order.find((k) => taken[k].every((x) => Math.abs(x - m.x) >= gap)) || null;
-    if (side) taken[side].push(m.x);
+    const side = order.find((k) => taken.every(([x, y]) => Math.abs(x - m.x) >= gap || Math.abs(y - labelY(m, k)) >= 40)) || null;
+    if (side) taken.push([m.x, labelY(m, side)]);
     return { ...m, side };
   });
 }
@@ -79,7 +81,7 @@ export function drawScene(box, day) {
   };
 
   const marks = [];
-  const add = (t, name, side, cls) => { if (t >= now - 0.01 && t <= to) marks.push({ t, x: X(t), name, side, cls }); };
+  const add = (t, name, side, cls) => { if (t >= now - 0.01 && t <= to) marks.push({ t, x: X(t), y: Y(t), name, side, cls }); };
   if (day.slot) add(Math.max(day.slot[0], now), day.slotName, 'up', 'study');
   if (day.quietFrom !== null) add(day.quietFrom, '不主动打扰', 'up', 'quiet');
   for (const r of day.reminders) add(r.t, r.name.length > 7 ? `${r.name.slice(0, 7)}…` : r.name, 'down', 'life');
@@ -137,4 +139,13 @@ export function drawScene(box, day) {
     setTimeout(() => put(now), 1300);              // 窗口在后台时 rAF 不跑，保证最后停对位置
   }
   played = true;
+}
+
+// 重点清单（D100）的日期写法。“2027-01-10”离今天几天；负数是过了
+export const daysTo = (day, today) => Math.round((Date.parse(day) - Date.parse(today)) / 86400000);
+export const short = (day) => `${+day.slice(5, 7)} 月 ${+day.slice(8, 10)} 日`;
+export function whenText(x, today) {
+  if (!x.until) return x.level === 'parked' ? `${short(x.since)} 放下的` : '没定做到哪天';
+  const n = daysTo(x.until, today);
+  return `到 ${short(x.until)}，${n < 0 ? '已经过了' : n === 0 ? '今天是最后一天' : `还有 ${n} 天`}`;
 }

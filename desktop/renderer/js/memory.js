@@ -170,9 +170,11 @@ function meHead(res) {
         h('span', { class: 'pill', text: `${{ add: '新增', replace: '替换', remove: '删除' }[op.op] || op.op} · ${op.block}` }), ' ',
         h('span', { text: op.text || op.old_text || '' }),
         op.reason ? h('div', { class: 'muted small', text: `原因：${op.reason}` }) : null))),
+      res.dream.left_out.length ? h('div', { class: 'muted small' }, '放不下、没写进去的（先删几句旧的，再在对话里发 /dream run）：',
+        h('ul', {}, ...res.dream.left_out.map((x) => h('li', { text: `${x.block}（${x.used} 字）：${x.text}` })))) : null,
       h('div', { class: 'btn-row' },
-        h('button', { class: 'btn primary small', text: '全部采纳', onclick: () => act('dream_accept') }),
-        h('button', { class: 'btn ghost small', text: '忽略', onclick: () => act('dream_discard') }))));
+        res.dream.ops.length ? h('button', { class: 'btn primary small', text: '全部采纳', onclick: () => act('dream_accept') }) : null,
+        h('button', { class: 'btn ghost small', text: res.dream.ops.length ? '忽略' : '知道了', onclick: () => act('dream_discard') }))));
   }
   out.push(h('h4', { class: 'mem-sub', text: '它对你的推断' }));
   if (res.denials.length) {

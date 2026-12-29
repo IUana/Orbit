@@ -60,6 +60,7 @@ def available_modes(embedder) -> list[str]:
 
 async def rank_keys(store, papers: list[dict], mode: str, *, keywords, embedder=None, feedback=None) -> list[str]:
     """按某种排序方式给论文排名，返回 key 列表。画像（current_focus、spots、偏好、来源权重）读当前的库。"""
+    from ...personal import focus
     from ...personal.daily.interests import load_prefs
     from .rank import compute_interest_vector_scores, rank_papers_async
     items = _items(papers)
@@ -67,8 +68,7 @@ async def rank_keys(store, papers: list[dict], mode: str, *, keywords, embedder=
     if mode == "vector":
         if embedder is None:
             raise ValueError("vector 排序需要向量模型")
-        block = store.block("current_focus")
-        vs = await compute_interest_vector_scores(items, embedder=embedder, current_focus=block["value"] if block else "",
+        vs = await compute_interest_vector_scores(items, embedder=embedder, current_focus=focus.active_text(store),
                                                   proactive_prefs=load_prefs(store), feedback_rows=fb)
         return [items[k]["key"] for k in sorted(range(len(items)), key=lambda k: -vs[k])]
     if mode not in POOL_MODES:

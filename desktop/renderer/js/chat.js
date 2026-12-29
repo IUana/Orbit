@@ -295,7 +295,11 @@ function endTurn() {
   else t.status.remove();
   // 回复里的气泡应该在工具折叠行下面：折叠行占的是“正在想”的位置，挪到这一轮第一个气泡之前
   if (fold && t.firstBubble && t.firstBubble.isConnected) list.insertBefore(fold, t.firstBubble);
-  for (const a of [...pendingApprovals]) expireApproval(a);
+  dropApprovals((a) => !a.dataset.aside);          // 后台的活问的还等着，和这一轮无关
+}
+
+function dropApprovals(which = () => true) {
+  for (const a of [...pendingApprovals].filter(which)) expireApproval(a);
   updatePendingBar();
 }
 
@@ -385,7 +389,7 @@ on('relay', (msg) => {
   if (msg.role === 'user') addLive(userBubble(msg.text || '', msg.via));
   else addLive(assistantBubble(msg.text || '', { via: msg.via, error: (msg.text || '').startsWith('[出错了]') }));
 });
-on('bye', () => { sys('网关关闭了连接。', true); endTurn(); setRunning(false); });
+on('bye', () => { sys('网关关闭了连接。', true); endTurn(); dropApprovals(); setRunning(false); });
 on('received', (msg) => busy.received(msg.id));
 on('recovered', (msg) => {              // 重启前发的这句，现在接着处理
   said(msg.text || '');
@@ -393,6 +397,7 @@ on('recovered', (msg) => {              // 重启前发的这句，现在接着�
 });
 on('connection', (st) => {
   if (st.state === 'connected') return;
+  dropApprovals();
   if (running) { endTurn(); setRunning(false); }                    // 网关被直接结束时没有 bye，不收尾就会一直以为任务还在跑
   cards.clear();                       // 卡片的编号只在那条连接里有效；还等着批准的，重新连上时网关会再发
   const { back, kept } = busy.lost(state.features.includes('keeps'));
@@ -422,6 +427,7 @@ on('card', (msg) => {
   const el = h('div', { class: 'card' },
     msg.title ? h('div', { class: 'card-title', text: msg.title }) : null,
     md(msg.text || msg.fallback || ''),
+    msg.local ? parts('card').map((p) => p.render(msg.local)).filter(Boolean) : null,
     buttons.length ? h('div', { class: 'card-actions' }, buttons) : null);
   cards.set(msg.id, { el, chosen: null, live: buttons.length > 0 });
   const anchor = turn?.status;
@@ -440,24 +446,28 @@ const CHOICE = { once: '允许一次', task: '本次任务都允许', deny: '拒
 
 on('approval_request', (msg) => {
   const lines = String(msg.summary || '').split('\n');
-  const detail = lines.slice(1).join('\n').trim();
+  const raw = lines.findIndex((l) => l.startsWith(`${msg.tool} {`));          // 从这行起是原样的参数，收进“详细内容”；前面的说明要直接看得到
+  const notes = lines.slice(1, raw < 0 ? undefined : raw).join('\n').trim();
+  const detail = raw > 0 ? lines.slice(raw).join('\n').trim() : '';
+  const label = { ...CHOICE, ...msg.labels };
   const answer = (choice) => {
     send({ type: 'approval', id: msg.id, choice }).catch((e) => sys(e.message, true));
     el.classList.add('done');
-    el.querySelector('.card-actions').replaceWith(h('div', { class: 'card-done', text: `你选择了「${CHOICE[choice]}」` }));
+    el.querySelector('.card-actions').replaceWith(h('div', { class: 'card-done', text: `你选择了「${label[choice]}」` }));
     pendingApprovals.delete(el);
     updatePendingBar();
   };
-  const el = h('div', { class: 'card approval', dataset: { id: msg.id } },
+  const el = h('div', { class: 'card approval', dataset: { id: msg.id, ...(msg.aside ? { aside: '1' } : {}) } },
     h('div', { class: 'card-title' }, icon('shield', 15), '需要你确认'),
     h('div', { class: 'lead', text: lines[0] || msg.tool }),
+    notes ? h('div', { class: 'notes', text: notes }) : null,
     detail ? h('details', {}, h('summary', { text: '详细内容' }), h('pre', { class: 'summary', text: detail })) : null,
     h('div', { class: 'card-actions' },
-      h('button', { class: 'btn primary', text: CHOICE.once, onclick: () => answer('once') }),
-      msg.allow_task_grant ? h('button', { class: 'btn', text: CHOICE.task, onclick: () => answer('task') }) : null,
-      h('button', { class: 'btn ghost', text: CHOICE.deny, onclick: () => answer('deny') })));
+      h('button', { class: 'btn primary', text: label.once, onclick: () => answer('once') }),
+      msg.allow_task_grant ? h('button', { class: 'btn', text: label.task, onclick: () => answer('task') }) : null,
+      h('button', { class: 'btn ghost', text: label.deny, onclick: () => answer('deny') })));
   pendingApprovals.add(el);
-  if (turn) settleBubble(turn);        // 审批前说的话先定稿：拒绝后的新回复不能写回卡片上面的旧气泡
+  if (turn && !msg.aside) settleBubble(turn);        // 审批前说的话先定稿：拒绝后的新回复不能写回卡片上面的旧气泡
   const anchor = turn?.status;
   if (!viewing && anchor && anchor.isConnected) list.insertBefore(el, anchor);
   else if (!viewing) list.append(el);

@@ -20,8 +20,8 @@ DEFAULT_BLOCKS = [
      "带观察日期；信息变了就用 core_memory_replace 原地改，不要追加互相矛盾的条目。"
      "严禁写入密钥/Token/密码、临时调试状态或公司内部信息。"),
     ("current_focus", "", 1000,
-     "用户眼下在做的事和近期目标，每条带日期。完成或放弃的目标及时删掉。"
-     "严禁写入密钥/Token/密码、临时调试状态或公司内部信息。"),
+     "用户的重点清单：主线、同时在做、先放着，各带日期。先放着的，用户没提就不要主动推。"
+     "由代码生成，要改用 focus_set，不能用 core_memory_* 直接写。"),
     ("proactive_prefs", "", 800,
      "主动推送与推荐偏好（如关注主题、屏蔽主题、早报风格、打扰节奏）。建议按“键：值”分行写，"
      "例如：关注主题：... / 屏蔽主题：... / 早报偏好：... / 打扰节奏：...。"
@@ -62,6 +62,8 @@ def render_core(blocks: list[dict]) -> str:
 
 def make_core_tools(store) -> list[Tool]:
     def check(label, value):
+        if label == "current_focus":
+            raise ToolError("近期重心现在是一份清单（主线 / 同时在做 / 先放着），用 focus_set 改。")
         block = store.block(label)
         if block is None:
             raise ToolError(f"没有名为 {label} 的记忆块。可用: {', '.join(b['label'] for b in store.blocks())}")
@@ -76,8 +78,7 @@ def make_core_tools(store) -> list[Tool]:
             log_blocked(text, reason=blocked, where=f"core_memory_append:{label}", logger=log)
             raise ToolError(f"写入被安全策略拦截（{blocked}：{describe_reason(blocked)}），禁止写入核心记忆。")
         block = store.block(label)
-        value = (block["value"] + "\n" + text).strip() if block else text
-        check(label, value)
+        check(label, value := (block["value"] + "\n" + text).strip() if block else text)
         store.set_block(label, value, actor="agent", op="CORE_APPEND")
         return f"已写入 {label}（{len(value)} 字符）。下一轮对话起生效。"
 

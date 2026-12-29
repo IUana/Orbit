@@ -9,7 +9,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from helpers import SLY, OfflineSources, call, freeze, make_gateway, plan_for
+from helpers import SLY, OfflineSources, call, coded, coding, freeze, make_gateway, plan_for
+from myagent.extensions.coding.jobs import STATES
 from myagent.extensions.travel.trips import active_trips
 from myagent.llm import FakeLLM
 from myagent.personal.channels import FakeChannel, Inbound
@@ -17,7 +18,7 @@ from myagent.personal.memory.db import Db
 from myagent.personal.memory.store import MemoryStore
 from myagent.personal.steps import STEP, Step
 from myagent.personal.unfinished import FRESH, MAX_TRIES, RUNNING, UNFINISHED
-from myagent.session import Session
+from myagent.session import INTERRUPTED, NOT_STARTED, Session
 from myagent.tools import Tool, params
 
 QUIET = {"morning_brief": "off", "evening_checkin": "off"}
@@ -543,13 +544,18 @@ def coding_model(messages):
     last = messages[-1]
     if "coding agent" not in messages[0]["content"]:
         if last["role"] == "tool":
-            return "改好了：" + last["content"].split("改动的文件：")[-1]
-        return {"tool_calls": [call("call_0", "delegate_coding", task="给计数器加一", workspace=str(coding_model.ws))]}
-    done = [c["function"]["name"] for m in messages for c in m.get("tool_calls") or []]
+            return "改好了：" + last["content"].split("改动的文件：")[-1].split("。")[0] if coding_model.where == "pc" else "派出去了"
+        return {"tool_calls": [call("call_0", "delegate_coding", task="给计数器加一", workspace=str(coding_model.ws), where=coding_model.where)]}
+    again = (NOT_STARTED, INTERRUPTED) if coding_model.where == "sandbox" else (NOT_STARTED,)          # 断在一半的：副本里写同样的内容，再写一遍没关系
+    done = [m["tool_calls"][0]["function"]["name"] for m, got in zip(messages, messages[1:]) if m.get("tool_calls") and not got["content"].startswith(again)]
     for step in (call("call_0", "read_file", path="n.txt"), call("call_0", "write_file", path="n.txt", content="1"), call("call_0", "shell", command="echo ok")):
         if step["function"]["name"] not in done:
             return {"tool_calls": [step]}
     return "n.txt 改成了 1"
+
+
+coding_model.where = "pc"               # 直接在电脑上跑的；沙箱里的那条测试自己改
+ON_PC = "不用沙箱，给计数器加一"
 
 
 def test_coding_goes_on_from_where_it_was_cut(tmp_path, monkeypatch):
@@ -561,8 +567,8 @@ def test_coding_goes_on_from_where_it_was_cut(tmp_path, monkeypatch):
     steps = []
     real = tools.make_tools
 
-    def watched(root):
-        out = real(root)
+    def watched(root, hide=()):
+        out = real(root, hide)
         for name in ("write_file", "shell"):
             run = out[name].run
 
@@ -573,12 +579,12 @@ def test_coding_goes_on_from_where_it_was_cut(tmp_path, monkeypatch):
                 return run(**args)
             out[name].run = spy
         return out
-    monkeypatch.setattr("myagent.extensions.coding.make_tools", watched)
+    monkeypatch.setattr("myagent.extensions.coding.direct.make_tools", watched)
     kw = {"ext": {"PA_WORKSPACES": str(ws)}}
     gw, *_ = make_gateway(src, coding_model, channels={"fake": Yes()}, **QUIET, **kw)
     gw.main_agent()
     snaps = Snaps(monkeypatch, gw, src, tmp_path)
-    snaps.run(hear(gw, "给计数器加一"))
+    snaps.run(hear(gw, ON_PC))
     assert gw.channels["fake"].replies == ["改好了：n.txt"] and steps == ["write_file", "shell"]
     asked = set()
     for home in snaps.at:
@@ -618,7 +624,7 @@ def test_coder_is_told_what_changed_while_it_was_away(tmp_path, monkeypatch):
     os.utime(ws / "old.txt", (0, 0))
     kw = {"ext": {"PA_WORKSPACES": str(ws)}}
     gw, llm, *_ = make_gateway(src, lambda m: (freeze(src, tmp_path / "cut") if len(llm.seen) == 3 else None) or coding_model(m), channels={"fake": Yes()}, **QUIET, **kw)
-    asyncio.run(hear(gw, "给计数器加一"))
+    asyncio.run(hear(gw, ON_PC))
     (ws / "n.txt").write_text("用户自己改成了 5", encoding="utf-8")
     gw, llm, _, ch = boot(tmp_path / "cut", coding_model, **kw)
     asyncio.run(settle(gw))
@@ -634,7 +640,7 @@ def test_talked_about_something_else_then_the_coder_goes_on_with_its_own_log(tmp
     (ws / "n.txt").write_text("0", encoding="utf-8")
     kw = {"ext": {"PA_WORKSPACES": str(ws)}}
     gw, llm, *_ = make_gateway(src, lambda m: (freeze(src, tmp_path / "cut") if len(llm.seen) == 3 else None) or coding_model(m), channels={"fake": Yes()}, **QUIET, **kw)
-    asyncio.run(hear(gw, "给计数器加一"))
+    asyncio.run(hear(gw, ON_PC))
     model = lambda m: "晴" if "天气" in str(m[-1]["content"]) else coding_model(m)
     gw, llm, _, ch = boot(tmp_path / "cut", model, later=timedelta(hours=2), **kw)
     asyncio.run(settle(gw))
@@ -646,6 +652,53 @@ def test_talked_about_something_else_then_the_coder_goes_on_with_its_own_log(tmp
     (log,) = (tmp_path / "cut").glob("home/subagents/*.jsonl")
     assert sum("<task>" in str(m.get("content")) for m in Session(log).messages()) == 1           # 接着原来那份日志，没有另起一个
     assert [r.tool for r in ch.asked] == ["shell"]                                              # 派活那一步用户批准过、也点了接着做，不再问；跑命令照问
+
+
+def test_coding_in_the_sandbox_goes_on_without_asking(tmp_path, monkeypatch):
+    """在后台的沙箱里做的，断在哪一步都直接接着做，不用先问：原项目没有动过。同一次派活只有一件，做完的卡片一定送到，要合照样得用户点头。"""
+    src, ws = tmp_path / "src", tmp_path / "src" / "ws"
+    ws.mkdir(parents=True)
+    (ws / "n.txt").write_text("0", encoding="utf-8")
+    coding_model.ws, coding_model.where = ws, "sandbox"
+    counts = []
+
+    async def whole(gw):
+        await hear(gw, "给计数器加一")
+        await coded(gw)
+
+    async def again(gw):                    # 真的网关起来时就是这个次序：先接上重启前的，再叫醒后台的活
+        coding(gw).startup()
+        await settle(gw)
+        await coded(gw)
+    try:
+        gw, *_ = make_gateway(src, coding_model, channels={"fake": Yes()}, **QUIET, ext={"PA_WORKSPACES": str(ws)})
+        gw.main_agent()
+        snaps = Snaps(monkeypatch, gw, src, tmp_path)
+        snaps.run(whole(gw))
+        assert gw.channels["fake"].replies == ["派出去了"] and (ws / "n.txt").read_text(encoding="utf-8") == "0"
+        for home in snaps.at:
+            coding_model.ws = home / "ws"
+            gw, llm, _, ch = boot(home, coding_model, ext={"PA_WORKSPACES": str(home / "ws")})
+            gw.ext.loaded["coding"].setting = lambda key, _get=gw.ext.loaded["coding"].setting: f"{ws};{home / 'ws'}" if key == "PA_WORKSPACES" else _get(key)
+            jobs, db = coding(gw).jobs, gw.memory.store.db
+            sent = bool(jobs.list("ready")) and not db.execute("SELECT 1 FROM card_queue").fetchone()       # 断之前卡片已经发出去了
+            asyncio.run(again(gw))
+            for row in gw.approvals.waiting():
+                gw.recovery.answer(row["id"], True, "fake")
+                asyncio.run(again(gw))
+            assert not [c for c in ch.cards if "接着做" in str(c)], home.name
+            assert (home / "ws" / "n.txt").read_text(encoding="utf-8") == "0", home.name
+            assert sent or len([c for c in ch.cards if "编码结果（编号 1）" in str(c)]) == 1, home.name
+            with db:                                                 # 副本换了地方：账本里记的是原来的路径
+                db.execute("UPDATE coding_jobs SET workspace = ?", (str(home / "ws"),))
+            (job,) = jobs.list(*STATES)
+            assert job["state"] == "ready" and [f["path"] for f in job["result"]["files"]] == ["n.txt"], home.name
+            assert len(list(home.glob("home/subagents/*.jsonl"))) == 1 and not db.execute("SELECT 1 FROM steps").fetchone(), home.name
+            assert "没有提交 git" in asyncio.run(coding(gw).merge(job)) and (home / "ws" / "n.txt").read_text(encoding="utf-8") == "1", home.name
+            counts.append(len([m for m in llm.seen if "coding agent" in m[0]["content"]]))
+        assert len(snaps.at) > 25 and set(counts) >= {0, 1, 2, 3, 4} and max(counts) == 4            # 越往后断，重新问的越少，从来没有多问
+    finally:
+        coding_model.where = "pc"
 
 
 # ---------------- 排行程 ----------------

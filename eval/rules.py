@@ -56,7 +56,7 @@ async def watch_one(bg, workdir: Path, key: str, text: str, want) -> dict:
         clock.advance(minutes=1)
         session.add_message({"role": "user", "content": text}, raw=text)
         await extract_facts(bg, store, gw.memory.retriever, gw.memory.embedder, clock, context=[], source={},
-                            user_turns=[{"text": text, "ts": clock.time()}], watch=gw.memory.watch, session=session)
+                            user_turns=[{"text": text, "ts": clock.time()}], watchers=gw.memory.watchers, session=session)
         hints = rule_watch.hints(store, clock)
         got = "r1" if rule_watch.counts(store) else "h1" if len(hints[0]["seen"]) > 1 else "new" if len(hints) > 1 else None
         return {"id": key, "watch": got == want, "got": got, "want": want, "text": text, "new": [h["text"] for h in hints[1:]],

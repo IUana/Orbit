@@ -9,6 +9,7 @@ from ..session import Session
 from . import commands, goal_view, memory_view, onboarding, trace_view
 from . import history as hist
 from .autonomy import set_permission
+from .follow import focus_view
 from .memory.scope import SPACES
 from .profile_view import overview as profile_overview
 from .settings import CONFIG_FILES, SettingsError
@@ -41,6 +42,27 @@ def tasks(gw, msg):
 def profile(gw, msg):
     """D76 我的画像（只读）：核心画像归底座，学习状态、生活信息由扩展交。"""
     return profile_overview(gw.memory.store, gw.clock, gw.ext.collect("page", "profile"), quiet=gw.cfg.quiet_hours)
+
+
+FOCUS_ACTIONS = {        # 画像页上重点清单的按钮 → 哪个操作、带哪些参数
+    "level": lambda i, arg: ("focus_edit", {"item": i, "level": arg}),
+    "until": lambda i, arg: ("focus_edit", {"item": i, "until": arg or "不限"}),
+    "undo": lambda i, arg: ("focus_undo", {}),
+    "tidy": lambda i, arg: ("focus_tidy", {"on_page": True}),
+    "use": lambda i, arg: ("focus_use", {}),
+    "drop": lambda i, arg: ("focus_drop", {}),
+    "apply": lambda i, arg: ("follow_apply", {"change": i, "only": arg}),
+    "skip": lambda i, arg: ("follow_skip", {"change": i}),
+    "back": lambda i, arg: ("follow_back", {"change": i}),
+}
+
+
+async def focus_action(gw, msg):
+    """重点清单（D100）：手动换档、改日期、撤回、把旧的近期重心理成清单。"""
+    if (action := str(msg.get("action") or "")) not in FOCUS_ACTIONS:
+        raise ValueError(f"不认识的操作：{action}")
+    name, kwargs = FOCUS_ACTIONS[action](msg.get("id"), str(msg.get("arg") or "").strip())
+    return {"type": "focus_result", "text": await gw.actions.call(name, **kwargs), "focus": focus_view(gw.memory.store, gw.clock)}
 
 
 def permission(gw, msg):
@@ -214,7 +236,7 @@ def wizard_profile(gw, msg):
 
 
 PAGES = {
-    "home": home, "tasks_overview": tasks, "profile_overview": profile, "permission_set": permission,
+    "home": home, "tasks_overview": tasks, "profile_overview": profile, "focus_action": focus_action, "permission_set": permission,
     "settings_get": settings_get, "settings_set": settings_set, "config_file_get": file_get, "config_file_set": file_set,
     "history": history, "history_sessions": history_sessions,
     "goals_overview": goals, "goal_detail": goal_detail, "goal_action": goal_action,

@@ -496,6 +496,31 @@ def test_orderly_restart_keeps_the_question_and_the_message(tmp_path):
     assert [r["text"] for r in gw.mail.rows("waiting")] == ["存一下周报"]
 
 
+def test_gateway_stops_its_own_background_work_before_leaving(tmp_path):
+    """后台的事留给 asyncio.run 去取消的话，正好有命令刚要启动时会一直等下去，网关退不掉（12-29：点完“合进来”马上关）。"""
+    gw, *_ = make_gateway(tmp_path, [], **QUIET)
+    ended = []
+
+    async def dropping():
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.05)       # 收尾也要一点时间：等它做完再走
+            ended.append(1)
+
+    async def main():
+        gw.recovery.wait = 0.0
+        gw.scheduler.run_forever = lambda interval=30: asyncio.sleep(3600)
+        task = asyncio.create_task(gw.run_forever())
+        await asyncio.sleep(0.05)
+        gw.spawn(dropping(), "sandbox-drop")
+        await asyncio.sleep(0.01)
+        gw.shutdown()
+        await asyncio.wait_for(task, 5)
+        assert ended == [1] and not gw.background
+    asyncio.run(main())
+
+
 def test_cards_from_before_the_upgrade_do_nothing(tmp_path):
     gw, _, _, ch, done = writing(tmp_path, [SAVE, "等你批准"])
     asyncio.run(say(gw, "存一下周报"))
@@ -584,6 +609,38 @@ def test_without_a_window_it_goes_to_the_phone(tmp_path):
     gw.recovery.wait = 0.0
     asyncio.run(settle(gw))
     assert "周五的安排" in phone.replies[0] and phone.replies[1] == "有组会"
+
+
+def test_a_card_from_the_background_waits_for_somewhere_to_go(tmp_path):
+    """后台的活做完时窗口关着：卡片存着，窗口一开就发，只发一次；没等到窗口网关就没了的，重启后再发。"""
+    card = lambda n: {"header": {"title": {"content": f"第 {n} 件"}}, "elements": [{"tag": "markdown", "content": "做完了"}]}
+    left = lambda gw: gw.memory.store.db.execute("SELECT COUNT(*) FROM card_queue").fetchone()[0]
+
+    async def main():
+        gw, llm, home, task = await boot(tmp_path, [], **QUIET)
+        gw.recovery.bring(card(1), "做完了", "local:7")                                  # 派活的那个窗口早就关了
+        await asyncio.sleep(0.05)
+        assert left(gw) == 1 and gw.recovery.going
+        c = await connect(home, client="tui")
+        await c.send({"type": "ready"})
+        assert (await next_of(c, "card"))["title"] == "第 1 件"
+        await asyncio.sleep(0.05)
+        assert left(gw) == 0 and not gw.recovery.going
+        gw.recovery.bring(card(2), "做完了", "local:7")                                  # 窗口开着：马上就到
+        assert (await next_of(c, "card"))["title"] == "第 2 件"
+        await c.close()
+        await asyncio.sleep(0.05)
+        gw.recovery.bring(card(3), "做完了", "local:7")
+        await shutdown(gw, task)
+        gw, llm, home, task = await boot(tmp_path, [], **QUIET)
+        c = await connect(home, client="tui")
+        await c.send({"type": "ready"})
+        assert (await next_of(c, "card"))["title"] == "第 3 件"
+        await asyncio.sleep(0.05)
+        assert left(gw) == 0
+        await c.close()
+        await shutdown(gw, task)
+    asyncio.run(main())
 
 
 # ---------------- 飞书 ----------------

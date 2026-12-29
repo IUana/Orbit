@@ -2,9 +2,11 @@
 
 候选由扩展交（事件 plan），排好的先后是：
 10 48 小时内的邮件截止日 · 20 学习（目标今天该推进的步骤 → 到期复习 → 学习路径的下一步 → 搁置的疑问）· 60 待读论文 ·
-90 用户写的 current_focus（底座）
+90 同时在做的几件（底座）。主线（15）排在截止日后面，见 plan_candidates
 """
-FOCUS = 90
+from .. import focus, follow
+
+MAIN, FOCUS = 15, 90
 
 
 def plan_capacity(free_info: dict | None) -> int:
@@ -20,19 +22,27 @@ def plan_capacity(free_info: dict | None) -> int:
     return 3
 
 
-def plan_candidates(host, store) -> list[dict]:
-    """全部候选，按优先级排好、去重。早报取前几件；画像页的“先练什么”取第一件学习类的（D76 ⑥），两处用同一个排序。"""
-    picked, seen = [], set()
-    for item in host.flat("plan", own=[(FOCUS, lambda: _focus(store))]):
-        key = (item["kind"], item["ref_id"])
-        if key not in seen:
-            seen.add(key)
-            picked.append(item)
-    return picked
-
-
-def _focus(store) -> list[dict]:
-    block = store.block("current_focus")
-    lines = [line.strip().lstrip("-*• ").strip() for line in (block["value"] if block else "").splitlines()]
-    return [{"kind": "current_focus", "title": t[:80], "detail": "来自当前学习重心（current_focus）", "ref_id": f"focus:{i}"}
-            for i, t in enumerate(lines) if t]
+def plan_candidates(host, store, clock) -> list[dict]:
+    """全部候选，按优先级排好、去重。早报取前几件；画像页的“先练什么”取第一件学习类的（D76 ⑥），两处用同一个排序。
+    照重点清单调整（D100）：为主线做的事提到主线的位置，有它们就不用再写一行光秃秃的主线；为先放着的事服务的不出现。
+    候选可以带 of：它属于哪条路径、哪个目标（"task:编号"），没带就按标题认；带 later 的是用户说过“想做的时候再做”的，清单上没有它就不排。"""
+    own, side = focus.plan(store, clock)
+    of, wait, seen, urgent, main, rest = focus.serving(store), follow.stopping(store), set(), [], [], []
+    for item in host.flat("plan", own=[(MAIN, lambda: own), (FOCUS, lambda: side)]):
+        if (key := (item["kind"], item["ref_id"])) in seen or item in own:
+            continue
+        seen.add(key)
+        if item["kind"] == "deadline":           # 截止日不管清单，一律照提
+            urgent.append(item)
+            continue
+        whose = item.get("of") or f"{item['kind']}:{item['ref_id']}"
+        if whose in wait:                        # 正在问用户要不要停的，先不排
+            continue
+        x = of(whose, item["title"]) if item["kind"] != focus.BLOCK else None
+        if x is None and item.get("later"):
+            continue
+        if x is None or x["level"] == "side":
+            rest.append(item)
+        elif x["level"] == "main":
+            main.append({**item, "detail": f"主线「{x['text']}」· {item['detail']}"})
+    return [*urgent, *(main or own), *rest]

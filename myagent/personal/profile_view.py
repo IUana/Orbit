@@ -1,4 +1,4 @@
-"""桌面端“我的画像”页（D76，第一版只读）：核心画像、谁能看到；学习状态和生活信息由各扩展交（事件 page，D83）。
+"""桌面端“我的画像”页（D76）：重点清单（D100，能改，走 pages.focus_action）、核心画像、谁能看到；学习状态和生活信息由各扩展交（事件 page，D83）。
 
 只读 memory.db：不建表、不写库、不调模型。页面按钮只做跳转，或把一句话填进输入框由用户自己发。
 核心画像的每一行截出开头一句当短语（gist），原文在前端点开看；不让模型润色，免得画像里出现用户没说过的话。
@@ -6,6 +6,7 @@
 """
 import re
 
+from .follow import focus_view
 from .memory.core import SIDE_BLOCKS
 from .memory.scope import GLOBAL, LABEL, SPACES, quota
 from .profile import PROFILE_BLOCKS, split_lines
@@ -75,6 +76,7 @@ def overview(store, clock, pages=(), *, quiet=("23:00", "08:00")) -> dict:
     core = core_lines(store)
     vis = _visibility(store, core)
     vis["rows"] += [row for p in pages for row in p.get("visibility", ())]
-    return {"now": clock.time(), "today": now.date().isoformat(), "hour": round(now.hour + now.minute / 60, 3),
+    return {"now": int(now.timestamp()), "today": now.date().isoformat(), "hour": now.hour + now.minute / 60 + now.second / 3600,
             "quiet": list(quiet), "core": core, "study": None, "life": None, "calendar": False,
+            "focus": focus_view(store, clock),
             **{k: v for p in pages for k, v in p.items() if k != "visibility"}, "visibility": vis}

@@ -24,7 +24,7 @@
 
 - 一个扩展 = `extension.toml`（标题、说明、`requires`、`[commands]`、`[files]` 改了会重新加载这个扩展、`[live_files]` 每次用都重新读；自带的还能写 `official` / `always`、`[settings.环境变量名]`、`[switches]`、`[cli]`、`[names]`，字段说明在 `manifest.py`；没启用时只读它）+ `__init__.py` 的 `register(orbit)`。登记的方法有 `action / tool / command / card / on / job / request / goal_template / occasion / setup_question / channel`（`setup_question` 是首启向导里多问一句，`channel` 登记一个渠道、只限自带扩展：渠道收到的话就当是用户说的），方法和事件的说明就在 `ext.py`（`ExtensionAPI`、`EVENTS`），写法见 `examples/extensions/README.md`。事件只有 `EVENTS` 里那些，确实需要时再加。
 - 网关只经 `gw.ext`（`collect / gather / first / flat / command / card / request / job / page`）向扩展要东西。一个扩展出错只少它那一份；例外是 `guard`：检查出错当作不放行。
-- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 25 邀约 · 30 论文 · 40 目标周报 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 72 邀约 · 90 老没守住的规则 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 见面出发 110 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
+- 顺序由 `order` 定，小的在前。早报：10 目标告警 · 20 日程 · 25 邀约 · 30 论文 · 40 目标周报 · 55 重点清单停了什么 · 60 今日计划 · 70 记账 · 100 其他 · 1000 画像提议和错过的提醒。晚间：10 计划回顾 · 20 论文反馈 · 30–34 学习 · 40–44 复盘和 Skill · 50 学习目标 · 60 判断 · 70 任务 · 72 邀约 · 80 重点清单要问的 · 81 过了日子还在跑的 · 90 老没守住的规则 · 100 其他 · 110 邮件截止日 · 1000 结尾。`urgent`：邮件截止日 10 → 出发 100 → 见面出发 110 → 目标告警 1000，每条是 `{text, source, sent, spare?}`，真的发出去才调 `sent()`。
 - 开关是 `PA_MODULES`（`modules.py`，名字从清单里合并；`learning` 也能关，只有 `life` 带 `always`）。值里只写开着的名字；清单里有 `unlisted` 的是后来才拆出来的功能，关掉时写成 `-名字`，这样老用户的旧设置不会少功能。没设置过 = 只开官方的；用过旧版又没设置过的人，由 `onboarding.keep_old_modules` 在升级后第一次启动时把“全开”写下来。关掉只是工具、命令、页面和早晚报里那一段消失，数据不删。
 - 扩展自己的设置项写在清单的 `[settings.*]` 里，用的时候调 `orbit.setting(键)` 现取，要由代码写回就用 `orbit.save_setting`（只能写自己的键），**底座不要出现它们的键名**（有测试）。开关和改设置都经 `ext.follow` 当场生效：有任务在跑就记着，这轮结束时 `settle` 再换；扩展因此可能随时被卸掉重装，状态放 `orbit.store`，不要只放在内存里。
 - 工具的自动档（`auto=`）、学习 / 生活归属（`space=`）、那一轮不进记忆（`not_memory=`，不抽取事实，整理经历时也跳过）都在登记时给。`autonomy.AUTO_WRITES` 只放底座自己的操作（`tests/test_actions.py` 核对）。
@@ -33,7 +33,7 @@
 ### 底座 `myagent/personal/`
 
 - **网关** `gateway.py`：唯一负责调度和写库的进程。它只管组装、收消息和跑主会话，不超过 1000 行（有测试）；其余在旁边四个模块：`commands.py` 斜杠命令、`card_actions.py` 卡片按钮、`jobs.py` 早晚报和定时任务、`delivery.py` 主动消息和配额。
-  - 卡片按钮的处理函数返回 `{text, tell?}`，由它自己说清结果；结果点下去就知道的，在登记时用 `toasts` 给一句话，渠道不要自己写文案。
+  - 卡片按钮的处理函数返回 `{text, tell?}`，由它自己说清结果；要读写很多文件的写成 async，渠道会等它做完再说结果，窗口先关了也照样做完；结果点下去就知道的，在登记时用 `toasts` 给一句话，渠道不要自己写文案。
   - 确认卡片一律经 `_emit_card` 发（扩展用 `orbit.show_card`）：对话的一轮 / 一条命令里先排队，回复发出后再发。命令触发的卡片发回敲命令的渠道（`_ASKED`），不是上一轮对话的渠道。**不要直接调 `ch.send_card`**，工具返回给模型的话写“会跟在你这条回复后面”。卡片本身用 `cards.py` 拼（`preview / card / button`），不要手写飞书的 JSON；要突出的按钮写 `primary`，桌面端照着画，都不写就都一样。`orbit cmd / ask` 收到 reply 就断开，所以 `cards_before_reply` 的渠道先发卡片。
   - 发不出去（D86）都在 `delivery.py` 处理：第一次失败用 `_pop_here` 在本机弹一次，补发由 `jobs.resend`（每 5 分钟，先问 `reachable()`，连不上就不写也不发）做，**不要在别处另写重试**。欠着的早晚报只从 `owed_briefs()` 取，它管开关和“只补当天”。旧会话的整理经 `memory.archive_later` 记账，没做成的由 `redo_archives` 每小时重做；`episodes.py` 要整段做完才写库，不然重做会重复。
   - 用户中断一律走 `stop_run()`：渠道有 `return_input` 时，没得到回应的插话退回输入框；飞书没有输入框，照旧写进会话日志。运行中到的消息由 `Inbound.if_busy` 决定：`steer`（默认，飞书）插进这一轮、`queue` 排到下一轮、`interrupt` 打断；排队只走 `_hold`，打断是 `_hold(first=True)` + `stop_run(keep_queue=True)`，不要另写一套。
@@ -49,8 +49,13 @@
   - 顺手记的账（用量、缓存、召回日志）用 `db.aside()`，不算动过数据。
   - 时间长的工具用 `orbit.save_step / saved_step` 存自己的进度，只存编号、路径、参数；动过文件的再给 `Tool.resume`，说清断在哪里不能放心接着做。
   - 能不能不问就接着做只看 `Unfinished.safe`；用户点了“接着做”，可能只做了一半的那一步也不直接重做，让模型先查清楚。
+  - 网关关的时候先自己停掉 `gw.background` 里剩下的任务再退，不要留给 `asyncio.run`（正好有命令刚要启动时会卡住退不掉）。
   - 网关关的时候 agent 的 `leaving` 为真：不写“用户中断”，不收尾，留着重启后接。**用户点的停止不能走这条路。**
   - 跟在回复后面的卡片存在表 `card_queue`，发出去才删（`gw.card_sent`）。
+- **后台的长活**（D98 第 2 步，目前只有编码用）：`orbit.run_aside` 起一个和对话各跑各的任务。网关要关（`ext.halt`）、扩展被卸掉时会取消它，**进度要随时存好**；起来以后由扩展自己接着做（`startup`，或者 `register` 时 `orbit.opened` 为真）。
+  - 里面的子 agent 用 `run_coder(…, aside=True)`：不进 `gw.active`，所以 `/stop` 停不到它、进度不往对话里发、不挡扩展重新加载；它在 `steps` 里的行标着 `aside`，一轮对话结束不清，跑完才清（断在“跑完了、还没清”的由扩展调 `orbit.forget_steps`）。
+  - 要送结果用 `orbit.bring(卡片, 文字, to)`，要问用户用 `ask_user(…, to=…)`，`to` 是派活时的 `orbit.asked_from()`：窗口编号每次连上都不一样，由 `recovery.place` 换成现在开着的窗口或手机。后台问的带 `aside`，两个客户端在一轮结束时都不收起它。
+  - `orbit.note` 给主对话补一句“有这回事”。它不算外部内容，**里面不能有文件名、命令输出这些从外面来的话**。
 - **页面请求** `pages.py`：桌面端向底座要的数据和按钮（设置、向导、记忆、目标、轨迹、历史、画像、首页），扩展的页面用 `orbit.request` 登记。页面按钮等同用户敲命令，走同一个 Action，**不要另开写入口**。`home`、`tasks_overview`、`profile_overview` 由各扩展交自己那部分。只读视图在 `memory_view / goal_view / profile_view / trace_view / history`：不写库、不调模型；画像短语只从原文截取（`gist`），不改写；“本轮参考了 N 条记忆”只说参考了，不声称模型用了。
 - **命令即工具** `actions.py`（D57）：可由自然语言触发的操作写成 `Action`，斜杠命令和模型工具都从它生成，不要单独写命令分支或工具。命中率用 `python -m eval.nl_intents`。
 - **记忆** `memory/`：
@@ -60,7 +65,7 @@
   - `facts.py`：事实抽取带 `quote`，在这批用户原话里核对过才存（`source.qv=1`）。`denials.py`：`/memory deny` 否认的归纳，之后同义改写由 `denials.check` 挡掉；新增产出推断的地方也要过它。`store.forget` 是唯一的物理删除，连召回日志里的快照一起抹掉。
   - `episodes.py`（D92）：用到 `after_external` 回复的经历存 `source.tainted`，标不标由 `_outside` 按行号定，拿不准就标；归纳继承它，`/dream` 不用它。**新增把经历、归纳拿给人或模型看的地方，都要带上这句标注**（`Hit.tainted`、`memory_item` 的 `outside`）。
   - `decisions.py`（D73）：决定 = 结论 + 理由 + 前提，和 `memories` 分开。`decision_propose` 的 quote 由 `tool_guard` 核对；用户确认才写库；取代和撤回都不物理删。和独立判断的关系存在 `source.judgment`，经 `judged` 事件问扩展。
-  - `personal/dates.py`：从一句话里认“下周五”“1 月 3 日”，学习路径的期限和邀约共用；模型不换算日期。
+  - `personal/dates.py`：从一句话里认“下周五”“1 月 3 日”，学习路径的期限、邀约和重点清单共用；模型不换算日期。
   - `text.py`：`check_verbatim`（用户原话核对）、`evidence_ok`（外部原文摘录核对）、`flat`。
 - **压缩** `myagent/compaction.py`（内核，D91）：约 11.2 万 token 时触发。压不成只能少压一次，**不能让用户这句话答不了**；空摘要当失败；这一轮用户说的原话由代码抄在摘要后面。改提示词要用 `python -m eval.compaction` 比过再换。
 - **旧对话** `talks.py`（D90）：换会话时带上一段的最后几句（`_last_talk` 钩子，进用户消息、不进 system prompt），只读工具 `chat_history` 翻主会话原文。拿旧对话出来的地方都要绕开 `MemoryManager.unlisted`（不进记忆的那几轮、彻底删除的记忆的原话）；引用过外部内容的回复只在用编号点开时给原文，并返回 `tools.External`。
@@ -68,14 +73,25 @@
   - 场合的固定清单在 `BASE`，扩展用 `orbit.occasion` 加。`chat` 的写进 system prompt 的 `<user_rules>`；带屏蔽词的由代码执行：**新增给用户推荐东西的地方，条目要过 `rules.allowed(store, 场合, 条目)`**，新增写笔记、写早晚报文字的模型调用，提示词后面接 `rules.for_writing`。
   - 是不是用户原话、有没有说“以后”由 `tool_guard` 核对（`LASTING / ONCE`），不要改成让模型判断。`rule_add` 的说明跟着场合变（`gw.refresh_rule_tool`）。
   - `rule_watch.py` 守没守住：一次没做到 = 哪条规则 + 答用户哪句话的那条回复，代码查出的和用户指出的（`rule_update` 的 missed、后台抽取的 `asks`）按它去重。代码只查字面看得出的（`FORMS / LIMIT / PHRASE`），**拿不准就不查**（`VAGUE / PART`），加一种检查要同时写它的“用户这一轮自己要的”。提醒经 `_turn_context` 放在用户那句话旁边，不进 system prompt。
-  - 没说“以后”的纠正存 `rule_hints`，`Watch` 挂在 `MemoryManager.watch` 上搭抽取事实的那次调用，**不要另加模型调用**；评测不挂，提示词和以前一样。问不问由代码定（两段不同的对话），卡片跟在下一条回复后面、只问一次。
+  - 没说“以后”的纠正存 `rule_hints`，`Watch` 挂在 `MemoryManager.watchers` 上搭抽取事实的那次调用，**不要另加模型调用**；评测不挂，提示词和以前一样。问不问由代码定（两段不同的对话），卡片跟在下一条回复后面、只问一次。
   - `rule_tidy.py` 搬旧的纠正：只在用户要的时候跑。画像行只能整小句地删（`only_cut`），不要放宽成“只删字”：“不要客套”删一个字意思就反了。搬来的不是原话，`quote` 以 `rules.OLD` 开头，显示用 `rules.heard`。
   - 规则放不宽审批和权限。记账归类是另一份（`ledger_rules.toml`），两边不要各存一条。
+- **重点清单** `focus.py`（存取、照它走）+ `focus_actions.py`（命令和工具）（D100）：主线 1 件、同时在做最多 3 件、先放着的几件，表 `focus_items`，每次改动记 `focus_log`（能撤回）。`current_focus` 块由它生成，**不要直接写**；以前的文字收在 kv `focus_before`。
+  - 用户说出口的由 `focus_set` 当场改（`auto`），原话、期限、是不是只管今天由 `guard_set` 核对；猜的（到日子了、好多天没提）只在晚间问（`order` 80），一晚一件。
+  - 要看“这件事归清单上哪一件”用 `focus.serving(store)`，不要另写匹配：先看 kv `focus_links`（连带检查顺便标的），再按名字认。早报的排法只在 `daily/planner.py`；扩展交候选时带 `of`（它属于哪条路径、哪个目标），用户说过“想做的时候再做”的带 `later`。
+  - 主线到日子了没回答之前，跟着它的周期任务由 `jobs.py` 先停着，一次性的提醒照发。
+- **连带检查** `follow.py`（认、挑、判断、卡片、照着改、放回去）+ `places.py`（有哪些在跑的东西、各自怎么改）（D100）：
+  - 认“改了主意”挂在 `MemoryManager.watchers` 上，和 `rule_watch` 一起搭抽取事实的那次调用，**不要另加模型调用**；找到沾边的才多一次后台调用。评测不挂，提示词和以前一样。
+  - **只有用户能点**（卡片、画像页、`/重点 改 / 不改 / 还原`），不要加模型工具。改动由 `check` 核对：片段在原文里正好出现一次，新写法里的数字只能来自原文或用户的话；出卡片之后又变过的那处跳过。
+  - 新增一种会一直跑下去的东西：底座的加进 `places.inventory`，扩展的登记 `running`（交 `Place`）和 `restore`（放回去），`Place.write / stop` 返回放回去要用的数据。日历、行程、邀约不归它管。
+  - 计划文件是不是 Orbit 写的只看 `FileBook`（`write_note` 写完记指纹），对不上就是用户改过、只给建议；改之前备份到 `PA_HOME/backups/notes/`。
+  - 没点之前由 `follow.note` 给到点的任务带上用户那句话；`follow.stopping` 里的早报先不排。每晚的 `sweep`（`order` 81）只用代码找过了日子的，不调模型。
+  - 挑沾边的先看共同的词，再看意思（`ALIKE`，bge-m3 上量的，换向量模型要重量）。改提示词或门槛跑 `python -m eval.followups`，再用 `--held` 验证。
 - **例行检查**（D89）：`jobs.look` 在早报和晚间消息发出前各跑一次，只读；结果存 kv `routine_check`，补发不重跑。**不要再给它单开定时任务。**
 - **目标框架** `goals.py`（D73）：目标 = `tasks(kind='goal')`，模板由扩展用 `goal_template` 登记（`TEMPLATES`）。`goal_propose` 只出草稿卡，确认才建；上限在草稿和确认时各查一次。实际执行一律经 `goals.effective_level(目标, 工具档位, 全局权限模式)` 取最严。
 - **任务表** `tasks.py`、**提醒** `reminders.py`（D56）：表和增删在底座，命令和工具在 `extensions/life/`。用户任务的增删都走 `ReminderBook`；任务 TTL 到期在晚间询问，不自动删除。`tasks.kind` 在数据库里限定为 trip / path / goal，加新种类要迁移表。
 - **早晚报骨架** `daily/`：`brief.py checkin.py planner.py` 只管时间、条数、顺序和版面；`quarantine.py` 是隔离分读器，`fetch.py arxiv.py` 是各扩展共用的只读抓取，`interests.py` 是关注 / 屏蔽话题的读取和匹配（论文和动态共用）。
-- **审批与档位** `approval.py autonomy.py`：三档自主权；`PA_HOME/autonomy.toml` 只能把单个工具调严。写记忆要不要确认看整段上下文里有没有外部内容（`session.holds_external()`），不要改回只看这一轮；`tainted` 只管这一轮的回复进不进经历；之后几轮的回复标 `after_external`，照常进经历，但注明 `session.OUTSIDE`（D92）。审批策略一律经 `gateway.policy(mode)` 取。全局权限模式只能由用户切，不要给模型加切换它的工具。
+- **审批与档位** `approval.py autonomy.py`：三档自主权；`PA_HOME/autonomy.toml` 只能把单个工具调严。写记忆要不要确认看整段上下文里有没有外部内容（`session.holds_external()`），不要改回只看这一轮；`tainted` 只管这一轮的回复进不进经历；之后几轮的回复标 `after_external`，照常进经历，但注明 `session.OUTSIDE`（D92）。审批策略一律经 `gateway.policy(mode)` 取；`sandbox` 这一档只给在沙箱里跑的子 agent（`run_coder(sealed=True)`）。代码要当场问用户一句的用 `orbit.ask_user`，没人点就当没同意。桌面端的审批卡直接显示 `describe` 返回的每一行，原样的参数收在“详细内容”里。全局权限模式只能由用户切，不要给模型加切换它的工具。
 - **设置** `settings.py`：所有用户可调配置的字段表 `FIELDS`（默认值的唯一来源）。底座的写在这里，扩展的写在它的清单里、由 `EXT_FIELDS` 并进来；取值在 `Config.ext`。读取顺序：进程环境 > 仓库 `.env` > `PA_HOME/.env`。`config_actions.py`：自然语言改配置只走 `config_set`，白名单是 `settings.CHAT_SETTABLE`（底座的同时补 `ALIASES`，扩展的在清单里写 `chat = ["叫法"]`），底座里不用重启的字段在 `settings.LIVE`；`PA_MODULES` 一律要审批。`onboarding.py` 首启向导。缺模型配置时网关以设置模式启动。
 - **顺带建议** `suggest.py`：时机由扩展交、节流和冷却由代码定，按钮只能跑提出建议的那个扩展自己的命令（`ext.may_suggest`），不要让模型决定发不发。
 - **知识库护栏** `vault.py`：agent 往知识库写文件一律走 `safe_write_vault_file`（不变量 8），文件名用 `safe_name`。遍历学习目录用 `ptools.walk_files`，不要用 `Path.rglob`。
@@ -146,12 +162,31 @@
 - **review**（复盘）：访谈由 agent 主导，正文只摘用户原话。升级成 Skill 的门槛只在 `playbooks.why_not_promotable` 一处。
 - **feishu**（手机入口，D70 ④）：`channel.py` 用 lark-oapi 的长连接收发，`pairing.py` 配对码。填好密钥、换应用、开关都当场连上或断开。只认绑定的那个人的单聊；没绑定时 `remote` 为假，主动消息和审批走本机。SDK 一个进程只能有一条连接（`_slot` 锁），停的时候要真的断开。只有真的网关（`orbit.online`）才连，**测试和脚本绝不能带着真的密钥连飞书**，会抢走用户网关的连接；测试在本机起假服务器（`tests/test_feishu.py`）。
 - **skills**：依赖 review。渐进式披露，执行时 `guard` 事件只放行名单里的工具。
-- **coding**：`delegate_coding`，开发者选项，`PA_WORKSPACES` 为空就不注册；需要它的评测在临时网关里显式配工作区。
+- **coding**（D98）：`delegate_coding`，开发者选项，`PA_WORKSPACES` 为空就没有这个工具（`run_code` 不看它，扩展开着就有）；需要它的评测在临时网关里显式配工作区。默认在后台的沙箱里改一份副本，用户看过再合进原项目。
+  - `work.py` 一件任务从头到尾：排队 → `pack.py` 挑文件、换掉密钥 → `box.py` + `linux/` 本机的沙箱（`cloud.py` 是云端的）→ `merge.py` 拿回改动、逐行合并 → `view.py` 给用户看的话 → `jobs.py` 账本。`direct.py` 是直接在电脑上跑的老办法，还是等它做完才回话。
+  - **派出去就返回**（`Work.start`），后台一次做一件（`_drain`，锁放在 `orbit.opts` 里，扩展重新加载前后是同一把）。排队、用量、用户插的话都在账本里，内存里的只有 `Now`；账本写着 `running`、内存里没有的，就是断在半路的，不问用户、直接接着做：原项目没动过。
+  - 状态在 `jobs.STATES`，改状态和发卡片走 `_tell`（一次提交）。`paused` / `stopped` 是停在半路，接着做还用原来那份日志；`ready` 再改是另起一份日志、`rev` 加一。还没轮到就不要了的，按 `result.back` 放回去。用户点的都经 `decide`（一把锁），等过别的东西之后要重新看一眼状态再写。
+  - 输入 token 由 `Meter` 套在模型外面数，满 `LIMIT` 就停下问；连不上模型隔 1 分钟、5 分钟各再试一次。给主模型的说明里只写“用量到了上限 / 出错了”，具体原因可能带着沙箱里的话，只写在卡片上。
+  - 用户插的话（`/编码 <编号> 说`、任务页、`coding_change`）存在 `said`，听没听到以子 agent 的日志为准。模型转话由 `heard` 核对是不是用户原话：沙箱连得了外网，不能让它夹带别的。
+  - **沙箱起不来就报错，绝不改成直接在电脑上跑**。`where=pc` 要用户点过名，由代码核对原话（`DIRECT`）。存着的进度不全时也只会在沙箱里重来。
+  - **合进原项目只有用户能点**（卡片、任务页或 `/编码 <编号> 合`），不要加模型工具；接着做（再给一份用量）、丢掉也只能用户点。做完自动进主对话的只有编号、几个文件、测试退出码；文件名和子 agent 的汇报要用 `coding_jobs` 查，返回的是 `External`。
+  - 沙箱里拿回来的东西都不能信：文件名过 `bad_name`，`.git` 里的、像密钥的、没带进去的都不写；有一个冲突就一个都不写；写之前先存原文件，写到一半没了的由 `startup` 放回去。测试结果从命令的真实记录取（`test_runs`），不用模型的说法。
+  - `linux/outside.py` 和 `linux/proxy.py` 在沙箱外面跑，`linux/inside.py` 在沙箱里跑，都只用标准库。退出码、被拒的网站、密钥用了几次走 `outside.py` 自己的 stderr，里面的代码写不到。改了隔离的写法，要重跑 `python -m eval.escape --show`，看每条是真的挡住了，不是坏代码自己没跑起来。
+  - 真的沙箱只在 `orbit.online` 时用；测试和评测用 `helpers.FakeBox`（`ext_opts={"coding": {"box": …}}`），忘了给会报错，不会在用户的 WSL 里建东西。
+  - `proxy.py` 解开每个请求再看：Host 要和连的域名一致（**只看外层域名不够**，第 1 步因此漏过三种），`SITES` 里的只能下载、去掉账号。新增默认放行的站，先想清楚它能不能收东西、会不会替人去访问别的网站。改了要重跑 `tests/test_sandbox_real.py` 和 `eval.escape`，并真的装一次包。
+  - **项目自己的密钥**：`use_key` 要用户点头，值由 `pack.env_keys` 每次从项目的 `.env` 现读，只经 `box.keys` 走标准输入第一行交给代理，**不进账本、日志、提示词和云端**。换不换只看 `Key.put / fill`：整个头或参数就是它才换，不要放宽成“出现就替换”。次数记在沙箱外的 `used-<名字>`。
+  - **云端**（`cloud.py`，E2B）：`where=cloud` 要用户点过名（`CLOUD`）、填过 `E2B_API_KEY`；在哪跑只看副本编号的开头（`jobs.CLOUD`）。里面跑同一套脚本（`outside.py` 的 `vm / enter / halt`）。一时连不上抛 `BoxDown`（会自己再试），要用户处理的抛 `ToolError`。用完要 `rest()`，不然一直扣额度。测试用 `test_sandbox_cloud.py` 里的假 E2B，**不要连真的**。
+  - **跑一段代码**（`snippet.py`，工具 `run_code`）：聊天时算数、统计表格、画图，不审批，靠的是它碰不到什么，**下面几条放宽一条就得改回审批**：
+    - `once` 这一档不起代理，软件包站也不通；库由 `_install` 另外装，**装的时候没有用户的文件，跑的时候没有网**，不要合成一步。加库要改 `LIBS / NEEDS` 和 `MARK` 开头的数字。
+    - 给它的文件只能是学习目录里的、它自己做出来的、用户在话里写了路径的（`named`）；用户另外给的，结果返回 `External`。
+    - 带回来的只有 `BACK` 里的后缀，不要加网页、脚本、程序；文件名过 `bad_name`；打开的是文件夹，不是文件。图不给模型。
+    - 卡片上只给桌面端用的东西放 `local`，飞书发之前去掉。
+  - 已知拦不住：用户放行的网站、用密钥连的网站，什么都能发过去；下载记录本身也能传很短的话。
 
 ### 桌面端 `desktop/`
 
 - `main.js` 主进程连本机渠道，必要时起网关；页面经 `app://local/` 加载；`preload.js` 只暴露 `gw.*`；`renderer/js/` 是无构建的 ES modules。CSP 只允许本地脚本和样式，外部文字一律 `textContent` 或 `markdown.js`（自写解析器，只用 DOM API，链接不可点）。能打开网页的只有 `source.js` 的 `sourceButton`（D84）：地址来自来源数据、按钮写真实域名、只放行 https，`files.js` 的 `safeUrl` 在主进程再查一遍，两边规则要一致；**别处不要加能点的链接**。`npm test`（在 `desktop/`）跑离线测试，连扩展目录里的 `*.test.mjs` 一起。
-- 壳不认识任何具体功能（`renderer/js/extensions.js`）：扩展的页面放在 `myagent/extensions/<名字>/desktop/index.js`，导出 `register(ui)`，用 `ui.page / ui.part / ui.css` 登记，要用的函数只从 `/js/ui.js` 导入；共用页面的插槽有 `tasks / goals / profile / paper / chips / message / settings / wizard`，字段说明在各页面文件顶上。开着哪些由网关的 `welcome` 和 `catalog` 消息说了算。只有自带扩展能带脚本。规矩由 `tests/test_desktop_pages.py` 核对。
+- 壳不认识任何具体功能（`renderer/js/extensions.js`）：扩展的页面放在 `myagent/extensions/<名字>/desktop/index.js`，导出 `register(ui)`，用 `ui.page / ui.part / ui.css` 登记，要用的函数只从 `/js/ui.js` 导入；共用页面的插槽有 `tasks / goals / profile / paper / chips / message / card / settings / wizard`，字段说明在各页面文件顶上。开着哪些由网关的 `welcome` 和 `catalog` 消息说了算。只有自带扩展能带脚本。规矩由 `tests/test_desktop_pages.py` 核对。
 - 任务跑着时又发一条（D82、D86）：状态和规则在 `busy.js`（纯函数，有测试），`chat.js` 只管显示；规则和 `tui.py` 的 `View` 一致，改一边要改另一边。排队的消息等 `turn_started` 到了才显示成用户消息；停下、出错都放回输入框，断线只放回网关没说 `received` 的（D97），不能丢。断开后两个客户端都自己连回来，网关说了 `bye` 的不等。
 - 图标和头像从用户的设计稿裁出（`assets/orbit-*.png`），不要画 SVG 替代；首次见面开场白由网关 `onboarding.greet_once` 写进主会话，不要在前端另画。
 - 上下键找回以前发过的话在 `recall.js`（纯函数，有测试）：斜杠菜单开着、输入法选字、多行里光标还能移动时都不接管；更早的向网关的 `history` 现取，**不要另存一份用户说过的话**（彻底删除记忆时会漏掉它）。
@@ -177,13 +212,16 @@
 | `quiz_grading.py` | 测验判分校准（D67） |
 | `nl_intents.py` | 自然语言命中率 |
 | `rules.py` | 纠正变规则（D89）：记不记得对 20 句 + 带 / 不带规则各 5 次，先用 `--limit 1` 试通；`--part watch` 看后台认不认得出纠正和抱怨、搬旧记录，共 10 次 |
+| `followups.py` | 连带检查（D100）：20 条编的话 + 每条几样在跑的东西，看该改的找不找得全、会不会误伤，每条 1–2 次后台调用、共约 3 万输入 token，先用 `--limit 2` 试通；`--held` 是另外 8 条，只用来验证、不照着它们调；`--replay <目录>` 拿自己库里更新过记忆的话在本机重放（拷一份再用），每段约 2.5 千输入，**结果有真实内容，只放 `runs/`**；结果在 `followups_report.md` |
 | `teaching.py` | 讲法和摸底（D95、D96）：8 句编的话各 1 次调用，看该记的记不记、不该记的忍不忍得住；先用 `--limit 2` 试通；`--part probe` 走一遍摸底，约 6 次调用；每次调用约 1.4 万输入 token |
 | `paper_reading.py` | 论文深读（D94）：真的取正文、真的读，笔记写到 `runs/papers/`；先用 `--fetch` 只取正文，读一篇约 1 万输入、1 万输出 token；`--fit` 对照两张编的研究卡片，每篇约 8 千输入、8 千输出；`--learn ask / pick / quiz` 在临时网关里走一遍“弄懂”，分别约 6、1、6 次调用，前后两种每次约 1.5 万输入 |
 | `goal_tracking.py` | 前提变化判断（D73），`--from-db` 取标注页的标注 |
 | `denials.py` | 否认后复发（D74），只调向量模型 |
 | `judgment.py` `judgment_evidence.py` | 独立判断（D81），归类用 `--label` 盲标校准，`--part search` 会真的查 arXiv，成绩在 `judgment_report.md` |
-| `durable.py` | 程序被强行结束接不接得上（D97）：真的起进程、真的杀，新旧代码各跑一遍，约 40 秒，假模型不花钱，结果在 `durable_report.md`；改了会话日志、`steps.py`、`unfinished.py` 之后跑一遍 |
-| `durable_demo.py` | 同上，真的网关从终端连上去走一遍；默认假模型不花钱，`--live` 才用真模型，两段约 10 次调用、7 万输入 token |
+| `durable.py` | 程序被强行结束接不接得上（D97）：真的起进程、真的杀，新旧代码各跑一遍，约 40 秒，假模型不花钱，做没做完看实际结果、不看它怎么说，结果在 `durable_report.md`；改了会话日志、`steps.py`、`unfinished.py` 之后跑一遍 |
+| `escape.py` | 坏代码能不能越界（D98）：35 种做法，原来的办法、点名直接跑、本机沙箱各跑一遍，约 40 秒，不调模型；碰的都是临时目录里的假东西，要装了 WSL 和 bubblewrap；`--show` 只跑沙箱、打出里面的真实输出；结果在 `escape_report.md` |
+| `bugfix.py` | 修 bug 的 10 道题（D98），题在 `bugfix_cases.py`：同一个编码子 agent 在沙箱里和直接在电脑上各做一遍，藏起来的测试判分。默认不调模型，用参考改法验证题目，约 45 秒，要装了 WSL；`--live` 才花钱，一轮 20 次约 35 万输入 token、满 150 万自己停，结果在 `bugfix_report.md`（“看过日志以后”往下是人写的，重新生成时留着）；**看过成绩以后不要改那一轮的测试和判分**，改了题目就两边一起重做 |
+| `durable_demo.py` | 同上，真的网关从终端连上去走一遍（编码那段用真的沙箱，`--only code`；给一张表算数画图，`--only table`）；默认假模型不花钱，`--live` 才用真模型，两段约 10 次调用、7 万输入 token |
 | `compaction.py` | 对话太长时的压缩（D91）：`--dry` 不调模型，`--small` 1 次调用，全部约 4 次、13 万输入 token |
 | `outside.py` | 读过外部资料之后的回复标得对不对（D92），`--times 2` 是 2 次后台模型、约 2.5 千 token |
 | `invites.py` | 社交邀约（D85），默认离线、不花钱；`--live --only <id>` 才用真模型，每条约 2 次调用 |
@@ -192,8 +230,9 @@
 ## 跑测试
 
 - `python -m pytest tests`。测试一律离线，使用 `FakeLLM`、`HashEmbedder`、`FakeChannel`、`FakeClock` 及假数据源 / 临时目录（`tmp_path`），不联网、不调真实 API、不读写 `PA_HOME` 或 `PA_VAULT`。
-- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D89 做完之后 955 个测试，D90 之后 984 个，D91 之后 993 个，D92 之后 1004 个，D93 之后 1021 个，D94 第 1 步之后 1043 个，第 2 步之后 1060 个，D95、D96 之后 1089 个，D94 第 3 步之后 1103 个，D97 第 1 步之后 1153 个，第 2 步之后 1185 个（另有 `desktop/` 下 `npm test` 52 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
-- `tests/test_durable.py` 测“不丢”（D97），其中一条真的杀掉一个进程；`tests/test_continue.py` 测“接着跑”，每写一次盘就断一次。要模拟“进程没了”，用 `helpers.freeze` 把目录拷一份、从副本起网关，不要去改收尾写过的状态。
+- 用装了 `requirements.txt` 全部依赖的 conda 环境跑测试。base Anaconda 缺 `lark_oapi`，会让 `test_feishu_api_failure_raises_instead_of_only_logging` 失败，这是环境问题，不是代码回归。2026-12-27 的基线：D89 做完之后 955 个测试，D90 之后 984 个，D91 之后 993 个，D92 之后 1004 个，D93 之后 1021 个，D94 第 1 步之后 1043 个，第 2 步之后 1060 个，D95、D96 之后 1089 个，D94 第 3 步之后 1103 个，D97 第 1 步之后 1153 个，第 2 步之后 1185 个，D98 第 1 步之后 1225 个，第 2 步之后 1248 个，第 3 步之后 1266 个，第 4 步的离线部分之后 1284 个，D100 第 1 步之后 1315 个，第 2 步之后 1346 个（另有 `desktop/` 下 `npm test` 58 个前端测试），conda 环境 `General`（依赖齐全）全部通过。
+- `tests/test_durable.py` 测“不丢”（D97），其中一条真的杀掉一个进程；`tests/test_continue.py` 测“接着跑”，每写一次盘就断一次。`tests/test_sandbox.py` 测“看过再合”，`tests/test_sandbox_queue.py` 测后台、排队、插话、停、用量上限，都用假沙箱（等后台做完用 `helpers.coded`）；`tests/test_snippet.py` 测“跑一段代码”，`tests/test_bugfix_eval.py` 测评测自己有没有算错；`tests/test_sandbox_real.py` 真的在 WSL 里起沙箱、对着本机的假网站测代理（`sandbox_proxy_check.py`）、拿 bubblewrap 假装一台虚拟机跑云端那一半，没装 WSL 或 bubblewrap 的电脑上自动跳过，不联网，用单独的目录、跑完删掉；`tests/test_sandbox_cloud.py` 对着假的 E2B 测云端。要模拟“进程没了”，用 `helpers.freeze` 把目录拷一份、从副本起网关，不要去改收尾写过的状态。
+- `tests/test_focus.py` 测重点清单，`tests/test_follow.py` 测连带检查（等卡片出来用里面的 `settle`，不要等 `gw.background` 清空：没有窗口时卡片会一直等着）。
 - `tests/conftest.py` 让测试库不等落盘（建一次网关从 0.7 秒降到几十毫秒），真实运行不受影响。
 - 改循环、会话、记忆、隔离分读器、Vault 写入、skill 白名单、空间过滤之前先跑一遍测试；改完再跑一遍。新行为和安全不变量必须配测试。改了网关、记忆管理器这些的构造参数，`cli.run_personal` 也要跟着改（`tests/test_startup.py` 核对真正的启动入口，别的测试都不经过它）。
 - 测试文件含大量中文：只用 UTF-8 读写。不要用会经过 GBK 转码的工具或管道改它们（12-07 曾因此损坏 5 个测试文件）。

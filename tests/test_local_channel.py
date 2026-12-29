@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from helpers import call, make_gateway
+from myagent.personal import cards
+from myagent.tools import ToolError
 from myagent.pa.client import GatewayOffline, GatewayRejected, connect, load_state, request, run_once
 from myagent.pa.daemon import acquire_lock
 from myagent.personal.channels import FakeChannel
@@ -276,6 +278,37 @@ def test_card_buttons_round_trip_without_exposing_values(tmp_path):
         await c.send({"type": "card_action", "card": card2["id"], "index": 7})       # 越界的序号
         assert "已经处理过" in (await next_of(c, "card_result"))["text"]
         assert store.kv_get(f"vault_preview:{drop['preview_id']}")["status"] == "pending"
+
+        # 要做一会儿的（async 的处理函数，D98）：做完才说结果，期间这条连接照样能用；窗口先关了，事情也照样做完
+        go, did = asyncio.Event(), []
+
+        async def slow(value):
+            await go.wait()
+            did.append(value["n"])
+            if value["n"] == 2:
+                raise ToolError("写不进去")
+            return {"text": f"第 {value['n']} 件做完了"}
+        gw.ext.loaded["learning"].card("slow_thing", slow)
+        for n in (1, 2, 3):
+            await conn.send_card(cards.card("慢的", "x", cards.button("做", kind="slow_thing", n=n)))
+        ids = [(await next_of(c, "card"))["id"] for _ in range(3)]
+        for i in ids:
+            await c.send({"type": "card_action", "card": i, "index": 0})
+        await c.send({"type": "ping"})
+        await next_of(c, "pong")
+        assert did == []
+        go.set()
+        got = {(m := await next_of(c, "card_result"))["card"]: m["text"] for _ in range(3)}
+        assert got == {ids[0]: "第 1 件做完了", ids[1]: "处理失败：写不进去", ids[2]: "第 3 件做完了"}
+        go.clear()
+        await conn.send_card(cards.card("慢的", "x", cards.button("做", kind="slow_thing", n=4)))
+        await c.send({"type": "card_action", "card": (await next_of(c, "card"))["id"], "index": 0})
+        await c.send({"type": "ping"})
+        await next_of(c, "pong")
         await c.close()
+        await asyncio.sleep(0.05)
+        go.set()
+        await asyncio.sleep(0.05)
+        assert did[-1] == 4
         await shutdown(gw, task)
     asyncio.run(main())

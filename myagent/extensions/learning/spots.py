@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ...llm import parse_json
-from ...personal import cards
+from ...personal import cards, focus
 from ...personal.memory.text import tokens
 from ...personal.profile import parse_proactive_prefs
 from ...personal.review_filter import filter_reviewable, is_reviewable_concept, log_rejected
@@ -336,8 +336,8 @@ def _domain_anchor(store) -> str:
     """用户关注的方向和近期重心，引导抽取聚焦到他在学的学科。"""
     value = lambda label: ((store.block(label) or {}).get("value") or "").strip()
     topics = parse_proactive_prefs(value("proactive_prefs")).get("focus_topics") or []
-    focus = "；".join(x.strip() for x in value("current_focus").splitlines() if x.strip())[:240]
-    parts = (["关注学科方向：" + "、".join(topics[:8])] if topics else []) + (["近期学习重心：" + focus] if focus else [])
+    lately = "；".join(x.strip() for x in focus.active_text(store).splitlines() if x.strip())[:240]
+    parts = (["关注学科方向：" + "、".join(topics[:8])] if topics else []) + (["近期学习重心：" + lately] if lately else [])
     return "<domain_focus>\n" + "\n".join(parts) + "\n</domain_focus>\n\n" if parts else ""
 
 

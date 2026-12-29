@@ -13,7 +13,7 @@ import math
 from datetime import datetime
 
 from ...personal.actions import Action
-from ...personal.goals import (LEVELS, Template, commit, get_goal, goal_usage, live_goals, parse_deadline, propose,
+from ...personal.goals import (LEVELS, Template, commit, get_goal, goal_usage, live_goals, parse_deadline, propose, set_deadline,
                                update_constraints)
 from ...personal.tasks import get_task, set_status
 from ...tools import ToolError, params
@@ -109,7 +109,7 @@ def plan_items(store, clock) -> tuple[list[dict], set[str], set[str]]:
         if st["path_ok"]:
             items.append({"kind": "goal_accept", "title": f"学习目标「{g['goal'][:40]}」验收：做一道迁移题",
                           "detail": f"路径 {st['total']} 步都达标了，发 /测验 {g['goal'][:20]} 出一道新情境的题，无提示答对就算完成",
-                          "ref_id": g["id"]})
+                          "ref_id": g["id"], "of": f"task:{g['id']}"})
             continue
         when = f"还剩 {st['days_left']} 天" if st["days_left"] and st["days_left"] > 0 else "已过截止日"
         extra = f"，落后 {st['behind']} 步，已按剩余天数重排" if st["behind"] else ""
@@ -120,7 +120,7 @@ def plan_items(store, clock) -> tuple[list[dict], set[str], set[str]]:
                           "detail": f"{st['done']}/{st['total']} 步达标，{when}，今天 {len(st['today'])} 步{extra}"
                                     + ("，有未解决的误解" if s["blocking"] else "")
                                     + ("。还没学过：先让我讲一遍，再出题" if s["last_review"] is None else ""),
-                          "ref_id": s["id"]})
+                          "ref_id": s["id"], "of": f"task:{g['id']}"})
     return items, covered, scheduled
 
 
@@ -146,13 +146,6 @@ def evening_section(store, clock) -> str | None:
 
 
 # ---------------- 调整（延期 / 缩范围 / 加量） ----------------
-def extend(store, clock, goal_id: str, deadline_ts: float) -> dict:
-    g = get_goal(store, goal_id)
-    with store.db:
-        store.db.execute("UPDATE tasks SET deadline = ?, updated_at = ? WHERE id = ?", (deadline_ts, clock.time(), g["id"]))
-    return get_goal(store, g["id"])
-
-
 def set_cap(store, clock, goal_id: str, cap: int) -> dict:
     if not 1 <= int(cap) <= MAX_CAP:
         raise ValueError(f"每天步数要在 1–{MAX_CAP} 之间")
@@ -321,7 +314,7 @@ def make_actions(store, clock) -> list[Action]:
         return g
 
     def deadline(goal_id: str, deadline: str) -> str:
-        g = extend(store, clock, learning_goal(goal_id)["id"], parse_deadline(deadline, clock))
+        g = set_deadline(store, clock, learning_goal(goal_id)["id"], parse_deadline(deadline, clock))
         return f"学习目标 {g['id']} 的截止日改到 {datetime.fromtimestamp(g['deadline'], clock.now().tzinfo):%Y-%m-%d}，明天起按新日期分摊。"
 
     def cap(goal_id: str, per_day: int) -> str:

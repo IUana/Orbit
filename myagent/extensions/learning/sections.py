@@ -5,7 +5,7 @@ from ...personal.review_filter import filter_reviewable
 from ...personal.rules import allowed
 from . import goal, questions
 from .mastery import TARGET_R, retention, select_review_questions
-from .paths import next_steps
+from .paths import next_steps, on_hold
 from .placeholders import PRACTISED
 from .quiz import evening_entry
 from .spots import list_spot_candidates
@@ -41,7 +41,7 @@ def plan(store, clock) -> list[dict]:
         out.append({"kind": "path_step", "title": f"学习路径「{task['goal'][:40]}」下一步：{step['title']}",
                     "detail": "还没学过：先让我讲一遍，再出题" if step["last_review"] is None else
                               f"level={step['level']}，R≈{step['R']:.2f}" + ("，有未解决的误解" if step["blocking"] else ""),
-                    "ref_id": step["id"]})
+                    "ref_id": step["id"], "of": f"task:{task['id']}", "later": on_hold(store, clock, task)})
 
     return out + [{"kind": "shelved_question", "title": f"处理搁置疑问：{q['text'][:60]}",
                    "detail": f"已搁置 {q['days']} 天，弄懂了或不想管了就说一声", "ref_id": q["id"]} for q in questions.list_shelved_questions(store, clock)[:3]]

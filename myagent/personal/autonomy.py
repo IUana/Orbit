@@ -26,13 +26,13 @@ RANK = {AUTO: 0, CONFIRM: 1, DENY: 2}
 LABEL = {AUTO: "自动", CONFIRM: "确认", DENY: "禁止"}
 DECISION = {AUTO: "allow", CONFIRM: "ask", DENY: "deny"}
 
-MEMORY_WRITES = {"core_memory_append", "core_memory_replace", "rule_add", "rule_update"}
+MEMORY_WRITES = {"core_memory_append", "core_memory_replace", "rule_add", "rule_update", "focus_set"}
 # 可撤销的写操作（D47 / D57）。actions.py 里 auto=True 的操作必须都在这里（测试保证）；扩展的由自带扩展自己登记（ext.py）
 AUTO_WRITES = {# D73：决定和目标都只出预览卡（记不记、开不开始由用户点）；暂停 / 恢复 / 关闭目标只改状态
                "decision_propose", "goal_propose", "goal_update",
                "task_resume"}        # 接着做重启前那件事：里面的每一步照样各自审批
 CODER_AUTO = {"write_file", "edit_file"}         # coding sub-agent 工作区内读写文件（路径护栏兜底）
-MODES = ("main", "coder", "suggest")
+MODES = ("main", "coder", "sandbox", "suggest")
 STANDARD, ASK_ALL, READONLY = "standard", "ask", "readonly"
 PERMISSION_MODES = {STANDARD: "标准", ASK_ALL: "每步都问", READONLY: "只读"}
 PERMISSION_KV = "permission_mode"
@@ -65,6 +65,8 @@ def builtin_level(tool, agent, mode: str, args=None, ext_auto=frozenset()) -> tu
         return (AUTO, "只读工具") if tool.read_only else (DENY, "只读建议档：定时任务和心跳只能使用只读工具")
     if tool.read_only:
         return AUTO, "只读工具"
+    if mode == "sandbox":
+        return AUTO, "在沙箱里的副本上操作，碰不到外面（D98）"
     if mode == "coder":
         return (AUTO, "工作区内读写文件") if tool.name in CODER_AUTO else (CONFIRM, "coding sub-agent 的其他操作")
     if tool.name in MEMORY_WRITES:
@@ -124,7 +126,7 @@ class Autonomy:
         if mode != "suggest" and not tool.read_only and perm != STANDARD:
             if perm == READONLY and base != DENY:
                 return DENY, "现在是只读模式：写操作一律不执行（在输入框的“+”菜单或 /autonomy mode 里切回标准）"
-            if perm == ASK_ALL and base == AUTO:
+            if perm == ASK_ALL and base == AUTO and mode != "sandbox":     # 沙箱里只动副本；开工和合回来那两步照样问
                 return CONFIRM, "现在是“每步都问”模式"
         return base, reason
 
@@ -160,7 +162,8 @@ class Autonomy:
             lines.append(f"  其中 {', '.join(tainted_flip)} 在这段对话读过外部内容之后改为「确认」，换到新的一段就恢复。")
         lines.append("- 只读建议：cron、heartbeat、早晚报的 run 只能用只读工具（内置，不能放开）；"
                      "skill 执行期间再按白名单收窄。")
-        lines.append("coding sub-agent：工作区内读写文件自动，shell 等其他操作要确认，可授权到任务结束。")
+        lines.append("coding sub-agent：在沙箱里的副本上做，里面不问；开工、连没放行的网站、合回原项目要你点头。"
+                     "你点名直接在电脑上跑的，工作区内读写文件自动，shell 等其他操作要确认，可授权到任务结束。")
         loosen = [n for n, lv in self.overrides.items() if n in tools
                   and RANK[lv] < RANK[self.builtin(tools[n], None, "main")[0]]]
         notes = [f"{n} = {self.overrides[n]}（只能调严，不能调松，已忽略）" for n in loosen] + self.ignored

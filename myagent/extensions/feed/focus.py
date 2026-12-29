@@ -9,6 +9,7 @@ from ...llm import parse_json
 from ...personal import goals
 from ...personal.daily.interests import load_prefs
 from ...personal.memory.text import flat
+from ...personal.places import Place
 from .pick import Topic
 
 BRIEF_KV = "feed_brief"           # {text, topics: [{name, terms}], avoid: [...]}
@@ -129,3 +130,22 @@ def avoided(store) -> list[Topic]:
 
 def view(store) -> dict:
     return {**brief(store), "goals": goal_topics(store), "profile": load_prefs(store)["focus_topics"]}
+
+
+# ---------------- 改了主意，跟着停（D100） ----------------
+def running(store) -> list[Place]:
+    """主旨里拆出来的话题，一个算一处。目标的那几个不算：目标停了，它们自己就没了。"""
+    def drop(topic):
+        b = brief(store)
+        store.kv_set(BRIEF_KV, {**b, "topics": [t for t in b["topics"] if t["name"] != topic["name"]]})
+        return {"topic": topic}
+    return [Place(f"feed:{t['name']}", "动态话题", t["name"], f"{t['name']}（{'、'.join(t['terms'])}）", lambda _why, t=t: drop(t), stop_word="不再关注")
+            for t in brief(store)["topics"]]
+
+
+def restore(store, data: dict) -> bool:
+    if "topic" not in data:
+        return False
+    b = brief(store)
+    store.kv_set(BRIEF_KV, {**b, "topics": clean_topics(store, [*b["topics"], data["topic"]])})
+    return True

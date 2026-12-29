@@ -240,7 +240,7 @@ def _due(h: dict) -> bool:
 
 
 class Watch:
-    """挂在 MemoryManager 上：抽取事实的那次模型调用顺便认纠正。评测和离线脚本不挂，提示词和以前一模一样。"""
+    """挂在 MemoryManager.watchers 上：抽取事实的那次模型调用顺便认纠正。评测和离线脚本不挂，提示词和以前一模一样。"""
 
     def __init__(self, store, clock):
         self.store, self.clock = store, clock
@@ -252,8 +252,9 @@ class Watch:
         known += [f"h{h['id']}: {h['text']}" for h in hints(self.store, self.clock)[-KNOWN_HINTS:] if h["state"] != "yes"]
         return ASKS.format(occasions=kinds), "\n\n<corrections>\n" + ("\n".join(known) or "（无）") + "\n</corrections>"
 
-    def take(self, asks, session, said: list[str]):
+    def take(self, got: dict, session, said: list[str]):
         """模型认出来的逐条核对：原话对不上、场合不存在、含敏感内容的都丢掉。"""
+        asks = got.get("asks")
         for a in [a for a in (asks if isinstance(asks, list) else []) if isinstance(a, dict)][:5]:
             quote = flat(a.get("quote"), rules.QUOTE_MAX)
             if len(squeeze(quote)) < 2 or not any(squeeze(quote) in squeeze(t) for t in said) or self.store.check_write(quote):

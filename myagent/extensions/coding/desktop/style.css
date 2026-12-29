@@ -1,0 +1,18 @@
+/* 任务页：编码 */
+.coding.merged .title { color: var(--muted); }
+.coding-note { margin: 6px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.coding-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.coding-acts small { margin-left: auto; font-size: 12px; color: var(--muted); }
+.coding-diff { margin: 12px 0 0; padding: 10px 12px; max-height: 60vh; overflow: auto; border-radius: 8px; background: var(--side); font: 12.5px/1.55 var(--mono, Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.coding-diff span { display: block; }
+.coding-diff .file { font-weight: 600; }
+.coding-diff .at { color: var(--muted); }
+.coding-diff .add { color: var(--good); }
+.coding-diff .del { color: var(--bad); }
+
+/* 对话里的卡片：做出来的图 */
+.coding-made { display: flex; flex-wrap: wrap; gap: 8px; }
+.coding-made:not(:empty) { margin: 10px 0 2px; }
+.coding-pic { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; cursor: zoom-in; }
+.coding-pic img { display: block; max-width: 100%; max-height: 260px; }
+.coding-big { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto; background: #fff; }
