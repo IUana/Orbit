@@ -116,6 +116,7 @@ class View:
         self.choice: dict | None = None     # 等用户选的那条消息 {text, sel}
         self.queued: list[str] = []         # 网关里排队的消息（以网关告诉的为准）
         self.unshown: dict[str, str] = {}   # 发出去、但还没显示成用户消息的：编号 → 原文，轮到时再显示
+        self.unsaved: dict[str, str] = {}   # 发出去、网关还没说存下来的：编号 → 原文，断开时放回输入框
         self.started: float | None = None   # 这次运行从什么时候开始（状态栏显示秒数）
         self.waiting_since: float | None = None   # 发出后还没收到任何事件
         self.streamed = False
@@ -174,6 +175,18 @@ class View:
                 self.running, self.started = True, self.clock()
         if t == "queued":
             self.queued = [str(x) for x in msg.get("texts") or []]
+            return []
+        if t == "received":             # 网关存下来了，断开也不会丢（D97）
+            self.unsaved.pop(msg.get("id"), None)
+            return []
+        if t == "recovered":            # 重启前发的这句，现在接着处理
+            text = msg.get("text") or ""
+            self.on_sent(turn=not text.startswith("/"))
+            self.remember("我", text)
+            return [user_block(text, th)]
+        if t == "approval_closed":
+            if self.approval and self.approval.get("id") == msg.get("id"):
+                self.approval = None
             return []
         if t == "turn_started":
             text = self.unshown.pop(msg.get("id"), None)
@@ -245,7 +258,7 @@ class View:
             return out
         if t in ("_closed", "bye"):
             out = self._commit() + self._flush_pending("（没有结果：网关断开）")
-            out.append(Text("网关断开了连接。orbit start 之后再运行 orbit。", style=th["error"]))
+            out.append(Text("网关停了。orbit start 之后再运行 orbit。" if t == "bye" else "网关断开了，正在等它自己起来…", style=th["error"]))
             self.closed = True
             self.approval = None
             self._done()
@@ -438,6 +451,8 @@ class Tui:
         self.chat_height = 20
         self._ctrl_c_at = 0.0
         self.can_choose = True              # 网关支持“打断 / 排队”（连着更新前的网关时没有，退回以前的插话）
+        self.keeps = True                   # 网关会把收下的话存着（同上）
+        self.back_within = 90.0             # 断开后等多久：守护进程隔几秒拉起它一次，拉几次就停手
         self._seq = 0                       # 消息编号
         self.notice = ""                    # 状态栏里的一次性提示（比如“再按一次 Ctrl+C 退出”）
         self.emitted: list | None = None    # 测试时设成列表：定稿块另存一份，方便断言
@@ -667,6 +682,7 @@ class Tui:
         if self.can_choose:
             self._seq += 1
             msg |= {"if_busy": mode, "id": f"m{self._seq}"}
+            self.view.unsaved[msg["id"]] = text
         if show:
             await self.emit([user_block(text, self.theme)])
             self.view.remember("我", text)
@@ -696,10 +712,16 @@ class Tui:
 
     async def settle_choice(self, msg: dict):
         """还没选，这一轮就结束了。正常跑完：两种选法结果一样，直接发。被停下或断线：用户可能改主意了，放回输入框。"""
-        if self.view.closed:                # 排队的消息只在网关内存里，断开就没了：全部放回来，别让它们悄悄消失
-            texts, self.view.queued = self.view.queued + ([self.view.choice["text"]] if self.view.choice else []), []
-            self.view.choice = None
-            self.restore_input(texts, "网关断开了，还没处理的消息放回输入框了")
+        if self.view.closed:                # 网关存下来的，它起来后会接着处理（D97）；没存下来的、还没选的放回输入框
+            v = self.view
+            kept, texts = len(v.queued) if self.keeps else 0, list(v.unsaved.values()) if self.keeps else v.queued
+            texts += [v.choice["text"]] if v.choice else []
+            v.queued, v.choice = [], None
+            v.unsaved.clear()
+            v.unshown.clear()
+            self.restore_input(texts, "网关断开了，没送到的消息放回输入框了")
+            if kept:
+                self.notice = f"网关断开了：排队的 {kept} 条它都存着，起来后接着处理" + ("；没送到的放回输入框了" if texts else "")
             return
         if self.view.choice is None or self.view.turn:
             return
@@ -926,8 +948,34 @@ class Tui:
             await self.emit(self.view.handle(msg))
             await self.settle_choice(msg)
             self._invalidate()
-            if self.view.closed:
+            if self.view.closed and (msg["type"] == "bye" or not await self.reconnect()):
                 return
+
+    async def reconnect(self) -> bool:
+        """网关意外停了，守护进程会把它拉起来：等它，连上就接着用。"""
+        until = time.monotonic() + self.back_within
+        while time.monotonic() < until:
+            await asyncio.sleep(1)
+            try:
+                self.client = await connect(self.home, client="tui")
+            except (GatewayOffline, GatewayRejected):
+                continue
+            self._welcomed()
+            self.view.closed = False
+            await self.emit([Text("重新连上了。", style=self.theme["muted"])])
+            await self.client.send({"type": "ready"})
+            return True
+        await self.emit([Text("网关一直没有起来。orbit status 看原因，orbit start 之后再运行 orbit。", style=self.theme["error"])])
+        return False
+
+    def _welcomed(self):
+        welcome = self.client.welcome
+        features = welcome.get("features") or []
+        self.can_choose, self.keeps = "if_busy" in features, "keeps" in features
+        self.view.status, self.view.names = welcome.get("status") or {}, welcome.get("names") or {}
+        self.port = self.client.state.get("port")
+        if self.buffer is not None:
+            self.buffer.completer = SlashCompleter(welcome.get("commands") or [])
 
     # ---------- 主循环 ----------
     def _header(self) -> list:
@@ -947,14 +995,11 @@ class Tui:
         except (GatewayOffline, GatewayRejected) as e:
             Console().print(Text(str(e), style="red"))
             return 1
-        welcome = self.client.welcome
-        self.view.status = welcome.get("status") or {}
-        self.can_choose = "if_busy" in (welcome.get("features") or [])
-        self.port = self.client.state.get("port")
+        self._welcomed()
         self.home.mkdir(parents=True, exist_ok=True)
-        app = self.build(welcome.get("commands") or [])
-        self.view.names = welcome.get("names") or {}
+        app = self.build(self.client.welcome.get("commands") or [])
         await self.emit(self._header())
+        await self.client.send({"type": "ready"})
         reader = asyncio.create_task(self.reader())
         try:
             await app.run_async()

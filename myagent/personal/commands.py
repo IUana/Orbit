@@ -10,6 +10,7 @@ from ..tools import ToolError, params
 from . import goals as goals_mod
 from . import rule_actions, rules
 from .actions import Action, sub
+from .approval import late_card
 from .autonomy import PERMISSION_MODES, set_permission
 from .memory import decisions as decisions_mod
 from .memory import denials
@@ -339,9 +340,23 @@ def _replay(gw, trace_id: str) -> str:
     return render_replay(trace_id, root, events, usage)
 
 
+def approvals(gw, arg):
+    """/审批：过后还能点的那几步。只有用户能用，没有对应的模型工具。"""
+    verb, _, rest = arg.partition(" ")
+    rows = gw.approvals.waiting()
+    if verb in ("同意", "允许", "拒绝"):
+        n = rest.strip().lstrip("p") or (str(rows[0]["id"]) if len(rows) == 1 else "")       # 只有一条时不用写编号
+        if not n.isdigit():
+            return "要写上编号，比如 /审批 同意 3。" if rows else "现在没有等你批准的。"
+        return gw.recovery.answer(int(n), verb != "拒绝", gw.asked_from())["text"]
+    return "\n\n".join(late_card(r)[1] for r in rows) or "现在没有等你批准的。"
+
+
 COMMANDS = {
     "/new": ("开始新会话，旧会话后台整理进长期记忆", new),
     "/stop": ("停止正在运行的任务", stop),
+    "/审批": ("等你批准的操作：/审批 看全部 · 同意 <编号> · 拒绝 <编号>", approvals),
+    "/接着做": ("网关重启前没做完的那件事：/接着做 · 不做了发 /接着做 不用", lambda gw, arg: "用法：/接着做，或者 /接着做 不用"),
     "/memory": ("记忆：search 词 | off | on | disable id | enable id | deny id | edit id 文本 | space id 学习|生活|通用 | export | forget id", memory),
     "/profile": ("用户画像：查看、编号编辑、init 冷启动、import", profile),
     "/dream": ("画像归并提案：生成、查看、确认", dream),

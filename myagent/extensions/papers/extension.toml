@@ -1,9 +1,18 @@
 title = "论文早报"
-description = "早报里的顶会论文，按你的反馈调整排序；论文深读、待读队列、标注页"
+description = "早报里的顶会论文，按你的反馈调整排序；读全文写成笔记，放在桌面端的论文页；标注页"
 
 [commands]
 "/papers" = "顶会论文池：/papers 看状态 · /papers refresh 后台刷新"
 "/feedback" = "早报条目反馈：/feedback <item_id> <动作>"
+"/深读" = "读一篇论文的全文：/深读 <arXiv 链接、编号、英文标题或本机 PDF 的路径>"
+
+[settings.PA_PAPER_DAILY]
+label = "每天备好一篇论文"
+kind = "choice"
+choices = ["off", "on"]
+default = "off"
+help = "清早从待读里挑一篇读全文，笔记放在“论文”页；读好没看的满 3 篇就先不读。每篇约 2 到 3 万 token；填了研究卡片的，会再对照一次课题，多用约 2 万"
+chat = ["每天备好一篇论文", "每天读一篇论文"]
 
 [live_files]
 "sources.toml" = "论文来源、关键词"
@@ -12,6 +21,10 @@ description = "早报里的顶会论文，按你的反馈调整排序；论文�
 venues = "论文池"
 venue-refresh = "论文池刷新"
 refresh = "刷新论文池"
+paper-daily = "备好一篇论文"
+"papers:*" = "读论文全文"
+"paper_read*" = "读论文全文"
+"paper_ask*" = "回论文原文里找"
 brief_feedback = "论文反馈按钮"
 "brief_feedback*" = "记论文反馈"
 "papers_*" = "查论文"

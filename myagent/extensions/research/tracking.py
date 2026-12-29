@@ -1,10 +1,5 @@
-"""科研跟踪（D73 ②）：研究卡片 + 每周一轮“候选论文 → 代码粗筛 → 隔离细判 → 告警 / 周报 / 文献对照表”。
-
-研究卡片（Vault `Research/`，不变量 8 的第五个可写目录）：
-- `Research/<课题>.md`：当前问题、假设、实验设计、已放弃的路线、相关决定。agent 只在建目标时写一份骨架，
-  之后是用户的（用户一改，owner 就变 human，agent 只能提议）；每轮只读它，作为对照的依据。
-- `Research/<课题> · 文献对照.md`：agent 自己的文件，按 `goal_papers` 表整份重写（表是唯一来源）。
-  分开放是因为卡片注定会被用户改，要是文献表也在卡片里，用户一改 agent 就再也追加不了。
+"""科研跟踪（D73 ②）：每周一轮“候选论文 → 代码粗筛 → 隔离细判 → 告警 / 周报 / 文献对照表”。
+研究卡片和文献对照表这两个文件在 card.py；精读一篇之后的对照在 fit.py。
 
 每周一轮（`run_goal`）：
 1. 候选：顶会论文池里这个目标还没看过的（有摘要的才算），加上查 arXiv 上一周新提交的（只读、限速）：目标检索词查一次，
@@ -28,14 +23,13 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-from ...personal.clock import sched_zone
 from ...personal.daily.arxiv import match_keywords
 from ...personal.daily.quarantine import _parse_bool, parse_strict_json, scrub_line, scrub_summary
 from ...personal.ext import Action, ToolError, params
 from ...personal.goals import Template, effective_level, get_goal, live_goals, update_constraints
 from ...personal.memory import decisions as dec
 from ...personal.memory.text import evidence_ok, flat
-from ...personal.vault import parse_frontmatter, safe_name, safe_write_vault_file
+from .card import CARD_SECTIONS, RELATIONS, card_paths, card_text, edit_card, ensure_card, fits, listed, read_card, title_key, write_table
 
 log = logging.getLogger("myagent.research")
 
@@ -44,144 +38,18 @@ FOCUS = {"novelty": "评估创新性", "methods": "寻找可用方法", "both": 
 ALERTS = {"overlap": "和我的课题直接重合", "premise": "动到了我某个决定的前提", "method": "有能直接借鉴的方法"}
 DEFAULT_ALERTS = ["overlap", "premise"]
 
-CARD_SECTIONS = (("problem", "当前问题"), ("hypothesis", "假设"), ("design", "实验设计"), ("abandoned", "已放弃的路线"))
-RELATIONS = {"overlap": "直接重合", "method": "方法可借鉴", "progress": "普通进展", "unrelated": "无关"}
 VERDICTS = {"holds": "仍成立", "maybe": "可能变了", "broken": "不成立了"}
 ALERT_LABEL = {"overlap": "有论文和你的课题直接重合", "premise": "有论文动到了你某个决定的前提", "method": "有能直接借鉴的方法"}
-LIMITS = {"section": 600, "evidence": 240, "note": 160, "option": 120, "abstract": 3000}
+LIMITS = {"evidence": 240, "note": 160, "option": 120, "abstract": 3000}
 COUNTER_SLOTS = 5                       # 每轮细看的名额里，给命中反例检索词的论文留几个
 WEEKLY_AT = (6, 23, 30)                 # 周日 23:30（0=周一）：安静时段里跑，告警自然顺延进周一早报
 COARSE_EMBED_CAP = 200                  # 进向量排序的最多篇数（先按命中数截断，省嵌入调用）
-TODO = "（待补充：直接在 Obsidian 里写，或者跟我说）"
 
 DEFAULT_OPTIONS = {
     "overlap": ["换一个和这篇不重合的切入点，调整课题的问题或假设", "保留方向，把这篇当作 baseline，突出和它的差异"],
     "premise": ["重新评估这个决定（标成待重新评估）", "维持决定，记下为什么这篇不影响它"],
     "method": ["在实验设计里试用这篇的方法", "先放进文献表，之后再看"],
 }
-
-
-# ---------------- 研究卡片 ----------------
-def card_paths(goal: dict) -> tuple[str, str]:
-    c = goal["constraints"]
-    if c.get("card") and c.get("table"):
-        return c["card"], c["table"]
-    name = safe_name(re.sub(r"[#^\[\]]", "_", goal["goal"]), "课题", 60)      # 这几个字符会弄断 [[双链]]
-    return f"Research/{name}.md", f"Research/{name} · 文献对照.md"
-
-
-def ensure_card(vault, store, clock, goal: dict) -> dict:
-    """建科研目标时写研究卡片骨架和空的文献表。已有同名文件一律不碰（可能是用户自己的）。"""
-    if not vault:
-        return {"written": False, "reason": "no_vault"}
-    card_rel, table_rel = card_paths(goal)
-    out = {"card": card_rel, "table": table_rel, "written": False}
-    if not (vault / card_rel).exists():
-        lines = ["---", f"id: research:{goal['id']}", f"goal_id: {goal['id']}", f"title: {goal['goal']}", "---", "",
-                 f"# {goal['goal']}", ""]
-        for key, label in CARD_SECTIONS:
-            lines += [f"## {label}", goal["goal"] if key == "problem" else TODO, ""]
-        table_name = table_rel.rsplit("/", 1)[-1].removesuffix(".md")
-        lines += ["## 相关决定", "（我记下的决定见 /决定；这里写你自己的备注）", "", "## 文献对照", f"[[{table_name}]]", ""]
-        res = safe_write_vault_file(vault, store, card_rel, "\n".join(lines), note_id=f"research:{goal['id']}",
-                                    kind="research", title=goal["goal"])
-        out["written"] = res.get("written", False)
-    if not (vault / table_rel).exists():
-        safe_write_vault_file(vault, store, table_rel, render_table(goal, []), note_id=f"research-table:{goal['id']}",
-                              kind="research", title=f"{goal['goal']} · 文献对照")
-    update_constraints(store, clock, goal["id"], card=card_rel, table=table_rel)
-    return out
-
-
-def read_card(vault, goal: dict) -> dict:
-    """读研究卡片的各节（用户的文件也能读，只是不能写）。读不到就只有“当前问题” = 目标标题。"""
-    out = {key: "" for key, _ in CARD_SECTIONS}
-    text = ""
-    if vault:
-        path = vault / card_paths(goal)[0]
-        if path.is_file():
-            text = path.read_text(encoding="utf-8", errors="replace")
-    _, body = parse_frontmatter(text) if text else ({}, "")
-    by_label = {label: key for key, label in CARD_SECTIONS}
-    cur = None
-    for line in body.splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
-        if m:
-            cur = by_label.get(m.group(1))
-            continue
-        if cur and line.strip() and TODO not in line:
-            out[cur] = (out[cur] + "\n" + line.strip()).strip()[:LIMITS["section"]]
-    out["problem"] = out["problem"] or goal["goal"]
-    return out
-
-
-def card_text(card: dict) -> str:
-    return "\n".join(f"{label}：{card[key]}" for key, label in CARD_SECTIONS if card.get(key))
-
-
-def edit_card(vault, store, clock, goal: dict, section: str, text: str) -> dict:
-    """改研究卡片的一节（D73 ⑩ 要确认：网关把它标成审批档）。用户改过的卡片只返回提议，不写。"""
-    labels = dict(CARD_SECTIONS)
-    if section not in labels:
-        raise ValueError(f"section 只能是 {' / '.join(labels)}")
-    if not vault:
-        raise ValueError("没有配置知识库（PA_VAULT），研究卡片写不了。")
-    card_rel, _ = card_paths(goal)
-    path = vault / card_rel
-    if not path.is_file():
-        ensure_card(vault, store, clock, goal)
-    old = path.read_text(encoding="utf-8", errors="replace")
-    text = " ".join(str(text).split())[:LIMITS["section"]]
-    pat = re.compile(rf"(^##\s+{re.escape(labels[section])}\s*\n)(.*?)(?=^##\s|\Z)", re.S | re.M)
-    new = pat.sub(lambda m: m.group(1) + text + "\n\n", old, count=1) if pat.search(old) else \
-        old.rstrip() + f"\n\n## {labels[section]}\n{text}\n"
-    res = safe_write_vault_file(vault, store, card_rel, new, note_id=f"research:{goal['id']}", kind="research",
-                                title=goal["goal"])
-    return {**res, "section": labels[section], "text": text}
-
-
-# ---------------- 文献对照表 ----------------
-def _cell(text) -> str:
-    return " ".join(str(text or "").replace("|", "／").split())
-
-
-def render_table(goal: dict, rows: list[dict]) -> str:
-    lines = ["---", f"id: research-table:{goal['id']}", f"goal_id: {goal['id']}", "untrusted_source: true", "---", "",
-             f"# {goal['goal']} · 文献对照", "",
-             "> 由 Orbit 每周跟踪时追加：关系和说明来自隔离分读器，依据是论文摘要原文的摘录。删掉某一行不会被加回来。", "",
-             "| 日期 | 论文 | 来源 | 关系 | 依据（摘要原文） | 说明 |", "| --- | --- | --- | --- | --- | --- |"]
-    for r in rows:
-        title = f"[{_cell(r['title'])}]({r['url']})" if r.get("url") else _cell(r["title"])
-        day = datetime.fromtimestamp(r["seen_at"], _tz()).strftime("%Y-%m-%d")
-        lines.append(f"| {day} | {title} | {r['source']} | {RELATIONS.get(r['relation'], '')} | "
-                     f"{_cell(r.get('evidence'))} | {_cell(r.get('note'))} |")
-    return "\n".join(lines) + "\n"
-
-
-def _tz():
-    return sched_zone()
-
-
-def write_table(vault, store, clock, goal: dict) -> tuple[int, str]:
-    """把还没写进文献表的行补进去（整份按表重写）。返回 (新写入几行, 没写的原因)。"""
-    if not vault:
-        return 0, "no_vault"
-    q = ("SELECT * FROM goal_papers WHERE goal_id = ? AND stage = 'judged' AND relation IN ('overlap','method','progress')"
-         " AND written = ? ORDER BY seen_at, key")
-    pending = [dict(r) for r in store.db.execute(q, (goal["id"], 0))]
-    if not pending:
-        return 0, ""
-    done = [dict(r) for r in store.db.execute(q, (goal["id"], 1))]
-    _, table_rel = card_paths(goal)
-    res = safe_write_vault_file(vault, store, table_rel, render_table(goal, done + pending),
-                                note_id=f"research-table:{goal['id']}", kind="research",
-                                title=f"{goal['goal']} · 文献对照")
-    if not res.get("written"):
-        return 0, res.get("reason") or "unknown"
-    with store.db:
-        store.db.executemany("UPDATE goal_papers SET written = 1 WHERE goal_id = ? AND key = ?",
-                             [(goal["id"], r["key"]) for r in pending])
-    return len(pending), ""
 
 
 # ---------------- 候选与粗筛 ----------------
@@ -235,7 +103,9 @@ async def fill_counter_terms(store, qllm, premises: list[dict]) -> str:
 
 
 def _seen(store, goal_id: str) -> set[str]:
-    return {r[0] for r in store.db.execute("SELECT key FROM goal_papers WHERE goal_id = ?", (goal_id,))}
+    """看过的：每周跟踪时细看或跳过的（按 key），和精读时已经对照过的（按标题，两边的 key 不一样）。"""
+    return ({r[0] for r in store.db.execute("SELECT key FROM goal_papers WHERE goal_id = ?", (goal_id,))}
+            | {title_key(r["title"]) for r in fits(store, goal_id)})
 
 
 def venue_candidates(store, goal: dict) -> list[dict]:
@@ -243,7 +113,8 @@ def venue_candidates(store, goal: dict) -> list[dict]:
     rows = store.db.execute("SELECT key, title, url, abstract, first_seen FROM venue_papers"
                             " WHERE abstract IS NOT NULL AND abstract != ''")
     return [{"key": f"venue:{r['key']}", "source": "venue", "title": r["title"], "url": r["url"] or "",
-             "abstract": r["abstract"], "published": r["first_seen"]} for r in rows if f"venue:{r['key']}" not in seen]
+             "abstract": r["abstract"], "published": r["first_seen"]}
+            for r in rows if f"venue:{r['key']}" not in seen and title_key(r["title"]) not in seen]
 
 
 def arxiv_candidates(store, goal: dict, items: list[dict]) -> list[dict]:
@@ -251,7 +122,7 @@ def arxiv_candidates(store, goal: dict, items: list[dict]) -> list[dict]:
     out = []
     for it in items:
         key = f"arxiv:{it['ext_id']}"
-        if key not in seen and it.get("body"):
+        if key not in seen and title_key(it["title"]) not in seen and it.get("body"):
             out.append({"key": key, "source": "arxiv", "title": it["title"], "url": it.get("url") or "",
                         "abstract": it["body"], "published": it.get("published") or 0.0})
     return out
@@ -595,20 +466,17 @@ def _started(store, clock, goal: dict, vault) -> str:
     note = ""
     try:
         if rel := ensure_card(vault, store, clock, goal).get("card"):
-            note = f"研究卡片在知识库 {rel}，把假设和实验设计补上，对照会更准。"
+            note = f"研究卡片在知识库 {rel}，发 /课题 {goal['id']} 花几分钟聊一聊，我用你的原话把它填上，对照会更准。"
     except Exception:
         log.exception("研究卡片写入失败（目标 %s）", goal["id"])
     return note + f"每周日夜里查一轮，周一早报里给你周报；想现在就看可以发 /目标 run {goal['id']}。"
-
-
-_LISTED = "stage = 'judged' AND relation IN ('overlap','method','progress')"
 
 
 def _summary(store, clock, g: dict) -> dict:
     one = lambda sql: store.db.execute(sql, (g["id"],)).fetchone()
     last = one("SELECT started_at FROM goal_runs WHERE goal_id = ? ORDER BY started_at DESC LIMIT 1")
     return {"pending_alerts": one("SELECT COUNT(*) FROM goal_alerts WHERE goal_id = ? AND status = 'pending'")[0],
-            "papers": one(f"SELECT COUNT(*) FROM goal_papers WHERE goal_id = ? AND {_LISTED}")[0],
+            "papers": len(listed(store, g["id"])),
             "last_run": last[0] if last else None}
 
 
@@ -622,11 +490,12 @@ def _detail(store, clock, g: dict, vault) -> dict:
         "alert_on": [ALERTS[a] for a in c.get("alert_on") or [] if a in ALERTS],
         "card": {"path": card_rel if vault and (vault / card_rel).is_file() else None, "table": table_rel,
                  "owner": owner["owner"] if owner else None,
-                 "sections": [{"label": label, "text": card.get(key, "")} for key, label in CARD_SECTIONS]},
+                 "sections": [{"label": label, "text": card.get(key, "")} for key, label in CARD_SECTIONS],
+                 "gaps": [label for key, label in CARD_SECTIONS if not card.get(key) or card[key] == g["goal"]]},
         "papers": [{"title": r["title"], "source": r["source"], "relation": RELATIONS.get(r["relation"], ""),
                     "relation_key": r["relation"], "evidence": r["evidence"] or "", "note": r["note"] or "",
                     "seen_at": r["seen_at"], "written": bool(r["written"]), "premises": json.loads(r["premises_json"] or "[]")}
-                   for r in rows(f"SELECT * FROM goal_papers WHERE goal_id = ? AND {_LISTED} ORDER BY seen_at DESC, coarse DESC LIMIT 40")],
+                   for r in listed(store, g["id"])[::-1][:40]],
         "alerts": [{"id": a["id"], "kind": ALERT_LABEL.get(a["kind"], a["kind"]), "text": a["text"], "status": a["status"],
                     "created_at": a["created_at"]}
                    for a in rows("SELECT * FROM goal_alerts WHERE goal_id = ? ORDER BY created_at DESC LIMIT 10")],
@@ -661,4 +530,4 @@ def make_actions(store, clock, vault) -> list[Action]:
                    "改科研目标的研究卡片某一节（problem 当前问题 / hypothesis 假设 / design 实验设计 / abandoned 已放弃的路线），"
                    "用户明确要改时才用；text 尽量用用户的原话。每周对照论文时读的就是这张卡片。", research_card_edit,
                    params(["goal_id", "section", "text"], goal_id="string", section="string", text="string"),
-                   describe=lambda a: f"改研究卡片的「{a.get('section')}」：{str(a.get('text'))[:60]}")]
+                   describe=lambda a: f"改研究卡片的「{a.get('section')}」：{str(a.get('text'))[:60]}", outside=True)]

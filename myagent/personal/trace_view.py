@@ -18,7 +18,8 @@ from .names import table, title
 
 STATUS = {"ok": "完成", "error": "出错", "cancelled": "被中断", "running": "正在运行", "blocked": "没有执行", "warning": "告警"}
 CALLERS = {"main": "对话", "bg": "后台", "quarantine": "分读器"}
-CHOICES = {"once": "允许了一次", "task": "本任务内都允许", "deny": "拒绝了", "timeout": "超时没人答，按拒绝处理"}
+CHOICES = {"once": "允许了一次", "task": "本任务内都允许", "deny": "拒绝了", "timeout": "超时没人答，按拒绝处理",
+           "later": "当时没人点，留着等你批准", "gone": "没发出去，按拒绝处理"}
 SHOWS = ("all", "chat", "jobs", "error")
 NOT_JOBS = {"run", "memory", "card", "ws", "error"}         # 其余的都算后台任务，扩展自己记的种类也在里面
 ROUTINE = {"heartbeat", "urgent-check"}       # 默认收起：每小时一次的截止日检查，和 D89 之前每半小时一次的例行检查

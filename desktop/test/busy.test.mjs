@@ -34,6 +34,17 @@ test('和网关断开：排着的和没选的都拿回来，只拿一次', () =>
   const b = new Busy();
   b.queued = ['甲', '乙'];
   b.ask('丙');
-  assert.deepEqual(b.lost(), ['甲', '乙', '丙']);
-  assert.deepEqual(b.lost(), []);
+  assert.deepEqual(b.lost(), { back: ['甲', '乙', '丙'], kept: 0 });
+  assert.deepEqual(b.lost(), { back: [], kept: 0 });
+});
+
+test('网关会把收下的话存着：断开时只退回没送到的和还没选的（D97）', () => {
+  const b = new Busy();
+  const sent = b.message('甲', 'queue', true);
+  b.received(sent.id);
+  b.queued = ['甲'];
+  b.message('乙', 'queue', true);            // 发出去了，网关还没说收到
+  b.ask('丙');
+  assert.deepEqual(b.lost(true), { back: ['乙', '丙'], kept: 1 });
+  assert.deepEqual(b.lost(true), { back: [], kept: 0 });
 });

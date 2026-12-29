@@ -30,6 +30,8 @@ class Tool:
     read_only: bool = False      # 权限层用：只读工具可以免审批
     untrusted: bool = False      # 结果来自外部内容（论文摘要、代码仓库）：这次 run 打上 tainted，结果也记进日志（external）
     describe: Callable[[dict], str] | None = None   # 审批卡片上给人看的一句话（参数本身看不出后果时用）
+    outside: bool = False        # 会动数据库以外的东西（文件、命令、别的程序）：做到一半被强行结束的话，重启后查不出做没做（D97）
+    resume: Callable[[dict], str] | None = None     # 断在这一步也能接着做：拿存着的进度问它放不放心，放心就返回空串，不放心说清哪里可能只做了一半
 
     def schema(self) -> dict:
         return {"type": "function",
@@ -165,12 +167,12 @@ def make_tools(cwd: Path) -> dict[str, Tool]:
         Tool("read_file", "读取文本文件，输出带行号。大文件用 offset/limit 分段读。",
              params(["path"], path="string", offset="integer", limit="integer"), read_file, read_only=True),
         Tool("write_file", "创建新文件或整体覆盖文件。修改已有文件优先用 edit_file。",
-             params(["path", "content"], path="string", content="string"), write_file),
+             params(["path", "content"], path="string", content="string"), write_file, outside=True),
         Tool("edit_file", "精确替换：old_text 必须与文件内容逐字一致且只出现一次。",
              params(["path", "old_text", "new_text"], path="string", old_text="string", new_text="string"),
-             edit_file),
+             edit_file, outside=True),
         Tool("shell", "在工作区执行 shell 命令（Windows 上是 PowerShell）。用于搜索、运行测试、git 等。"
              "下载文件用 curl.exe -L -o 文件名 URL（用户能看到实时进度），大文件和 git clone 把 timeout 设大。",
-             params(["command"], command="string", timeout="integer"), shell),
+             params(["command"], command="string", timeout="integer"), shell, outside=True),
     ]
     return {t.name: t for t in tools}

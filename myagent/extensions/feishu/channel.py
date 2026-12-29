@@ -31,11 +31,13 @@ from ...personal.telemetry import mute_console
 log = logging.getLogger("myagent.feishu")
 LABELS = {"once": "已允许一次", "task": "本任务内总是允许", "deny": "已拒绝"}
 MAX_CARD_CHARS = 3000
+ACK_SECONDS = 2.5       # 飞书等 3 秒，超过就当没收到、过会儿重投
 _slot = threading.Lock()
 
 
 class FeishuChannel:
     name = "feishu"
+    keeps_cards = True
 
     def __init__(self, app_id, app_secret, owner_open_id=None, *, pairing=None, on_pair=None, domain="https://open.feishu.cn"):
         self.app_id, self.app_secret, self.owner, self.domain = app_id, app_secret, owner_open_id, domain
@@ -121,7 +123,6 @@ class FeishuChannel:
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
         if msg.message_id in self.seen:
             return
-        self.seen.append(msg.message_id)
         if msg.chat_type != "p2p":
             return  # 只认主人的单聊。群聊和陌生人的消息是不可信输入，这个项目不处理
         text = json.loads(msg.content).get("text", "").strip() if msg.message_type == "text" else None
@@ -134,7 +135,21 @@ class FeishuChannel:
         elif text is None:
             asyncio.run_coroutine_threadsafe(self.send("暂时只支持文字消息。"), self.loop)
         elif text:
-            self.loop.call_soon_threadsafe(self.gateway.submit, Inbound(self.name, text))
+            self._hand_over(Inbound(self.name, text, source_id=msg.message_id))
+        self.seen.append(msg.message_id)
+
+    def _hand_over(self, item: Inbound):
+        """等网关存好了再返回（D97）：返回就等于告诉飞书“收到了”，它不会再投。没存好就抛出去，飞书过一会儿会重投；
+        那时如果其实已经存过，网关按 source_id 认得出来。"""
+        async def submit():
+            self.gateway.submit(item)
+        asyncio.run_coroutine_threadsafe(submit(), self.loop).result(timeout=ACK_SECONDS)
+
+    def _answer(self, fut, value: dict, choice: str):
+        if not fut.done():
+            fut.set_result(choice)
+        else:                            # 刚好到时间的那一下点的：算过后才批准的
+            self._run_card(value)
 
     def _on_card(self, data):
         from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
@@ -147,8 +162,10 @@ class FeishuChannel:
             choice = value.get("choice", "deny")
             fut = self.pending.get(value.get("approval_id", ""))
             if fut:
-                self.loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(choice))
-            return say(LABELS.get(choice, "已处理"))
+                self.loop.call_soon_threadsafe(self._answer, fut, dict(value), choice)
+                return say(LABELS.get(choice, "已处理"))
+            self.loop.call_soon_threadsafe(self._run_card, dict(value))       # 那一轮已经结束了，或者网关重启过（D97）
+            return say("收到，正在处理")
         toast = card_actions.toast(self.gateway, kind, value.get("action", ""))
         if toast is None:
             return say("已收到")

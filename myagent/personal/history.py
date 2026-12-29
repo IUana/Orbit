@@ -27,7 +27,7 @@ def items(events: list[dict], refs: dict[int, dict] | None = None, notes: dict[i
     turn = None
     last_ai: dict[int, dict] = {}
     for i, e in enumerate(events):
-        if e.get("type") != "message":
+        if e.get("type") != "message" or e.get("aside"):      # aside：只给模型看的说明，比如“用户拒绝了等着的那一步”
             continue
         m = e["message"]
         role = m.get("role")

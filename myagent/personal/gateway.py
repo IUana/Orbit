@@ -14,13 +14,15 @@
 import asyncio
 import contextvars
 import dataclasses
+import json
 import logging
+import sqlite3
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
 from ..agent import Agent
-from ..session import Session
+from ..session import INTERRUPTED, NOT_STARTED, Session
 from ..tools import ToolError
 from .approval import Approvals
 from .autonomy import PERMISSION_KV, PERMISSION_MODES, STANDARD, Autonomy
@@ -31,10 +33,13 @@ from .commands import COMMANDS, brief_actions
 from .daily.planner import plan_candidates
 from .delivery import Delivery
 from .jobs import Jobs
+from .mailbox import Mailbox
 from .profile import advance_profile_init, has_active_profile_init
 from .prompts import build_personal_prompt
 from .ptools import make_note_tools
+from .recovery import Recovery
 from .selfdoc import make_self_docs_tool
+from .steps import Steps
 from .talks import Talks
 from .pages import PAGES, SLOW
 from . import cards, names
@@ -49,10 +54,11 @@ from .ext import ExtensionHost, Turn, done
 from . import goals as goals_mod
 from . import rule_actions, rule_watch, rules
 from .telemetry import Tracer, attach_usage_recorder
+from .unfinished import Unfinished
 
 log = logging.getLogger("myagent.gateway")
 
-# 当前这一轮对话 / 这条命令里等着发的确认卡片：[(渠道, 卡片, 文字版)]，回复发出后再发，见 Gateway._emit_card。
+# 当前这一轮对话 / 这条命令里等着发的确认卡片：[(渠道, 卡片, 文字版, 在表 card_queue 里的编号)]，回复发出后再发，见 Gateway._emit_card。
 # 用 ContextVar 而不是实例字段：对话跑着的时候用户还能敲斜杠命令，两边的卡片不能混
 _CARDS = contextvars.ContextVar("pending_cards", default=None)
 _ASKED = contextvars.ContextVar("asked", default=None)      # 正在执行的命令是从哪个渠道敲的：卡片发回那里，不是上一轮对话的渠道
@@ -73,7 +79,8 @@ class Gateway:
         self.channels = channels              # 只有连上了的；扩展的渠道等 run_forever 开始才启动（plug）
         self.opened = False
         self.inbox: asyncio.Queue[Inbound] = asyncio.Queue()
-        self.approvals = Approvals(cfg.approval_timeout)
+        self.mail = Mailbox(memory.store, clock)      # 用户的话先存下来再处理，被强行结束也不丢（D97）
+        self.approvals = Approvals(cfg.approval_timeout, memory.store, clock)
         self.ext = ExtensionHost(self, ext_opts)      # D83：功能以扩展的形式接入，底座不认识任何具体扩展
         self.autonomy = self.load_autonomy()
         self.settings = Settings(cfg.home)        # D70：设置页 / 首启向导经本机渠道读写配置
@@ -90,9 +97,9 @@ class Gateway:
         self.stopped: list[Agent] = []       # 用户中断的那一轮里的 agent：停下来之后从这里取没人回答的消息
         self.active: list[Agent] = []        # 正在运行的 agent 栈；steering 发给最里层
         self.origin: str | None = None        # 当前主 run 来自哪个渠道
-        self.pending_notes: list[tuple[str, bool]] = []   # 主 run 进行中发出的主动消息，run 结束后补进主会话，见 note()
+        self.pending_notes: list[tuple[str, dict]] = []   # 主 run 进行中发出的主动消息，run 结束后补进主会话，见 note()
         self.followups: list[Inbound] = []    # 这一轮结束后再处理的消息：用户选了“排到下一轮”，或到达时 agent 已停、任务还没收尾
-        self.stopped_queue: list[str] = []    # 用户中断时还排着队的消息：停下来之后和插话一起退回输入框
+        self.stopped_queue: list[Inbound] = []    # 用户中断时还排着队的消息：停下来之后和插话一起退回输入框
         self.turn: Turn | None = None         # 主会话正在跑（或刚跑完）的一轮
         self._after_interrupt = False         # 这一轮是用户打断上一个任务后开始的（D82）
         self.kickoff: str | None = None      # 命令回复之后要接着跑的一轮（from_user=False），比如 /复盘 的访谈说明
@@ -102,6 +109,9 @@ class Gateway:
         if getattr(self.memory, "tracer", None) is None:
             self.memory.tracer = self.tracer
         self._attach_usage()
+        self.steps = Steps(memory.store, clock)   # 每一步写操作做没做完（D97）
+        self.unfinished = Unfinished(self)        # 做到一半被强行结束的那一轮
+        self.recovery = Recovery(self)            # 重启之后把没办完的接上；过后才批准的写操作也归它
         self.reminders = ReminderBook(self.scheduler, self.memory.store)
         self.reminders.sync()
         self.actions = self._build_actions()
@@ -148,6 +158,7 @@ class Gateway:
                                         judged=lambda conclusion: self.ext.first("judged", conclusion)),
             rule_actions.make_rule_actions(store, self.clock, show_card=self._show_card, session=lambda: self.main_agent().session, llm=self.memory.llm),
             brief_actions(self),
+            ([self.unfinished.action()], {}),
             make_config_actions(self.settings, self.apply_settings, self._config_changed),
         ):
             reg.extend(actions, usage)
@@ -187,6 +198,10 @@ class Gateway:
     def busy(self) -> bool:
         return bool(self.main_task and not self.main_task.done())
 
+    def asked_from(self) -> str | None:
+        """正在执行的这条命令是从哪个渠道敲的。"""
+        return _ASKED.get() or self.origin
+
     def approval_channel(self):
         # 编码子 agent 运行期间审批改走手机（D55 ③）：它的 shell 读得到本机接口的 token
         if self.coder_running() and (remote := self.remote_channel()):
@@ -221,6 +236,7 @@ class Gateway:
             return
         if ch in self.ext.channels():      # 连的这会儿扩展可能又关掉了
             self.channels[ch.name] = ch
+            self.recovery.wake.set()
 
     def coder_running(self) -> bool:
         return any(getattr(a, "name", "") == "coder" for a in self.active)
@@ -231,6 +247,10 @@ class Gateway:
         coder.name = "coder"
         coder.on("before_tool", self.approvals.hook(coder, self.policy("coder"), self.approval_channel, task_grants=True))
         coder.on("event", self.forward_event)
+        coder.on("event", self._logged)
+        coder.perform = partial(self.steps.run, coder)
+        if self.steps.fill(coder):               # 接着做重启前的：断在的那一步要么没轮到，要么可能只做了一半
+            coder.session.close_calls(INTERRUPTED if self.steps.half(coder.session, coder.tools) else NOT_STARTED)
         self.active.append(coder)
         try:
             return await coder.run(prompt, from_user=False)
@@ -412,9 +432,11 @@ class Gateway:
             agent.on("before_run", self._interrupt_note)
             agent.on("run_end", self.memory.after_run)
             agent.on("before_tool", self.ext.guard)
-            agent.on("before_tool", self.approvals.hook(agent, self.policy("main"), self.approval_channel))
+            agent.on("before_tool", self.approvals.hook(agent, self.policy("main"), self.approval_channel, keep=True))
             agent.on("event", self.forward_event)
+            agent.on("event", self._logged)
             agent.on("event", self.tracer.agent_event_hook())
+            agent.perform = partial(self.steps.run, agent)
             self.main = agent
         return self.main
 
@@ -460,30 +482,42 @@ class Gateway:
             else:
                 self.memory.archive_done(name)
 
-    async def _run_main(self, text: str, channel: str, *, from_user: bool = True):
-        """from_user=False：系统替用户发起的一轮（比如 /复盘 的访谈说明），不记 raw，不会被当成用户原话。"""
+    def _logged(self, type_, data):
+        """用户的话已经写进会话日志：收件箱里那份可以清掉了（D97）。"""
+        if type_ in ("agent_start", "steered"):
+            self.mail.done(data["meta"].get("inbox", 0))
+
+    async def _run_main(self, text: str, channel: str, *, from_user: bool = True, item: Inbound | None = None, calls=(),
+                        since: int | None = None, tries: int = 0, approved: int = 0):
+        """from_user=False：系统替用户发起的一轮（比如 /复盘 的访谈说明），不记 raw，不会被当成用户原话。
+        calls：先由代码做掉的几步（用户过后才批准的那一步）；approved 是它的编号。
+        since：接着跑日志里从这里开始、重启前没跑完的那一轮；tries：接着做第几次了（unfinished.pick_up）。"""
         # trace 预览会落进 PA_HOME/logs/traces.jsonl：原话里有密钥 / 证件号就脱敏（不变量 10，12-12 防呆测试）
         preview = self.memory.store.redact_sensitive(text[:120])
         with self.tracer.span("run", "main", attrs={"channel": channel, "input": preview}) as sp:
             agent = self.main_agent()
             via = None if channel.startswith("local") else channel
             relay = getattr(self.channels.get("local"), "relay", None) if via else None
-            if relay and from_user:
+            if relay and from_user and since is None:
                 await relay("user", text, via)      # D71 ⑤：桌面端实时显示手机上的对话（TUI 只显示一行提示）
             replay_from = len(agent.session.events)          # 含这一轮的 system prompt 变化，回放时一起看
             sp.set_attr("session", self.rel_home(agent.session.path))
             agent.set_system_prompt(self.system_prompt())   # core memory 和 active skill 列表改动从这一轮生效
             self.origin = channel
             self.active = [agent]
-            start_idx = len(agent.session.events)
+            start_idx = len(agent.session.events) if since is None else since
             turn = self.turn = Turn(text, from_user, agent.session, start_idx)
-            _CARDS.set([])      # 这一轮跑在自己的 Task 里，不用复位
+            _CARDS.set([(self.channels[channel], json.loads(c["card"]), c["fallback"], c["id"]) for c in self.recovery.take_cards()]
+                       if tries else [])      # 这一轮跑在自己的 Task 里，不用复位
             self.stopped = []
+            self.unfinished.started(start_idx, channel, tries=tries, approved=approved)       # 被强行结束的话，重启时靠它知道停在哪
             try:
                 self.pending_undo.clear()
-                turn.reply = await agent.run(text, from_user=from_user, meta={"via": via} if via else None)
+                meta = {**({"via": via} if via else {}), **({"inbox": item.id} if item and item.id else {})}
+                turn.reply = await agent.run(text, from_user=from_user, meta=meta, calls=calls, since=since)
                 reply = "\n\n".join([turn.reply, *self.ext.collect("footer", turn)])
                 await self.channels[channel].reply(reply)
+                self.unfinished.finished(resumed=tries > 0)
                 await self._send_refs(channel, agent, start_idx)
                 if relay:
                     await relay("assistant", reply, via)
@@ -494,20 +528,30 @@ class Gateway:
             except asyncio.CancelledError:
                 turn.error = "cancelled"
                 sp.set_status("cancelled")
-                await self.channels[channel].reply("[已停止]")
-                await self._return_unanswered(channel)
+                if not agent.leaving:
+                    await self.channels[channel].reply("[已停止]")
+                    await self._return_unanswered(channel)
             except Exception as e:  # 模型或网络出错：告诉用户，进程不退出
                 turn.error = f"{type(e).__name__}: {e}"
                 sp.set_status("error", turn.error)
                 log.exception("main run failed")
+                more = self.unfinished.failed() if tries and self.unfinished.running else ""
                 try:
                     from .onboarding import brief_error
-                    await self.channels[channel].reply(f"[出错了] {brief_error(e, timeout=None)}")
+                    did = "你批准的那一步已经执行了，接着往下说的时候出的错。" if approved and self.approvals.get(approved)["state"] == "doing" else ""
+                    await self.channels[channel].reply(f"[出错了] {did}{brief_error(e, timeout=None)}{more}")
                 except Exception:   # 渠道自己也挂了（比如断网发不出去）：至少别让异常从 run 里漏出去
                     log.exception("发送错误提示也失败了（渠道 %s）", channel)
             finally:
-                await self._flush_cards()       # 中断或出错时，已经生成的预览照样给用户看
-                self.ext.collect("turn_end", turn, own=[(0, lambda t: rule_watch.after_turn(self.memory.store, self.clock, t))])
+                if not (agent.leaving and turn.error == "cancelled"):      # 网关要关了：什么都不收，重启后从断的地方接着做
+                    if approved:
+                        self.approvals.settle(approved, stopped=turn.error == "cancelled")
+                    elif item:                      # 召回时就出了错的，话没写进日志：用户已经看到报错，重启后不再自己处理一遍
+                        self.mail.done(item.id)
+                    if self.unfinished.running:
+                        self.unfinished.finished(resumed=tries > 0)
+                    await self._flush_cards()       # 中断或出错时，已经生成的预览照样给用户看
+                    self.ext.collect("turn_end", turn, own=[(0, lambda t: rule_watch.after_turn(self.memory.store, self.clock, t))])
                 self.active = []
                 sp.set_attr("events", [replay_from, len(agent.session.events)])
                 self._flush_notes()
@@ -520,8 +564,9 @@ class Gateway:
             return False
         if hasattr(self.channels.get(self.origin), "return_input"):
             if not keep_queue:
-                self.stopped_queue = [i.text for i in self.followups if i.channel == self.origin]
-                self.followups = [i for i in self.followups if i.channel != self.origin]
+                mine = lambda i: i.channel == self.origin and not (i.approved or i.resume)      # 不是用户说的话，退不回输入框，照样轮到它
+                self.stopped_queue = [i for i in self.followups if mine(i)]
+                self.followups = [i for i in self.followups if not mine(i)]
             self.stopped = list(self.active)     # 停止过程中 coder 会从 active 里摘掉，先记下来
             for a in self.stopped:
                 a.hold_inbox = True
@@ -531,7 +576,10 @@ class Gateway:
     async def _return_unanswered(self, channel: str):
         agents, self.stopped = self.stopped, []
         queued, self.stopped_queue = self.stopped_queue, []
-        texts = [t for a in agents for t in a.take_unanswered()] + queued
+        said = [t for a in agents for t in a.take_unanswered()]
+        texts = [*said, *(i.text for i in queued)]
+        for n in [getattr(t, "meta", {}).get("inbox", 0) for t in said] + [i.id for i in queued]:
+            self.mail.done(n)                # 回到输入框里了，不归收件箱管了
         if queued:
             self._notify_queue(channel)
         if texts:
@@ -591,22 +639,30 @@ class Gateway:
             return str(path)
 
     def _flush_notes(self):
-        if self.pending_notes and not self.busy():
+        if self.pending_notes and not self.busy() and not self.unfinished.due():      # 重启前断着的那一轮要原地接着跑，日志里先别插话
             if self.needs_reset(self.main_agent().session):       # 夜里没开机，早报先到：写进新的一段，不然中午一换会话它就没了
                 self.rotate("daily")
             session = self.main_agent().session
-            for text, not_memory in self.pending_notes:       # 标上 tainted 的，整理 episode 时只留占位，不会混进长期记忆
-                session.add_message({"role": "assistant", "content": text}, **({"tainted": True} if not_memory else {}))
+            for text, marks in self.pending_notes:       # 标上 tainted 的，整理 episode 时只留占位，不会混进长期记忆
+                session.add_message({"role": "assistant", "content": text}, **marks)
             self.pending_notes.clear()
 
-    def note(self, label: str, text: str, *, not_memory: bool = False):
-        """主动发给用户的话补进主会话，接着聊的时候模型知道自己说过；正在跑的一轮结束了再写。"""
-        self.pending_notes.append((f"[{label} · {fmt_time(self.clock.now())}] {text}", not_memory))
+    def note(self, label: str, text: str, *, not_memory: bool = False, aside: bool = False):
+        """主动发给用户的话补进主会话，接着聊的时候模型知道自己说过；正在跑的一轮结束了再写。aside：只给模型看，历史里不显示。"""
+        marks = {k: True for k, on in (("tainted", not_memory), ("aside", aside)) if on}
+        self.pending_notes.append((f"[{label} · {fmt_time(self.clock.now())}] {text}", marks))
         self._flush_notes()
 
     # ---------------- 入口 ----------------
-    def submit(self, item: Inbound):
+    def submit(self, item: Inbound) -> bool:
+        """先存进数据库再排队（D97）。返回 False：渠道重复投递的，已经收过了。"""
+        try:
+            if not self.mail.put(item):
+                return False
+        except sqlite3.Error:            # 磁盘满了之类：存不下也别让用户的话石沉大海，照常处理
+            log.exception("收到的消息没能存下来，直接处理")
         self.inbox.put_nowait(item)
+        return True
 
     async def run_forever(self):
         # 启动日志里明写调度时区：以后怀疑“提醒时间不对”时先看这一行
@@ -629,6 +685,7 @@ class Gateway:
             # 首次见面的开场白（D72）要在渠道开张之前写进主会话：桌面端一连上就拉历史，正好看到它
             from . import onboarding as ob
             ob.greet_once(self.memory.store, self.clock, self.main_agent().session)
+            self.recovery.start()
         for ch in self.channels.values():
             await ch.start(self)
         self.opened = True
@@ -640,8 +697,10 @@ class Gateway:
             log.warning("模型未配置（缺 %s），网关以设置模式启动", ", ".join(self.setup_missing))
             ticker = asyncio.create_task(asyncio.Event().wait())
         else:
+            self.spawn(self.recovery.run(), name="recovery")
             self.spawn(self.jobs.startup(), name="startup-catch-up")
             ticker = asyncio.create_task(self.scheduler.run_forever())
+        beat = asyncio.create_task(self.unfinished.beat())
         try:
             while True:
                 item = await self.inbox.get()
@@ -653,8 +712,13 @@ class Gateway:
                     log.exception("处理消息失败（渠道 %s）：%s", item.channel, item.text[:80])
         finally:
             ticker.cancel()
+            beat.cancel()
+            self.approvals.closing = True        # orbit stop、设置页里重启：等着点的审批、还没写进日志的话都留到下次
             if self.busy():
+                for a in self.active:            # 做到一半的也留着：不当成用户不想做了
+                    a.leaving = True
                 self.main_task.cancel()
+                await asyncio.wait([self.main_task], timeout=10)
             await self.memory.drain()
             for ch in list(self.channels.values()):
                 try:
@@ -664,29 +728,46 @@ class Gateway:
             loop.set_exception_handler(prev_handler)
 
     async def handle(self, item: Inbound):
+        if item.approved or item.resume:
+            if self.busy():
+                self._hold(item)
+            elif item.resume:
+                if more := self.unfinished.pick_up():
+                    self._start_main(channel=item.channel, item=item, **more)
+            elif self.approvals.get(item.approved)["state"] == "approved":
+                self._start_main("", item.channel, from_user=False, item=item)
+            return
         text = item.text.strip()
         text = self.ext.as_said(text) or text        # item 留着原话：排队后退回输入框的应该是用户敲的那一句
+        if item.again and (text.startswith("/") or not self.busy()):
+            await self.recovery.remind(item)
         if text.startswith("/"):
             # 先执行命令，再找回复对象：pa 的连接可能在排队期间断开了（2026-12-08：这里抛 KeyError 把网关整个带崩，
             # 那笔 /记账 也没记上）。命令照常执行，回复对象不在就只记日志
             token, asked = _CARDS.set([]), _ASKED.set(item.channel)
+            self.mail.doing(item.id)
             try:
                 await self._handle_command(text, item)
             finally:
+                for q in _CARDS.get():       # 敲命令的窗口已经关了，没地方发
+                    self.card_sent(q[3])
                 _CARDS.reset(token)
                 _ASKED.reset(asked)
+                self.mail.done(item.id)
             return
         if self.setup_missing:
+            self.mail.done(item.id)
             await self.channels[item.channel].reply(setup_hint(self.setup_missing))
             return
         if not self.busy() and has_active_profile_init(self.memory.store):
             res = advance_profile_init(self.memory.store, self.clock, text)
+            self.mail.done(item.id)
             await self.channels[item.channel].reply(res["message"])
             return
         if self.busy():
             running = bool(self.active and self.active[-1].running)
             if item.if_busy == "steer" and running:
-                self.active[-1].steer(text)   # 正在干活：插进下一个 step（有 sub-agent 时发给 sub-agent）
+                self.active[-1].steer(text, **({"inbox": item.id} if item.id else {}))   # 正在干活：插进下一个 step（有 sub-agent 时发给 sub-agent）
             elif item.if_busy == "interrupt" and running and self.origin == item.channel:   # 只能打断自己发起的
                 self._hold(dataclasses.replace(item, if_busy="queue", interrupted=True), first=True)
                 self.stop_run(keep_queue=True)
@@ -716,13 +797,17 @@ class Gateway:
         if kickoff is not None and not self.busy():   # /复盘 这类命令：回完提示后由 agent 接着往下聊
             self._start_main(kickoff, item.channel, from_user=False)
 
-    def _start_main(self, text: str, channel: str, *, from_user: bool = True, item: Inbound | None = None):
-        if self.needs_reset(self.main_agent().session):
+    def _start_main(self, text: str, channel: str, *, from_user: bool = True, item: Inbound | None = None, **more):
+        """more：接着做重启前那一轮时才有，见 _run_main 和 unfinished.pick_up。"""
+        if not more and self.needs_reset(self.main_agent().session):
             self.rotate("daily")
         self._after_interrupt = bool(item and item.interrupted)
+        if item and item.approved:
+            text, more["calls"] = self.recovery.step(item.approved)
+            more["approved"] = item.approved
         if item and item.ref and hasattr(self.channels.get(channel), "turn_started"):
             self.channels[channel].turn_started(item.ref)
-        self.main_task = asyncio.create_task(self._run_main(text, channel, from_user=from_user))
+        self.main_task = asyncio.create_task(self._run_main(text, channel, from_user=from_user, item=item, **more))
         self.main_task.add_done_callback(self._requeue_followups)
 
     def _requeue_followups(self, _task):
@@ -733,30 +818,40 @@ class Gateway:
             self._notify_queue(channel)
         self.ext.settle()          # 这一轮里改过扩展的开关或设置：现在换，赶在下一条消息之前
 
-    async def _emit_card(self, ch, card: dict, text_fallback: str):
+    async def _emit_card(self, ch, card: dict, text_fallback: str, *, keep: bool = True):
         """确认卡片一律跟在回复后面（12-22 issue：以前工具一执行就发，卡片总是抢在 agent 说话之前弹出来）。
         主会话的一轮、一条斜杠命令各有自己的队列（_CARDS），回复发出去之后由 _flush_cards 发；
-        不在这两种场景里（早报、定时任务），或者对方收到回复就断开（orbit cmd / ask），就立即发。"""
+        不在这两种场景里（早报、定时任务），或者对方收到回复就断开（orbit cmd / ask），就立即发。
+        排队的存进数据库，和生成它的那一步一起提交：没发出去就断了的，重启后补发（D97）。keep=False：别处会再摆出来，不用存。"""
         queue = _CARDS.get()
         if queue is None or getattr(ch, "cards_before_reply", False):
             await ch.send_card(card, text_fallback=text_fallback)
         else:
-            queue.append((ch, card, text_fallback))
+            n = 0
+            if keep:
+                with self.memory.store.db as db:
+                    n = db.execute("INSERT INTO card_queue(channel, card, fallback, at) VALUES (?, ?, ?, ?)",
+                                   (ch.name, json.dumps(card, ensure_ascii=False), text_fallback, self.clock.time())).lastrowid
+            queue.append((ch, card, text_fallback, n))
 
-    @staticmethod
-    def _drop_cards(preview_ids: set[str]):
+    def card_sent(self, n: int):
+        if n:
+            with self.memory.store.db as db:
+                db.execute("DELETE FROM card_queue WHERE id = ?", (n,))
+
+    def _drop_cards(self, preview_ids: set[str]):
         """同一轮里又出了一份同主题的预览：还在排队的旧卡片不再发（D77 ⑩）。"""
-        queue = _CARDS.get()
-        if queue and preview_ids:
-            queue[:] = [q for q in queue if not any(
-                (b.get("value") or {}).get("preview_id") in preview_ids
-                for e in q[1].get("elements", []) for b in e.get("actions", []))]
+        queue = _CARDS.get() or []
+        for q in [q for q in queue if any((b.get("value") or {}).get("preview_id") in preview_ids
+                                          for e in q[1].get("elements", []) for b in e.get("actions", []))]:
+            queue.remove(q)
+            self.card_sent(q[3])
 
     async def _flush_cards(self):
         """发排队的卡片。发不出去就退回纯文本（正文里有 confirm / discard 命令），不能让预览悄悄消失。"""
         queue = _CARDS.get()
         while queue:
-            ch, card, text = queue.pop(0)
+            ch, card, text, n = queue.pop(0)
             try:
                 await ch.send_card(card, text_fallback=text)
             except Exception as e:
@@ -765,6 +860,7 @@ class Gateway:
                     await ch.reply(text)
                 except Exception:
                     log.exception("卡片的文字版也没发出去")
+            self.card_sent(n)
 
     async def _show_card(self, card: dict, text_fallback: str, *, channel: str | None = None) -> bool:
         """预览卡：发给发起这一轮（或这条命令）的渠道；渠道不支持或发送失败返回 False，由调用方改发文字。"""

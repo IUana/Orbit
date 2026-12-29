@@ -6,7 +6,8 @@ import pytest
 
 from myagent.extensions.learning import mastery, sections, spots
 from myagent.extensions.life.ledger import load_rules
-from myagent.extensions.papers.deep_read import quarantine_deep_read
+from myagent.extensions.papers import deep_read
+from myagent.extensions.papers.paper_text import Block, Paper
 from myagent.extensions.papers.venue_pool import VenuePool
 from myagent.llm import FakeLLM
 from myagent.personal import rules
@@ -249,7 +250,8 @@ def test_writing_rules_reach_the_models_that_write_notes(tmp_path):
     asked = []
     llm = FakeLLM(completions=lambda messages: asked.append(str(messages)) or "{}")
     asyncio.run(spots.propose_spot(llm, store, clock, concept="策略梯度"))
-    asyncio.run(quarantine_deep_read(llm, arxiv_id="1", title="A", abstract_or_body="b", store=store))
+    with pytest.raises(Exception):                  # 回的是空 JSON，不存笔记；这里只看问了什么
+        asyncio.run(deep_read.read(llm, Paper(title="A", blocks=[Block("摘要", "b")]), store=store))
     assert len(asked) == 2 and all("公式用行内写法" in x and "- 先说直觉" not in x for x in asked)
 
 

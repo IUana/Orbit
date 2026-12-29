@@ -3,6 +3,7 @@ import contextlib
 import importlib
 import json
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +17,19 @@ from myagent.personal.gateway import Gateway
 from myagent.personal.memory.embed import HashEmbedder
 from myagent.personal.memory.manager import MemoryManager
 from myagent.personal.memory.store import MemoryStore
+
+FREEZING = []       # 正在拷目录：conftest 里“步骤中途不许写文件”的检查先放行
+SLY = []            # 没标 outside、却动了文件的工具写的是哪个文件：有就算测试没过
+
+
+def freeze(src, dst):
+    """把磁盘上的目录整个拷一份：等于程序在这一刻被杀，从副本重新起一个网关就是重启（D97）。"""
+    FREEZING.append(1)
+    try:
+        shutil.copytree(src, dst)
+    finally:
+        FREEZING.pop()
+
 
 # 每类后台调用的 prompt 里都有一句独特的话，路由靠它分辨
 MARKERS = {

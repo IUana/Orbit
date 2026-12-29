@@ -1,6 +1,9 @@
 title = "科研跟踪"
-description = "每周按你的科研目标查一轮新论文，对照研究卡片和你做决定的前提，重合或前提变了就告诉你"
+description = "用你的原话填好研究卡片；每周按它查一轮新论文，重合或前提变了就告诉你；读完一篇论文，对照出能借什么、撞了多少"
 unlisted = "on"
+
+[commands]
+"/课题" = "研究卡片：/课题 看全部 · /课题 <编号，或新课题的一句话> 用几分钟访谈填好 · cancel"
 
 [names]
 goal = "目标跟踪"
@@ -8,4 +11,7 @@ goal = "目标跟踪"
 goal-weekly = "每周目标跟踪"
 goal-run = "科研跟踪"
 goal-alert = "目标告警"
-"research_*" = "改研究卡片"
+"research_*" = "研究卡片"
+research_card = "确认研究卡片"
+fit = "对照课题"
+research = "科研"

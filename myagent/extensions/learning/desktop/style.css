@@ -55,8 +55,18 @@
 .pf-curve .grid { stroke: var(--line); } .pf-curve .target { stroke: var(--alert); stroke-dasharray: 4 4; }
 .pf-curve .line { fill: none; stroke: var(--study); stroke-width: 2; stroke-linecap: round; } .pf-curve .ahead { stroke-dasharray: 1 5; }
 .pf-curve .dot { fill: var(--study); stroke: var(--bg); stroke-width: 2; } .pf-curve .cross { stroke: var(--faint); }
-.pf-events li { padding: 8px 0; } .pf-events li + li { border-top: 1px solid var(--line); }
+.pf-events > li { padding: 8px 0; } .pf-events > li + li { border-top: 1px solid var(--line); }
 #profile-body .pf-events q { color: var(--text); font-size: 14.5px; }
+.pf-asked { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 4px; } .pf-asked summary { cursor: pointer; color: var(--muted); }
+.pf-asked details[open] { flex-basis: 100%; } #profile-body .pf-asked .md :is(ul, ol) { list-style: revert; padding-left: 20px; margin: 4px 0; }
+
+/* 论文页的“弄懂它”（D94 ③） */
+.concept-list > li { padding: 12px 0; border-top: 1px solid var(--line); }
+.concept-list > li:first-child { border-top: 0; }
+.concept-name { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 15px; }
+.concept-name:has(input) { cursor: pointer; }
+.concept-name input { width: auto; flex: none; margin: 0; accent-color: var(--accent); }
+.concepts .btn-row { align-items: center; margin-top: 10px; }
 
 /* 为什么是这个（弹窗） */
 .pf-why, .pf-why p { margin: 0; padding: 0; }

@@ -18,10 +18,28 @@ from .tools import External, ToolError
 # 当前这一轮 run 属于哪个会话、用户消息落在日志第几条（D74 ⑦）。内核只负责设，钩子和工具（比如召回日志）
 # 读它把记录对到具体某一轮；同一个 Task 里的工具调用都看得到，run 结束就复位。
 CURRENT_RUN = contextvars.ContextVar("current_run", default=None)
+# 正在处理的是哪一个工具调用（编号）：审批要把“等用户点头的那一步”记下来，程序重启之后还对得上（D97）
+CURRENT_CALL = contextvars.ContextVar("current_call", default=None)
+
+
+class Later(str):
+    """before_tool 钩子返回它：这一步先不做，但不是被拒绝（比如等用户批准）。内容原样给模型看，不算出错。"""
+
+
+class Said(str):
+    """用户插进来的一句话，另外带着要一起落进日志的附加字段（比如收件箱编号）。别处当普通字符串用。"""
+    meta: dict = {}
 
 
 async def maybe_await(x):
     return await x if inspect.isawaitable(x) else x
+
+
+def error_text(e: Exception) -> str:
+    """工具抛出来的错，写成给模型看的话。"""
+    if isinstance(e, ToolError):
+        return str(e)
+    return f"参数错误: {e}" if isinstance(e, TypeError) else f"{type(e).__name__}: {e}"      # TypeError：参数名 / 类型不对
 
 
 class Agent:
@@ -35,6 +53,8 @@ class Agent:
         self.unanswered: list[str] = [] # 已经插进日志、但模型还没回过一条完整回复的 steering 消息
         self.hold_inbox = False         # 用户中断且渠道能退回输入框时由网关设：取消时不把 inbox 写进日志，留给 take_unanswered
         self.running = False
+        self.leaving = False            # 程序要关了、不是用户不想做了：取消时不收尾，重启后接着跑（D97）
+        self.perform = lambda tool, args: tool.call(**args)     # 真正执行一步；网关换成会记“做完了没有”的那个（personal/steps.py）
         self.run_state: dict = {}       # 本次 run 的临时状态：起点、是否接触过不可信内容
         self.set_system_prompt(system_prompt)
 
@@ -71,16 +91,20 @@ class Agent:
             self.run_state["compact_failed"] = True
         self.emit("compaction_end", tokens_before=used, tokens_after=estimate_tokens(self.context()), error=error)
 
-    def steer(self, text: str):
-        self.inbox.append(text)
+    def steer(self, text: str, **meta):
+        """meta：和 run 的 meta 一样，跟着这句话落进日志。"""
+        said = Said(text)
+        said.meta = meta
+        self.inbox.append(said)
 
     def drain_inbox(self):
         """只在 step 边界调用：此时上一批 tool_call 都已有结果，插入 user 消息不会拆散配对。"""
         while self.inbox:
             text = self.inbox.pop(0)
-            self.session.add_message({"role": "user", "content": text}, raw=text, steered=True)
+            meta = getattr(text, "meta", {})
+            self.session.add_message({"role": "user", "content": text}, **meta, raw=text, steered=True)
             self.unanswered.append(text)
-            self.emit("steered", text=text)
+            self.emit("steered", text=text, meta=meta)
 
     def take_unanswered(self) -> list[str]:
         """取走这一轮里用户插的、还没得到回应的话（12-22 issue：Esc 中断后这些消息就消失了）。
@@ -90,22 +114,30 @@ class Agent:
         return texts
 
     # ---- 主循环 ----
-    async def run(self, user_text: str, *, from_user: bool = True, meta: dict | None = None) -> str:
+    async def run(self, user_text: str, *, from_user: bool = True, meta: dict | None = None, calls=(), since: int | None = None) -> str:
         """from_user=False 用于 cron / heartbeat 这类系统发起的 run：不记 raw，记忆抽取不会把它当成用户原话。
-        meta：随用户消息一起落进日志的附加字段（比如消息来自哪个渠道），不进模型上下文。"""
+        meta：随用户消息一起落进日志的附加字段（比如消息来自哪个渠道），不进模型上下文。
+        calls：请求模型之前先做这几步，由代码定（比如用户事后批准的那一步），日志里和模型自己发起的一样。
+        since：接着跑日志里从第 since 个事件开始、没跑完的那一轮（程序被强行结束过）。那句话已经在日志里，不再写一遍。"""
         self.running = True
-        self.run_state = {"start": len(self.session.events), "tainted": False}
+        self.run_state = {"start": len(self.session.events) if since is None else since,
+                          "tainted": since is not None and any(e.get("external") for e in self.session.events[since:])}
         self.unanswered, self.hold_inbox = [], False
         run_token = CURRENT_RUN.set({"session": self.session.path.name, "turn": self.run_state["start"], "agent": self.name})
         try:
-            prefix = ""
-            for fn in self.hooks["before_run"]:  # 记忆召回：写进 user 消息，跟着日志走，system prompt 保持稳定
-                prefix += (await maybe_await(fn(user_text))) or ""
-            content = f"{prefix}\n\n{user_text}" if prefix else user_text
-            extra = {**(meta or {}), "raw": user_text} if from_user else {}
-            self.session.add_message({"role": "user", "content": content}, **extra)
+            if since is None:
+                prefix = ""
+                for fn in self.hooks["before_run"]:  # 记忆召回：写进 user 消息，跟着日志走，system prompt 保持稳定
+                    prefix += (await maybe_await(fn(user_text))) or ""
+                content = f"{prefix}\n\n{user_text}" if prefix else user_text
+                extra = {**(meta or {}), "raw": user_text} if from_user else {}
+                self.session.add_message({"role": "user", "content": content}, **extra)
             schemas = [t.schema() for t in self.tools.values()]
-            self.emit("agent_start")
+            self.emit("agent_start", meta=meta or {})
+            if calls:
+                if not self.session.open_calls:      # 接着跑的那几步已经在日志里，只差结果
+                    self.session.add_message({"role": "assistant", "content": None, "tool_calls": list(calls)})
+                await self.run_tools(calls)
             for step in range(1, self.max_steps + 1):
                 self.drain_inbox()
                 await self.maybe_compact()
@@ -136,7 +168,7 @@ class Agent:
             CURRENT_RUN.reset(run_token)
             self.running = False
             self.emit("agent_end")
-            for fn in self.hooks["run_end"]:  # 必须是同步函数，只负责登记后台任务；取消时也要执行
+            for fn in self.hooks["run_end"] if not self.leaving else ():  # 必须是同步函数，只负责登记后台任务；取消时也要执行
                 try:
                     fn(self, self.run_state["start"])
                 except Exception as e:  # 记忆系统出错不能影响对话
@@ -160,8 +192,9 @@ class Agent:
                 self.record(call, result, is_error, external)
                 pending.pop(0)
         except (asyncio.CancelledError, KeyboardInterrupt):
-            # 不变量：每个 tool_call 都必须有对应的 tool 结果，否则下次请求 provider 会报 400
-            for call in pending:
+            # 不变量：每个 tool_call 都必须有对应的 tool 结果，否则下次请求 provider 会报 400。
+            # 程序要关了就先空着：重启后知道停在哪一步；不接着做的话，写下一条消息之前也会补上（Session.append）
+            for call in pending if not self.leaving else ():
                 self.record(call, "用户中断了执行", True)
             raise
 
@@ -175,23 +208,23 @@ class Agent:
             args = json.loads(call["function"]["arguments"] or "{}")
         except json.JSONDecodeError as e:
             return f"参数不是合法 JSON（{e}），请修正后重试", True, False
-        for hook in self.hooks["before_tool"]:
-            reason = await maybe_await(hook(tool, args))  # 审批可能要等飞书卡片，所以允许 async
-            if reason:
-                self.emit("tool_blocked", name=name, args=args, reason=reason)
-                return f"调用被拦截: {reason}", True, False
-        self.emit("tool_start", name=name, args=args)
-        token = PROGRESS.set(lambda **data: self.emit("tool_progress", name=name, **data))   # 只给人看，不进日志
+        token = CURRENT_CALL.set(call["id"])
         try:
-            result, is_error = await tool.call(**args), False
-        except ToolError as e:
-            result, is_error = str(e), True
-        except TypeError as e:  # 参数名/类型不对
-            result, is_error = f"参数错误: {e}", True
-        except Exception as e:  # 兜底：工具崩溃也不能让循环崩溃（CancelledError 不是 Exception，会继续往上抛）
-            result, is_error = f"{type(e).__name__}: {e}", True
+            for hook in self.hooks["before_tool"]:
+                reason = await maybe_await(hook(tool, args))  # 审批可能要等飞书卡片，所以允许 async
+                if reason:
+                    self.emit("tool_blocked", name=name, args=args, reason=reason)
+                    return (reason, False, False) if isinstance(reason, Later) else (f"调用被拦截: {reason}", True, False)
+            self.emit("tool_start", name=name, args=args)
+            shown = PROGRESS.set(lambda **data: self.emit("tool_progress", name=name, **data))   # 只给人看，不进日志
+            try:
+                result, is_error = await self.perform(tool, args), False
+            except Exception as e:  # 工具崩溃也不能让循环崩溃（CancelledError 不是 Exception，会继续往上抛）
+                result, is_error = error_text(e), True
+            finally:
+                PROGRESS.reset(shown)
         finally:
-            PROGRESS.reset(token)
+            CURRENT_CALL.reset(token)
         external = not is_error and (tool.untrusted or isinstance(result, External))
         if external:
             self.run_state["tainted"] = True  # 这一轮的回复不进长期记忆；写记忆要不要审批看整段对话，见 personal/autonomy.py
@@ -200,6 +233,6 @@ class Agent:
         self.emit("tool_end", name=name, result=result, is_error=is_error)
         return result, is_error, external
 
-    def record(self, call, result, is_error, external=False):
+    def record(self, call, result, is_error, external=False, **meta):
         content = f"[ERROR] {result}" if is_error else result
-        self.session.add_message({"role": "tool", "tool_call_id": call["id"], "content": content}, **({"external": True} if external else {}))
+        self.session.add_message({"role": "tool", "tool_call_id": call["id"], "content": content}, **({"external": True} if external else {}), **meta)

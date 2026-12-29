@@ -99,12 +99,12 @@ def test_acceptance_needs_transfer_without_hints(tmp_path):
     text = quiz.next_item(store, clock, event_index=0)
     assert "题型：迁移" in text and "RLHF" in text and "验收题" in text
     quiz.hint(store)
-    out = quiz.grade(store, clock, result="correct", quote="换到对话安全场景也一样", user_turns=["换到对话安全场景也一样"])
+    out = quiz.grade(store, clock, result="correct", quote="换到对话安全场景也一样", where={"turns": ["换到对话安全场景也一样"]})
     assert "用了提示，不算通过" in out and goals.get_goal(store, g["id"])["status"] == "active"
     quiz.next_item(store, clock, event_index=1)                               # 结束这次测验
     st = quiz.begin(store, clock, "RLHF")                                    # 用路径名也能找到验收
     quiz.next_item(store, clock, event_index=2)
-    out = quiz.grade(store, clock, result="correct", quote="奖励模型换成规则打分也适用", user_turns=["奖励模型换成规则打分也适用"])
+    out = quiz.grade(store, clock, result="correct", quote="奖励模型换成规则打分也适用", where={"turns": ["奖励模型换成规则打分也适用"]})
     assert "验收通过" in out
     g = goals.get_goal(store, g["id"])
     assert g["status"] == "done" and g["constraints"]["passed_at"] and get_task(store, path["id"])["status"] == "done"

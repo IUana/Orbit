@@ -6,6 +6,7 @@ export class Busy {
     this.choice = '';               // 等你选“排队还是打断”的那条
     this.queued = [];               // 网关里排着的，以网关告诉的为准
     this.unshown = new Map();       // 发出去了、还没显示成用户消息的：编号 → 原文
+    this.unsaved = new Map();       // 发出去了、网关还没说存下来的：编号 → 原文
     this.seq = 0;
   }
 
@@ -21,8 +22,11 @@ export class Busy {
   message(text, mode, later = false) {
     const id = `d${++this.seq}`;
     if (later) this.unshown.set(id, text);
+    this.unsaved.set(id, text);
     return { type: 'input', text, if_busy: mode, id };
   }
+
+  received(id) { this.unsaved.delete(id); }        // 网关存下来了，断开也不会丢（D97）
 
   started(id) {                     // 轮到哪条了；发的时候已经显示过的返回 undefined
     const text = this.unshown.get(id);
@@ -34,11 +38,14 @@ export class Busy {
     for (const [id, text] of this.unshown) if (texts.includes(text)) this.unshown.delete(id);
   }
 
-  lost() {                          // 和网关断开了：没处理的全部拿回来
-    const texts = [...this.queued, this.choice].filter(Boolean);
+  // 和网关断开了：哪几句要放回输入框，网关那边存着几句。keeps：网关收下的都存着，起来后会接着处理（D97）
+  lost(keeps = false) {
+    const back = [...(keeps ? this.unsaved.values() : this.queued), this.choice].filter(Boolean);
+    const kept = keeps ? this.queued.length : 0;
     this.queued = [];
     this.choice = '';
     this.unshown.clear();
-    return texts;
+    this.unsaved.clear();
+    return { back, kept };
   }
 }

@@ -5,6 +5,7 @@ import { label, on, request, send, sourceLabel, state, verb } from './gw.js';
 import { parse, render } from './markdown.js';
 import { focusMemory } from './memory.js';
 import { Busy } from './busy.js';
+import { Recall, wants } from './recall.js';
 import { EMPTY, PLACEHOLDER, chips, homeItems, itemButton, onHome, sideCounts } from './home.js';
 
 const list = $('#messages');
@@ -15,6 +16,9 @@ const pendingBar = $('#pending');
 const archiveBar = $('#archive-bar');
 
 let running = false;
+const recall = new Recall();        // 上下键找回以前发过的话
+let past = null;            // 更早的话取到哪了：{ before, more, rest: 还没取的旧会话名, ts: 手上最早一条的时间 }
+let fetching = false;
 const busy = new Busy();    // 任务还在跑时又发的消息：等你选的那条、排着队的几条
 let turn = null;            // 正在进行的这一轮：{ el, status, tools: [], bubble, text }
 let oldest = null;          // 已加载历史里最早一条的下标（上翻用）
@@ -163,9 +167,14 @@ export async function loadHistory(session = null) {
   oldest = res.start;
   more = res.more;
   lastTs = last;
+  if (!session && !past) {              // 只在刚打开时取一次：之后发的自己会记，重连、看完旧会话回来都不用重来
+    past = { before: res.start, more: res.more, rest: null, ts: Infinity };
+    keepPast(res.items);
+  }
   if (session) archiveBar.querySelector('.when').textContent = res.items.length ? when(res.items[0].ts) : '';
   if (!session && turn) list.append(...[turn.bubble?.row, turn.status].filter(Boolean));      // 任务还在跑：接着显示进度和流式正文
   if (!session) for (const a of pendingApprovals) list.append(a);    // 切回来时没处理的审批还在
+  if (!session) for (const c of cards.values()) if (!c.chosen && c.live) list.append(c.el);      // 没点的卡片也是
   requestAnimationFrame(() => toBottom(true));
 }
 
@@ -377,13 +386,21 @@ on('relay', (msg) => {
   else addLive(assistantBubble(msg.text || '', { via: msg.via, error: (msg.text || '').startsWith('[出错了]') }));
 });
 on('bye', () => { sys('网关关闭了连接。', true); endTurn(); setRunning(false); });
-on('connection', (st) => {             // 排队的消息只在网关内存里，断开就没了：放回输入框，别让它们悄悄消失
+on('received', (msg) => busy.received(msg.id));
+on('recovered', (msg) => {              // 重启前发的这句，现在接着处理
+  said(msg.text || '');
+  if (!(msg.text || '').startsWith('/')) { setRunning(true); ensureTurn(); }
+});
+on('connection', (st) => {
   if (st.state === 'connected') return;
   if (running) { endTurn(); setRunning(false); }                    // 网关被直接结束时没有 bye，不收尾就会一直以为任务还在跑
-  const lost = busy.lost();
-  if (!lost.length) return;
-  putBack(lost);
-  sys('和网关断开了，还没处理的消息放回输入框了。');
+  cards.clear();                       // 卡片的编号只在那条连接里有效；还等着批准的，重新连上时网关会再发
+  const { back, kept } = busy.lost(state.features.includes('keeps'));
+  if (back.length) putBack(back);
+  else renderBusy();
+  const what = [kept ? `排队的 ${kept} 条它都存着，起来后接着处理。` : '', back.length ? '没送到的消息放回输入框了。' : ''].join('');
+  if (st.state === 'disconnected') sys(`${st.text || '和网关断开了'}${what ? `。${what}` : ''}`);
+  else if (what) sys(what);
 });
 
 // ---------- 对话内卡片（建议、预览、撤销）----------
@@ -406,7 +423,7 @@ on('card', (msg) => {
     msg.title ? h('div', { class: 'card-title', text: msg.title }) : null,
     md(msg.text || msg.fallback || ''),
     buttons.length ? h('div', { class: 'card-actions' }, buttons) : null);
-  cards.set(msg.id, { el, chosen: null });
+  cards.set(msg.id, { el, chosen: null, live: buttons.length > 0 });
   const anchor = turn?.status;
   if (anchor && anchor.isConnected) list.insertBefore(el, anchor);
   else addLive(el);
@@ -451,12 +468,16 @@ on('approval_request', (msg) => {
   }
 });
 
+on('approval_closed', (msg) => {        // 等够时间了：这一轮先往下走，过后还能点的那张会跟在回复后面
+  for (const el of [...pendingApprovals]) if (el.dataset.id === msg.id) expireApproval(el);
+  updatePendingBar();
+});
+
 function expireApproval(el) {
-  // 这一轮已经结束还没点：网关那边已按超时拒绝处理
   if (!pendingApprovals.has(el)) return;
   pendingApprovals.delete(el);
   el.classList.add('done');
-  el.querySelector('.card-actions')?.replaceWith(h('div', { class: 'card-done', text: '已超时或已取消，没有执行' }));
+  el.querySelector('.card-actions')?.replaceWith(h('div', { class: 'card-done', text: '没有点，先收起来了，没有执行' }));
 }
 
 function visible(el) {
@@ -481,7 +502,7 @@ function autosize() {
   input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
   input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
 }
-input.addEventListener('input', () => { autosize(); slashHint(); if (!input.value.trim()) $('#about').hidden = true; });
+input.addEventListener('input', () => { recall.leave(); autosize(); slashHint(); if (!input.value.trim()) $('#about').hidden = true; });
 
 function said(text) {
   list.querySelector('.welcome')?.remove();
@@ -512,6 +533,7 @@ export function submit(text) {
   const command = text.startsWith('/');
   if (running && !command && !canChoose()) { sys('上一条还在处理，等它结束再发（斜杠命令不受影响）'); return; }
   if (!state.connected) { sys('还没连上网关', true); return; }
+  recall.add(text);
   if (running && !command) {           // 和 TUI 一样，先选打断还是排队（D82、D86）
     busy.ask(text);
     if (typed) clearInput();
@@ -588,8 +610,56 @@ input.addEventListener('keydown', (e) => {
     const i = items.findIndex((x) => x.classList.contains('on'));
     items[i]?.classList.remove('on');
     items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.classList.add('on');
+  } else if (!e.isComposing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && wants(e.key, caret())) {
+    e.preventDefault();
+    if (e.key === 'ArrowUp') recallUp().catch((err) => sys(err.message, true));
+    else recalled(recall.down());
   }
 });
+
+// ---------- 上下键找回以前发过的话 ----------
+function caret() {
+  const css = getComputedStyle(input);
+  const inner = input.scrollHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+  return { at: input.selectionStart, end: input.value.length, selected: input.selectionStart !== input.selectionEnd,
+    oneLine: inner < 1.6 * parseFloat(css.lineHeight), browsing: recall.back > 0 };
+}
+
+function recalled(text) {
+  if (text === null) return;
+  input.value = text;                 // 不发 input 事件：那是自己动手改；也不弹斜杠菜单，不然上下键就被它接走了
+  slashPop.hidden = true;
+  autosize();
+  input.setSelectionRange(text.length, text.length);
+}
+
+function keepPast(items) {            // 会话里的下标换会话就不作数了，按时间认哪些已经有了
+  recall.older(items.filter((it) => it.role === 'user' && it.ts < past.ts).map((it) => it.text));
+  if (items.length) past.ts = Math.min(past.ts, items[0].ts);
+}
+
+async function recallUp() {
+  if (fetching) return;
+  if (recall.end && past) {           // 手上的翻完了：先取今天更早的，再取前几天的
+    fetching = true;
+    try {
+      while (recall.end) {
+        let res;
+        if (past.more) res = await request({ type: 'history', session: past.session, before: past.before });
+        else {
+          past.rest ??= (await request({ type: 'history_sessions' })).sessions.map((s) => s.name);
+          if (!past.rest.length) break;
+          past.session = past.rest.shift();
+          res = await request({ type: 'history', session: past.session });
+        }
+        past.before = res.start;
+        past.more = res.more;
+        keepPast(res.items);
+      }
+    } finally { fetching = false; }
+  }
+  recalled(recall.up(input.value));
+}
 
 // ---------- “+”菜单（D71 ⑦）与斜杠补全 ----------
 const plusMenu = $('#plus-menu');

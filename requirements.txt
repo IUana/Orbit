@@ -12,5 +12,7 @@ prompt_toolkit
 rich
 # 差旅 agent（D58）：连 mcp-server-12306 等 MCP 服务；没装时火车一项写“未查询”，测试不需要它
 mcp
+# 论文深读（D94）：读 PDF 的正文、把一页画成图。BSD-3-Clause / Apache-2.0；PyMuPDF 是 AGPL，不能放进公开仓库
+pypdfium2
 # 测试
 pytest

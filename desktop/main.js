@@ -33,6 +33,8 @@ let win = null;
 let sock = null;
 let home = null;
 let buffer = '';
+let farewell = false;      // 网关自己说了再见（orbit stop）：不去等它回来
+let waiting = 0;           // 正在等网关回来的是第几次；手动重启、重新连接时作废
 
 function py(args, timeout = 60000) {
   // 在仓库根目录跑 python -m ...：网关、pa 命令都从这里找到 myagent 包
@@ -71,6 +73,7 @@ function connectOnce(st) {
 }
 
 async function connect() {
+  waiting += 1;
   status('connecting', '正在连接网关…');
   await resolveHome();
   let st = readState();
@@ -83,8 +86,28 @@ async function connect() {
     if (!st) throw new Error('网关没有启动起来');
     s = await connectOnce(st);
   }
+  attach(s);
+}
+
+// 网关意外停了，守护进程隔几秒会把它拉起来（D97）：等它，连上就接着用。不在这里启动它，免得和 orbit stop 对着干
+async function comeBack() {
+  const mine = ++waiting;
+  status('disconnected', '和网关断开了，正在等它自己起来');
+  for (let i = 0; i < 90; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (mine !== waiting) return;
+    const st = readState();
+    const s = st ? await connectOnce(st).catch(() => null) : null;
+    if (mine !== waiting) { if (s) s.destroy(); return; }
+    if (s) { attach(s); return; }
+  }
+  status('error', '网关一直没有起来。到设置里点“重启网关”，或者用 orbit status 看原因');
+}
+
+function attach(s) {
   sock = s;
   buffer = '';
+  farewell = false;
   s.setEncoding('utf8');
   s.on('data', (chunk) => {
     buffer += chunk;
@@ -95,15 +118,16 @@ async function connect() {
       if (!line.trim()) continue;
       try {
         const msg = JSON.parse(line);
+        if (msg.type === 'bye') farewell = true;
         if (win && !win.isDestroyed()) win.webContents.send('gw:message', msg);
       } catch { /* 忽略坏行 */ }
     }
   });
   s.on('close', () => {
-    if (sock === s) {
-      sock = null;
-      status('disconnected', '和网关的连接断开了');
-    }
+    if (sock !== s) return;
+    sock = null;
+    if (farewell) status('disconnected', '和网关的连接断开了');
+    else comeBack();
   });
   status('connected', '');
 }
@@ -116,6 +140,7 @@ function send(msg) {
 }
 
 async function restart() {
+  waiting += 1;              // 别再等它自己起来了，这里会重新连
   status('connecting', '正在重启网关…');
   if (sock) {
     sock.destroy();

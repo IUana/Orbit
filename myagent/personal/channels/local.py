@@ -2,7 +2,7 @@
 
 协议：每行一条 UTF-8 JSON。
     客户端 → 网关：hello{token, client, proto} · input{text, if_busy?, id?}（D82：if_busy = steer | queue | interrupt）· approval{id, choice} · card_action{card, index}
-                   · stop · status · shutdown · ping
+                   · ready（页面画好了，可以发卡片和重启前没办完的事）· stop · status · shutdown · ping
                    · settings_get · settings_set{changes} · config_file_get{name} · config_file_set{name, text}
                      · wizard_state · wizard_test_chat{provider, api_key, model?, base_url?} · wizard_test_embedding{同上}
                      · wizard_save_models{chat, embedding?} · wizard_modules{modules} · wizard_profile{answers, confirm, extra?}
@@ -10,8 +10,8 @@
                      · profile_overview · profile_spot{id} · profile_calendar（D70：都可带 req，回复原样带回）
                      · home（D79）· memory_graph（D78）· trace_overview{show, routine, limit} · trace_detail{id}（D82），都只读
     网关 → 客户端：welcome{name, status, features, commands, extensions, names} · catalog{commands, extensions, names}（开关扩展之后） · delta / tool_start / tool_progress{name, text, percent} / tool_end / compaction · interim · reply{text, running?}（running = 这是任务跑着时某条命令的回复，任务还没结束）
-                   · queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）
-                   · approval_request{id, tool, summary, allow_task_grant} · card{id, title, text, buttons}
+                   · received{id}（这条存下来了，D97）· queued{texts}（排队中的消息）· turn_started{id}（排队的那条开始处理了）· recovered{text}（重启前发的这句，现在接着处理）
+                   · approval_request{id, tool, summary, allow_task_grant} · approval_closed{id}（不等了，这张收起来）· card{id, title, text, buttons}
                    · card_result{card, text} · proactive{text, source, mirror, via?, missed?}（mirror：已经发到 via 那个渠道，这里是副本；missed：那个渠道没发出去，先在这里给用户看）· input_returned{texts}（中断后退回输入框）
                    · status{...} · error{text} · bye
                    · settings{env_file, groups, extensions, missing, files} · settings_result{changed, applied, later, restart, overridden}（later：正在跑的这轮结束后生效）
@@ -29,7 +29,7 @@
 安全边界（D55 ③）：
 - token 每次启动重新生成，写在 PA_HOME/gateway.json；只听 127.0.0.1。
 - coding sub-agent 运行期间拒绝新连接：它的 shell 和用户同权限，读得到 token，不能让它连上来替用户点“允许”。
-- 连接断开时未答的审批按拒绝处理。
+- 连接断开时未答的审批：主对话的留着，24 小时内还能点（D97）；编码子 agent 的按拒绝处理。
 同用户进程本来就能直接改 memory.db，这层防护针对的是“借接口绕过审批”，不是操作系统级隔离。
 """
 import asyncio
@@ -48,7 +48,9 @@ from . import Inbound
 log = logging.getLogger("myagent.local")
 
 PROTO = 1
-FEATURES = ["if_busy"]      # 客户端据此判断能不能让用户选“打断 / 排队”：连着更新前的网关时退回以前的插话
+# 客户端据此判断：if_busy = 能让用户选“打断 / 排队”，连着更新前的网关时退回以前的插话；
+# keeps = 收下的话网关都存着（D97），断开后不用再放回输入框，只放回没收到 received 的
+FEATURES = ["if_busy", "keeps"]
 MAX_LINE = 1 << 20
 HELLO_TIMEOUT = 5.0
 FORWARD_EVENTS = {"delta", "tool_start", "tool_progress", "tool_end", "compaction"}
@@ -106,7 +108,7 @@ class LocalConn:
 
     def __init__(self, server: "LocalServer", name: str, writer: asyncio.StreamWriter, client: str):
         self.server, self.name, self.writer, self.client = server, name, writer, client
-        self.closed = False
+        self.closed = self.ready = False
         self.cards_before_reply = client == "cmd"   # orbit cmd / ask 收到 reply 就断开，卡片排在后面会收不到
         self.pending: dict[str, asyncio.Future] = {}
         self.cards: dict[str, list[dict]] = {}   # 发出去还没点的卡片：编号 → 各按钮的 value
@@ -170,8 +172,15 @@ class LocalConn:
         self.write({"type": "input_returned", "texts": texts})
         await self.flush()
 
-    async def send(self, text):
-        self.write({"type": "proactive", "text": text, "source": "direct", "mirror": False})
+    labels_source = True
+
+    async def send(self, text, source: str = "direct"):
+        self.write({"type": "proactive", "text": text, "source": source, "mirror": False})
+        await self.flush()
+
+    async def recovered(self, text: str):
+        """重启前发的这句现在接着处理：客户端显示成一条用户消息，后面的回复才接得上。"""
+        self.write({"type": "recovered", "text": text})
         await self.flush()
 
     async def send_card(self, card: dict, text_fallback: str = ""):
@@ -199,7 +208,7 @@ class LocalConn:
 
     async def ask_approval(self, req):
         if self.closed:
-            return "deny"
+            return "gone"
         fut = asyncio.get_running_loop().create_future()
         self.pending[req.id] = fut
         self.write({"type": "approval_request", "id": req.id, "tool": req.tool, "summary": req.summary,
@@ -209,17 +218,21 @@ class LocalConn:
             return await fut
         finally:
             self.pending.pop(req.id, None)
+            if fut.cancelled():              # 等够时间了，或者用户中断了这一轮
+                self.write({"type": "approval_closed", "id": req.id})
 
-    def answer(self, approval_id: str, choice: str):
+    def answer(self, approval_id: str, choice: str) -> bool:
         fut = self.pending.get(approval_id)
-        if fut is not None and not fut.done():
-            fut.set_result(choice if choice in ("once", "task") else "deny")
+        if fut is None or fut.done():
+            return False
+        fut.set_result(choice if choice in ("once", "task") else "deny")
+        return True
 
     def close(self):
         self.closed = True
-        for fut in self.pending.values():   # 断线：没答的审批一律按拒绝
+        for fut in self.pending.values():   # 断线：没有人能在这里点了
             if not fut.done():
-                fut.set_result("deny")
+                fut.set_result("gone")
         for task in list(self.tasks):
             task.cancel()
         try:
@@ -284,6 +297,10 @@ class LocalServer:
 
     async def reachable(self) -> bool:
         return any(c.client == "tui" for c in self._live())
+
+    def window(self) -> str | None:
+        """现在开着的窗口（最近连上的那个），画好了的才算；没有就是 None。"""
+        return next((c.name for c in reversed(self._live()) if c.client == "tui" and c.ready), None)
 
     async def send(self, text, source: str = "direct", *, missed: str = ""):
         """网关把 local 当作主动消息的投递渠道（没有手机入口）时走这里；missed：本来该发到那个渠道，没发出去。"""
@@ -383,10 +400,18 @@ class LocalServer:
                 await conn.flush()
                 return
             mode = msg.get("if_busy")
-            gw.submit(Inbound(conn.name, text, if_busy=mode if mode in ("queue", "interrupt") else "steer",
-                              ref=str(msg.get("id") or "")[:40]))
+            ref = str(msg.get("id") or "")[:40]
+            gw.submit(Inbound(conn.name, text, if_busy=mode if mode in ("queue", "interrupt") else "steer", ref=ref))
+            if ref:
+                conn.write({"type": "received", "id": ref})
+                await conn.flush()
+        elif kind == "ready":
+            conn.ready = True
+            conn.spawn(gw.recovery.on_ready(conn))
         elif kind == "approval":
-            conn.answer(str(msg.get("id") or ""), str(msg.get("choice") or "deny"))
+            aid, choice = str(msg.get("id") or ""), str(msg.get("choice") or "deny")
+            if not conn.answer(aid, choice) and aid.startswith("p"):       # 刚好到时间、还没收起来的那一下点的
+                await conn.send(describe(gw.on_card_action({"kind": "approval", "approval_id": aid, "choice": choice}, conn.name)))
         elif kind == "card_action":
             cid = str(msg.get("card") or "")
             value = conn.card_action(cid, msg.get("index"))

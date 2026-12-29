@@ -2,7 +2,8 @@
 
     python -m myagent                 coding agent（和原手册一样的 REPL，只是循环变成了 async）
     python -m myagent -p "任务"        coding agent headless 模式
-    python -m myagent gateway         Personal Agent 常驻网关（无窗口后台跑；orbit start 就是这样拉起它的）
+    python -m myagent gateway         Personal Agent 常驻网关（无窗口后台跑；orbit start 就是这样拉起它的）。先起的是守护进程，
+                                      它再用 --supervised 拉起真正的网关，网关意外退出就重来（pa/supervise.py，D97）
     python -m myagent gateway --foreground   前台跑网关，日志打到终端，调试用（= orbit gateway --foreground）
     python -m myagent personal        旧入口，等同 gateway --foreground
 
@@ -97,6 +98,7 @@ def setup_logging(home: Path) -> Path:
 async def run_personal(foreground: bool = True):
     """常驻网关和它的本机渠道（pa、桌面端连这里），别的渠道由扩展登记。同一个 PA_HOME 只能跑一个（单实例锁）。"""
     from .pa.daemon import acquire_lock
+    from .pa.supervise import gave_up
     from .personal.channels.local import LocalServer
     from .personal.clock import Clock
     from .personal.config import Config
@@ -110,6 +112,11 @@ async def run_personal(foreground: bool = True):
     cfg = Config.from_env()
     cfg.home.mkdir(parents=True, exist_ok=True)
     lock = acquire_lock(cfg.home)
+    for _ in range(15):          # 刚停下的那个可能还在收尾、没放开锁：等几秒再说
+        if lock is not None:
+            break
+        await asyncio.sleep(0.2)
+        lock = acquire_lock(cfg.home)
     if lock is None:
         print(f"已经有一个网关在用 {cfg.home}（orbit status 查看）。")
         return
@@ -137,6 +144,7 @@ async def run_personal(foreground: bool = True):
                            mode=cfg.facts_mode, recall_k=cfg.recall_k, min_relevance=cfg.min_relevance,
                            reflect_threshold=cfg.reflect_threshold)
     gateway = Gateway(cfg, main_llm, memory, clock, {"local": LocalServer(cfg.home, cfg.local_port)}, quarantine_llm=quarantine_llm, online=True, setup_missing=missing)
+    gateway.recovery.crashed(gave_up(cfg.home, clear=True))
     try:
         await gateway.run_forever()
     finally:
@@ -147,6 +155,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="myagent")
     ap.add_argument("mode", nargs="?", choices=["code", "personal", "gateway"], default="code")
     ap.add_argument("--foreground", action="store_true", help="gateway 模式：前台运行，日志打到终端")
+    ap.add_argument("--supervised", action="store_true", help=argparse.SUPPRESS)      # 守护进程拉起来的
     ap.add_argument("-p", "--print", dest="prompt", help="coding 模式非交互：执行一个任务，打印结果后退出")
     ap.add_argument("--resume", help="coding 模式：继续某个 session 文件")
     ap.add_argument("--yolo", action="store_true", help="coding 模式：跳过所有审批")

@@ -77,6 +77,12 @@ class Talks:
     def _line(self, r: Line, text: str) -> str:
         return f"[{fmt_time(r.ts)}] {r.who}：{self.memory.store.redact_sensitive(text)}"
 
+    def last_said(self, name: str, *, before: float) -> str:
+        """那段会话里，用户在某个时间之前说的最后一句。没有、或者不能再拿出来的，就是空串。"""
+        if not (self.sessions / name).is_file():
+            return ""
+        return next((r.text for r in reversed(lines(self._open(name), self.memory.unlisted(name))) if r.who == OWNER and r.ts <= before), "")
+
     # ---------------- 换会话时带几句 ----------------
     def carry(self, session: Session) -> str:
         """新会话还没有人说过话时，返回上一段的最后几句。/new 是用户自己要重新开始，那种会话没有 opened，不带。"""

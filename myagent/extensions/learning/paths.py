@@ -452,7 +452,7 @@ def find_path(store, text: str, *, exact: bool = False) -> dict | None:
 
 
 def progress(store, clock) -> list[dict]:
-    """任务页：进行中的路径和每一步的状态，现算。"""
+    """任务页：进行中的路径和每一步的状态，现算。seen 一步都没有时，页面上给“先摸底”的入口（D95）。"""
     out = []
     for t in active_paths(store):
         states = path_states(store, clock, t)

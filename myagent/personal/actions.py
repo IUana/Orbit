@@ -30,6 +30,7 @@ class Action:
     tool_guard: Callable[..., None] | None = None   # 只在模型调用时先跑的检查（失败抛 ToolError），比如核对用户原话；
                                                     # 斜杠命令的参数是用户亲手敲的，由 parse 自己校验
     describe: Callable[[dict], str] | None = None   # 审批卡片第一行（光看参数看不出后果时用）
+    outside: bool = False                      # 会动数据库以外的东西（文件、别的程序），见 Tool.outside（D97）
 
     def tool(self) -> Tool:
         run = self.run
@@ -39,7 +40,7 @@ class Action:
             def run(**kwargs):
                 guard(**kwargs)
                 return inner(**kwargs)
-        return Tool(self.name, self.description, self.schema, run, read_only=self.read_only, describe=self.describe)
+        return Tool(self.name, self.description, self.schema, run, read_only=self.read_only, describe=self.describe, outside=self.outside)
 
 
 def words(arg: str) -> list[str]:

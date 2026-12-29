@@ -16,6 +16,7 @@ from .misconceptions import BLOCKING, list_for_spot
 from .notes import write_spot
 from .prereqs import index_requires, norm, unmet_prereqs
 from .questions import list_questions
+from .teaching import for_recall
 
 
 # 还没有任何知识点的新用户，从学习对话里替他找几个候选（D24 的门槛：宁缺毋滥）
@@ -80,7 +81,7 @@ async def dedup_spot(llm, store, *, title: str, summary: str = "", vault_root: P
     return {"op": "NEW", "target_id": None, "target_title": title, "path": None}
 
 
-def _render_spot_markdown(spot_id: str, draft: dict, today_str: str) -> str:
+def render_spot_markdown(spot_id: str, draft: dict, today_str: str) -> str:
     meta = {
         "id": spot_id,
         "aliases": draft.get("aliases") or [],
@@ -168,7 +169,7 @@ async def propose_spot(
         "requires": requires if dedup["op"] == "NEW" else [],   # SAME 只追加补充笔记，不动原 frontmatter
         "source": source,
     }
-    markdown = _render_spot_markdown(spot_id, draft_fields, today_str)
+    markdown = render_spot_markdown(spot_id, draft_fields, today_str)
     payload = {
         "preview_id": preview_id,
         "preview_type": "spot",
@@ -238,11 +239,12 @@ def commit_spot_preview(
     return res
 
 
-def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | None = None) -> str:
+def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | None = None, unlisted=lambda session: []) -> str:
     """before_run 钩子调用：纯代码检索命中当前问题的 Top-k spots（带 level、R 和未决疑问）。
 
     D68：附上 active / repairing 的误解（suspected 还没确认，不进召回块）；
-    D66：附上没达标的 curated 先修（最多 2 个）。hinted 是这个会话里已经提示过先修的 spot，同一个只提一次。"""
+    D66：附上没达标的 curated 先修（最多 2 个）。hinted 是这个会话里已经提示过先修的 spot，同一个只提一次。
+    D96：用户说过管用或没用的讲法也带上；unlisted 见 MemoryManager.unlisted。"""
     rows = filter_reviewable([dict(r) for r in store.db.execute("SELECT * FROM spots")])
     if not rows or not query.strip():
         return ""
@@ -276,6 +278,7 @@ def recall_spots_block(store, clock, query: str, *, k: int = 2, hinted: set | No
         for m in list_for_spot(store, sp["id"], BLOCKING)[:2]:
             day = datetime.fromtimestamp(m["created_at"], clock.now().tzinfo).strftime("%m-%d")
             lines.append(f"  - 误解：用户曾认为“{m['text']}”（{day}）——相关时顺带纠正")
+        lines += for_recall(store, sp["id"], unlisted)
         if hinted is not None and sp["id"] not in hinted:
             unmet = unmet_prereqs(store, clock, sp["id"])
             if unmet:

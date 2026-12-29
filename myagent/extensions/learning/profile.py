@@ -5,9 +5,9 @@
 """
 from ...personal.goals import live_goals
 from ...personal.profile_view import gist
-from . import goal
+from . import answers, goal, teaching
 from . import misconceptions as mis
-from .mastery import TARGET_R
+from .mastery import PROBE, TARGET_R
 from .paths import active_paths, path_states, step_focus
 from .placeholders import PRACTISED
 from .prereqs import requires_of, spot_state
@@ -108,14 +108,16 @@ def suggestion(store, clock, groups: list[dict], plan: list[dict]) -> dict | Non
             "command": f"给我讲讲「{spot['title']}」，讲完出一道题" if learn else f"/测验 {spot['title']}", "reasons": reasons}
 
 
-def spot_detail(store, clock, spot_id: str) -> dict:
+def spot_detail(store, clock, spot_id: str, *, unlisted=lambda session: []) -> dict:
     sp = spot_state(store, clock, str(spot_id))
     if sp is None:
         raise ValueError(f"没有这个知识点：{spot_id}")
+    asked = answers.by_event(store, sp["id"])
     events = [{"ts": e["ts"], "kind": e["kind"], "grade": e["grade"], "level": e["level_evidence"], "quote": e["quote"] or "",
-               "qtype": e["qtype"], "hints": e["hint_level"], "result": e["result"]}
-              for e in store.db.execute("SELECT * FROM mastery_events WHERE spot_id = ? AND kind != 'exposure'"
+               "qtype": e["qtype"], "hints": e["hint_level"], "result": e["result"],
+               "probe": (e["source"] or "").startswith(PROBE), **asked.get(e["id"], {})}
+              for e in store.db.execute("SELECT * FROM mastery_events WHERE spot_id = ? AND kind != 'exposure' AND voided_at IS NULL"
                                         " ORDER BY ts DESC, id DESC LIMIT 12", (sp["id"],))]
     prereqs = [spot_state(store, clock, i) for i in requires_of(store, sp["id"])]
-    return {**spot_item(store, clock, sp), "events": events,
+    return {**spot_item(store, clock, sp), "events": events, "teaching": teaching.page_items(store, sp["id"], unlisted),
             "prereqs": [{"id": s["id"], "title": s["title"], "ok": bool(s["ok"])} for s in prereqs if s]}

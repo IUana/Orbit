@@ -7,29 +7,13 @@ import time
 from pathlib import Path
 
 from ..personal import names
+from . import supervise
 from .client import GatewayOffline, connect, load_state, request
+from .supervise import acquire_lock  # noqa: F401（网关和测试从这里取单实例锁）
 
 TASK_NAME = "Orbit Gateway"
 # D72 改名前注册的计划任务名：查询和撤销时一并认，免得老用户 orbit autostart off 删不掉旧任务、登录时起两个网关
 LEGACY_TASK_NAMES = ("MyAgent Personal Gateway",)
-
-
-def acquire_lock(home: Path):
-    """单实例锁：拿不到说明已经有一个网关在跑。返回的文件句柄要一直持有，进程退出时自动释放。"""
-    home.mkdir(parents=True, exist_ok=True)
-    f = open(home / "gateway.lock", "a+")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        return None
-    return f
 
 
 def _pythonw() -> str:
@@ -39,6 +23,7 @@ def _pythonw() -> str:
 
 
 def gateway_cmd() -> list[str]:
+    """拉起来的是守护进程，网关是它的子进程（supervise.py）。登录自启注册的也是这一条。"""
     return [_pythonw(), "-m", "myagent", "gateway"]
 
 
@@ -55,30 +40,54 @@ def start(home: Path, *, wait: float = 20.0) -> str:
     if asyncio.run(_alive(home)):
         st = load_state(home)
         return f"网关已经在运行（pid {st['pid']}，端口 {st['port']}）。"
+    if supervise.trouble(home):          # 刚崩溃过、正等着重启：不等了，现在就重来
+        supervise.call_off(home)
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     from ..personal.settings import child_env
+    began = time.time()
     proc = subprocess.Popen(gateway_cmd(), creationflags=flags, stdin=subprocess.DEVNULL, env=child_env(),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     deadline = time.time() + wait
     while time.time() < deadline:
-        if proc.poll() is not None:
-            return (f"网关启动失败（退出码 {proc.returncode}）。看 {home / 'logs' / 'gateway.out'} 和 myagent.log，"
-                    "或用 orbit gateway --foreground 在前台看报错。")
         st = load_state(home)
-        if st and st.get("pid") == proc.pid and asyncio.run(_alive(home)):
-            return f"网关已启动（pid {proc.pid}，端口 {st['port']}）。"
+        if st and st.get("started_at", 0) >= began and asyncio.run(_alive(home)):       # 早先留下的状态文件不算
+            return f"网关已启动（pid {st['pid']}，端口 {st['port']}）。"
+        if proc.poll() is not None:
+            return (f"网关启动失败{_why(supervise.gave_up(home)) or f'（退出码 {proc.returncode}）'}。看 {home / 'logs' / 'gateway.out'} 和 myagent.log，"
+                    "或用 orbit gateway --foreground 在前台看报错。")
+        st = supervise.trouble(home)
+        if st and st["crashes"] > 1:     # 不是碰巧一次：别让用户干等
+            return f"网关一启动就崩溃{_why(st)}。还会再试几次，用 orbit status 看结果；日志在 {home / 'logs' / 'gateway.out'}。"
         time.sleep(0.3)
-    return f"网关进程已拉起（pid {proc.pid}），但 {wait:.0f} 秒内没准备好；稍后用 orbit status 看。"
+    return "网关还没准备好；稍后用 orbit status 看。"
+
+
+def _why(st: dict | None) -> str:
+    """崩溃的原因给人看：里面可能带着密钥之类，过一遍脱敏。"""
+    if not st:
+        return ""
+    from ..personal.memory.write_filter import SENSITIVE_REASONS, rejection_reason
+    why = str(st.get("why") or "")
+    if rejection_reason(why) in SENSITIVE_REASONS:
+        why = "原因里有敏感内容，看日志"
+    return f"，已经连着崩溃 {st.get('count') or st.get('crashes')} 次：{why}"
 
 
 def stop(home: Path, *, wait: float = 20.0) -> str:
-    try:
-        asyncio.run(request(home, {"type": "shutdown"}, until="bye"))
-    except GatewayOffline:
-        return "网关没在运行。"
+    waiting = supervise.call_off(home)       # 先告诉守护进程别再拉了：网关收尾时出错退出，也不该又起来
     deadline = time.time() + wait
+    while True:
+        try:
+            asyncio.run(request(home, {"type": "shutdown"}, until="bye"))
+            break
+        except GatewayOffline:
+            if waiting:
+                return "网关刚崩溃过、正等着重启，已经取消。"
+            if not supervise.running(home) or time.time() > deadline:
+                return "网关没在运行。"
+            time.sleep(0.3)                  # 正在启动，还没开始收消息：等它起来再叫停
     while time.time() < deadline:   # 网关退出前要等后台记忆任务收尾
         if load_state(home) is None:
             return "网关已停止。"
@@ -91,7 +100,8 @@ def status(home: Path) -> str:
     try:
         msg = asyncio.run(request(home, {"type": "status"}, until="status"))
     except GatewayOffline as e:
-        return f"网关：离线。{e}\n自启：{autostart_state()}"
+        state = _why(supervise.trouble(home) or supervise.gave_up(home)).removeprefix("，")
+        return f"网关：离线。{state + '。' if state else ''}{e}\n自启：{autostart_state()}"
     nxt = msg.get("next_job") or {}
     lines = [f"网关：在线（pid {st['pid']}，端口 {st['port']}）",
              f"记忆召回：{'开' if msg.get('recall') else '关'}",

@@ -40,6 +40,7 @@ class OpenAICompatLLM:
     BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。"""
 
     shadow = None   # Shadow | None；类属性兜底，绕过 __init__ 构造的对象（测试里有）也能调 complete()
+    takes_effort = True
 
     def __init__(self, model=None, api_key=None, base_url=None, *, prefix="LLM", context_window=128_000):
         from openai import AsyncOpenAI
@@ -92,9 +93,10 @@ class OpenAICompatLLM:
             _report_usage(self, "stream", usage.prompt_tokens, usage.completion_tokens)
         return Reply(message, finish, usage.prompt_tokens if usage else None)
 
-    async def complete(self, messages, *, json_mode=False) -> str:
+    async def complete(self, messages, *, json_mode=False, effort=None) -> str:
         """非流式的一次性调用：压缩摘要、记忆抽取、反思都走这里。
         json_mode 要求 prompt 里出现 "json" 字样（DeepSeek 和 OpenAI 都这样规定）。
+        effort：思考多少（reasoning_effort：none / low / high），不给就用厂商默认；读长文时默认档的思考能占输出的八九成。
         配了 {prefix}_SHADOW 时，同一个请求还会发给影子服务，只记日志（见 shadow.py）。"""
         call = None
         if self.shadow:
@@ -102,7 +104,7 @@ class OpenAICompatLLM:
             call = self.shadow.begin(messages, json_mode=json_mode,
                                      caller=f"{f.f_globals.get('__name__')}.{f.f_code.co_name}")
         try:
-            text, usage = await self._complete(messages, json_mode)
+            text, usage = await self._complete(messages, json_mode, effort)
         except BaseException as e:
             if call:
                 call.done(error=f"{type(e).__name__}: {e}"[:500])
@@ -111,12 +113,21 @@ class OpenAICompatLLM:
             call.done(text=text, usage=usage)
         return text
 
-    async def _complete(self, messages, json_mode):
+    async def _complete(self, messages, json_mode, effort=None):
         kwargs = dict(model=self.model, messages=messages)
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if effort and self.takes_effort:
+            kwargs["reasoning_effort"] = effort
         for attempt in range(3):
-            r = await self.client.chat.completions.create(**kwargs)
+            try:
+                r = await self.client.chat.completions.create(**kwargs)
+            except Exception as e:
+                if getattr(e, "status_code", None) != 400 or "reasoning_effort" not in kwargs:
+                    raise
+                self.takes_effort = False            # 这家或这个模型不认这个参数：去掉重发，以后也不带
+                kwargs.pop("reasoning_effort")
+                r = await self.client.chat.completions.create(**kwargs)
             if getattr(r, "usage", None):
                 _report_usage(self, "complete", r.usage.prompt_tokens, r.usage.completion_tokens)
             if getattr(r, "choices", None):
@@ -163,7 +174,7 @@ class FakeLLM:
         _report_usage(self, "stream", self._estimate(messages), self._estimate(message), estimated=True)
         return Reply(message, finish, prompt_tokens=None)
 
-    async def complete(self, messages, *, json_mode=False) -> str:
+    async def complete(self, messages, *, json_mode=False, effort=None) -> str:
         if self.completions is None:
             return "## Goal\n(fake summary)"
         item = self._take(self.completions, messages)

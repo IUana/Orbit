@@ -18,7 +18,6 @@ from helpers import (compose_evening_checkin, feed, gateway_on, ingest_daily_sou
 from myagent.llm import FakeLLM
 from myagent.extensions.feishu.channel import FeishuChannel
 from myagent.personal.config import Config
-from myagent.extensions.papers.deep_read import quarantine_deep_read
 from myagent.extensions.papers.sections import paper_section
 from myagent.personal.daily.brief import compose_morning
 from myagent.personal.daily.quarantine import SCHEMA_LIMITS, quarantine_item
@@ -76,56 +75,6 @@ def test_quarantine_strict_schema_truncation_and_no_tools():
         assert degraded["category"] == "other"
 
     asyncio.run(scenario())
-
-
-def test_quarantine_deep_read_respects_human_owner():
-    llm = FakeLLM(completions=[
-        {
-            "short_title": "Prompt Guard",
-            "threat_model": "间接提示注入",
-            "method": "Dual LLM 隔离",
-            "setup": "AgentDojo 基准",
-            "results": "ASR 降至 0%",
-            "limitations": "额外一次轻量 LLM 调用",
-            "reproducibility": "开源代码",
-            "related_spots": ["Dual LLM"],
-        },
-        {
-            "short_title": "Prompt Guard",
-            "threat_model": "覆盖测试",
-            "method": "不应覆盖",
-            "setup": "",
-            "results": "",
-            "limitations": "",
-            "reproducibility": "",
-            "related_spots": [],
-        },
-    ])
-
-    async def scenario(tmp):
-        memory, _ = make_memory(tmp)
-        vault = Path(tmp) / "vault"
-        res1 = await quarantine_deep_read(
-            llm, arxiv_id="2611.00001", title="Prompt Guard Paper",
-            abstract_or_body="Paper body", vault_root=vault, store=memory.store, read_on="2026-12-01",
-        )
-        assert res1["written"] is True
-        note_path = Path(res1["path"])
-        assert note_path.exists()
-        assert "## 威胁模型" in note_path.read_text(encoding="utf-8")
-        # 用户在 Obsidian 中手动改写笔记后，agent 禁止覆写并切为 owner=human
-        note_path.write_text(note_path.read_text(encoding="utf-8") + "\n我的手写补充\n", encoding="utf-8")
-        res2 = await quarantine_deep_read(
-            llm, arxiv_id="2611.00001", title="Prompt Guard Paper",
-            abstract_or_body="Paper body", vault_root=vault, store=memory.store, read_on="2026-12-02",
-        )
-        assert res2["written"] is False and res2["reason"] == "owner_human"
-        assert "我的手写补充" in note_path.read_text(encoding="utf-8")
-        row = memory.store.db.execute("SELECT owner FROM notes WHERE note_id = 'paper:2611.00001'").fetchone()
-        assert row["owner"] == "human"
-
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        asyncio.run(scenario(tmp))
 
 
 def test_mail_deadline_goes_only_to_reminders_never_facts():
@@ -289,16 +238,6 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
             {"category": "paper", "action_needed": False, "due_date": None, "summary": "Prompt injection defense for agents"},
             {"category": "blog", "action_needed": False, "due_date": None, "summary": "Good security post"},
             {"category": "blog", "action_needed": False, "due_date": None, "summary": "Noisy spam post"},
-            {
-                "short_title": "Agent Defense",
-                "threat_model": "Prompt injection",
-                "method": "Isolation",
-                "setup": "Benchmark",
-                "results": "0% ASR",
-                "limitations": "Latency",
-                "reproducibility": "Code available",
-                "related_spots": ["Prompt Injection"],
-            },
         ])
         gw, _, memory, clock, _ = make_gateway(
             tmp, [], vault=vault, start=datetime(2026, 12, 8, 7, 30)
@@ -339,11 +278,10 @@ def test_paper_ranking_profile_rerank_and_feedback_loop():
         gw.on_card_action({"kind": "brief_feedback", "item_id": p1_id, "action": "not_interested"})
         assert store.all_source_weights()["arxiv"] == 1.0  # +0.2 然后 -0.2
 
-        # 点击深读：异步生成 Vault/Papers 笔记，不产生任何掌握度证据
+        # 点击深读：没联网的进程只记反馈，不拿摘要充数（读全文见 test_papers_read.py）
         gw.on_card_action({"kind": "brief_feedback", "item_id": p2_id, "action": "deep_read"})
         await asyncio.gather(*list(gw.background))
-        assert list((vault / "Papers").glob("2612.10002 *.md"))
-        assert store.db.execute("SELECT COUNT(*) FROM mastery_events").fetchone()[0] == 0
+        assert not (vault / "Papers").exists() and len(store.list_reading_queue("queued")) == 1
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         asyncio.run(scenario(tmp))

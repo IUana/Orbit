@@ -218,7 +218,8 @@ def test_task_ends_before_choosing(tmp_path, end, sent, notice):
         await tui.emit(tui.view.handle(end))
         await tui.settle_choice(end)
         assert (tui.client.sent[-1]["text"] == "还没选的") is sent and tui.view.choice is None and notice in tui.notice
-        assert tui.buffer.text == ("草稿" if sent else "还没选的\n草稿")
+        lost = "跑\n" if end["type"] == "_closed" else ""                       # 断开时网关还没说收到的那句也退回来（D97）
+        assert tui.buffer.text == ("草稿" if sent else f"{lost}还没选的\n草稿")
     asyncio.run(main())
 
 

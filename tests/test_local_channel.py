@@ -103,7 +103,7 @@ def test_approval_bound_to_requesting_connection(tmp_path):
     asyncio.run(main())
 
 
-def test_disconnect_during_approval_denies(tmp_path):
+def test_disconnect_during_approval_does_not_run_it(tmp_path):
     async def main():
         script = [{"tool_calls": [call("c1", "memory_search", query="评测")]}, "收到"]
         gw, llm, home, task = await boot(tmp_path, script)
@@ -114,7 +114,7 @@ def test_disconnect_during_approval_denies(tmp_path):
         await next_of(a, "approval_request")
         await a.close()
         await asyncio.wait_for(gw.main_task, 5)
-        assert "拒绝" in llm.seen[1][-1]["content"]
+        assert "还没有执行，在等用户批准" in llm.seen[1][-1]["content"]        # 不当成拒绝：重新打开还能点（D97，tests/test_durable.py）
         await shutdown(gw, task)
     asyncio.run(main())
 

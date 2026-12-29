@@ -49,7 +49,7 @@ def spot_detail(store, clock, root: Path | None, spot_id: str) -> dict:
         if p.is_relative_to(Path(root).resolve()) and p.is_file():   # 路径来自索引，仍校验不出知识库
             text = p.read_text(encoding="utf-8", errors="replace")[:MAX_SPOT_CHARS]
     events = [dict(e) for e in store.db.execute(
-        "SELECT ts, kind, grade, level_evidence, source FROM mastery_events WHERE spot_id = ? ORDER BY ts DESC LIMIT 20",
+        "SELECT ts, kind, grade, level_evidence, source FROM mastery_events WHERE spot_id = ? AND voided_at IS NULL ORDER BY ts DESC LIMIT 20",
         (r["id"],))]
     return {"id": r["id"], "title": r["title"], "path": r["path"], "level": r["level"] or 0,
             "retention": round(retention(r["half_life_days"] or 1.0, r["last_review"], clock.time()), 3),

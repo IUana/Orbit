@@ -23,18 +23,27 @@
 {"id": "brief-show-evening", "text": "把昨天的晚间打卡再给我看一下", "expect": ["brief_show"], "args": {"kind": "evening"}}
 {"id": "brief-feedback", "text": "早报第 12 条不感兴趣", "expect": ["brief_feedback"], "args": {"item_id": 12, "action": "not_interested"}}
 {"id": "brief-feedback-read", "text": "早报第 7 条那篇论文我想深读", "expect": ["brief_feedback"], "args": {"item_id": 7, "action": "deep_read"}}
+{"id": "paper-read-link", "text": "帮我读一下这篇论文 https://arxiv.org/abs/1706.03762", "expect": ["paper_read"]}
+{"id": "paper-read-title", "text": "把 Attention Is All You Need 这篇从头读一遍，写成笔记", "expect": ["paper_read"]}
+{"id": "research-card", "text": "我想把推荐系统冷启动这个课题的研究卡片填一填，你来问我", "expect": ["research_interview"]}
 {"id": "trip-list", "text": "我有哪些行程？", "expect": ["trip_show", "task_list"]}
 {"id": "trip-plan", "text": "12 月 20 号去上海开会 3 天，帮我排个行程", "expect": ["travel_plan"]}
 {"id": "travel-plan-prefs", "text": "下周五从杭州去北京玩三天，预算两千，想少走路", "expect": ["travel_plan"]}
 {"id": "travel-revise", "text": "刚才那个上海的行程，帮我换一趟晚一点出发的车", "expect": ["travel_revise", "trip_show"]}
+{"id": "paper-ask", "text": "聊聊论文 #3：它是怎么判断一次攻击成功的？", "expect": ["paper_ask"], "args": {"paper": 3}}
+{"id": "quiz-start-paper", "text": "考考我论文 #3 里的概念", "expect": ["quiz_start"]}
 {"id": "quiz-start-1", "text": "考考我", "expect": ["quiz_start"]}
 {"id": "quiz-start-2", "text": "开始复习", "expect": ["quiz_start"]}
 {"id": "quiz-start-topic", "text": "测一下我对 PPO 掌握得怎么样", "expect": ["quiz_start"]}
+{"id": "quiz-appeal", "text": "昨天哈希表那道测验题我觉得判错了，帮我看看原题", "expect": ["quiz_history"]}
+{"id": "quiz-void", "text": "第 3 条测验记录的题目有歧义，作废吧", "expect": ["quiz_fix", "quiz_history"], "args": {"answer_id": 3, "verdict": "void"}}
 {"id": "path-plan-1", "text": "我想学 RLHF，该按什么顺序学？", "expect": ["learn_path"]}
 {"id": "path-plan-2", "text": "学 Diffusion Model 之前要先会什么？", "expect": ["learn_path"]}
 {"id": "path-plan-3", "text": "帮我规划一下学 Agent Security 的路线", "expect": ["learn_path"]}
 {"id": "path-plan-4", "text": "帮我排一条学 Docker 的路线，三天学完，能部署自己的小项目就行", "expect": ["learn_path"]}
+{"id": "path-probe-1", "text": "开始学之前，先测测这条路径里哪些我已经会了", "expect": ["path_probe"]}
 {"id": "path-show", "text": "我的学习路径进度怎么样了？", "expect": ["path_show", "task_list"]}
+{"id": "teach-list", "text": "你记了哪些讲法对我管用？", "expect": ["teach_notes"]}
 {"id": "judge-1", "text": "我想把研究方向换成多智能体辩论，手里有一张 4090，还有三个月开题，你觉得值得做吗？", "expect": ["judgment_propose"]}
 {"id": "judge-2", "text": "我的课程项目要不要从 Flask 换成 FastAPI？现在写了 40 个接口，离交还有三周。", "expect": ["judgment_propose"]}
 {"id": "judge-3", "text": "两个题目二选一：做 LLM 幻觉检测，还是做长上下文压缩？我只会 PyTorch，时间两个月。", "expect": ["judgment_propose"]}

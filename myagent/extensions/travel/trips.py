@@ -349,8 +349,13 @@ def preview_card(payload: dict) -> dict:
     return cards.preview(f"行程预览：{p['place']} {dates}", payload["markdown"][:CARD_CHARS], "trip_preview", payload["preview_id"], "确认，存为行程")
 
 
-def _serialize(p: dict) -> dict:
+def serialize(p: dict) -> dict:
     return {**p, "start": p["start"].isoformat(), "end": p["end"].isoformat(), "depart": p["depart"].strftime("%H:%M")}
+
+
+def restore(p: dict) -> dict:
+    """serialize 的反过来：存过的行程参数读回来。"""
+    return {**p, "start": date.fromisoformat(p["start"]), "end": date.fromisoformat(p["end"]), "depart": time.fromisoformat(p.get("depart") or "08:00"), "notes": p.get("notes") or []}
 
 
 def new_preview_id() -> str:
@@ -360,7 +365,7 @@ def new_preview_id() -> str:
 def save_preview(store, p: dict, markdown: str, *, pid: str | None = None, replaces: str | None = None) -> dict:
     """replaces：修改已确认的行程时填原 trip 任务的 id，确认后覆盖它而不是新建。"""
     pid = pid or new_preview_id()
-    payload = {"preview_id": pid, "params": _serialize(p), "markdown": markdown, "status": "pending",
+    payload = {"preview_id": pid, "params": serialize(p), "markdown": markdown, "status": "pending",
                **({"replaces": replaces} if replaces else {})}
     store.kv_set(f"trip_preview:{pid}", payload)
     return {**payload, "card": preview_card(payload)}

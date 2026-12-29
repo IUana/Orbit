@@ -8,10 +8,14 @@
 D67 起 level 能降：只有测验（kind='review'）在 k 级题型上答错 / 看了答案时，level 降到 min(level, k−1)。
 对话原话证据（后台分类器）不降 level，只缩半衰期——随口一句话的分类可能不准，测验才是受控的测量；
 它抬 level 时复述 / 解释类最多到 2，只有“真的用在代码 / 实验里”（applied_in_code）能到 3。
+
+D93：掌握度可以由剩下的事件从头重放出来（rebuild），所以作废一条、改判一条都不用猜“原来是多少”。
+记分和重放都走 advance，改换算规则只改这一处。
 """
 import math
 
 from ...llm import parse_json
+from ...personal.memory.text import squeeze
 from ...personal.review_filter import filter_reviewable
 from ...personal.rules import allowed
 from .misconceptions import add_misconception
@@ -21,6 +25,8 @@ from .questions import add_question
 TARGET_R = 0.7
 MIN_HALF_LIFE = 1.0
 GRADE_MULTIPLIERS = {"hard": 1.2, "good": 2.0, "easy": 3.0}
+PROBE = "probe:"                # 摸底作答的 source 前缀（D95）
+KNOWN_HALF_LIFE = 14.0          # 还没学就能独立答对：以前学会的，记得牢，约 7 天后才到期
 EVIDENCE_MAP = {
     "recalled_definition": ("hard", 1),
     "answered_correctly": ("good", 2),
@@ -36,13 +42,16 @@ QTYPE_LABEL = {"recall": "复述", "explain": "解释", "apply": "应用", "tran
 RESULTS = ("correct", "partial", "incorrect", "skipped")
 
 
-def grade_answer(result: str, hint_level: int, qtype: str) -> tuple[str, int, int | None] | None:
+def grade_answer(result: str, hint_level: int, qtype: str, *, probe: bool = False) -> tuple[str, int, int | None] | None:
     """测验作答 → (grade, level_evidence, drop_to)。离散换算表（D67 ④），D25 的半衰期模型不动：
     无提示答对 good / 题型级；1 次提示答对 hard / 题型级；2 次提示答对或 partial hard / 题型级−1；
-    看过答案（3 级提示）或答错 again，level 降到题型级−1。skipped 不改状态，返回 None。"""
+    看过答案（3 级提示）或答错 again，level 降到题型级−1。skipped 不改状态，返回 None。
+    probe（D95）：摸底只有没用提示就答对才算，别的都返回 None：这一步还没学，答不上来不是忘了。"""
     if result == "skipped":
         return None
     k = QTYPE_LEVEL[qtype]
+    if probe:
+        return ("easy", k, None) if result == "correct" and not hint_level else None
     hint_level = max(0, min(3, int(hint_level)))
     if result == "incorrect" or hint_level >= 3:
         return "again", 0, k - 1
@@ -89,6 +98,50 @@ def compute_due(last_review: float, half_life_days: float) -> float:
     return float(last_review) + h * math.log2(1.0 / TARGET_R) * 86400.0
 
 
+def advance(state: dict, *, grade: str, level_evidence: int, ts: float, drop_to: int | None = None, source: str = "") -> dict:
+    """一条证据之后的掌握度（纯函数）。drop_to 只给测验的 again 用（D67 ⑤）：level = min(level, drop_to)；其他证据只升不降。
+    source 是摸底时，半衰期至少给到 KNOWN_HALF_LIFE。"""
+    level, h = int(state["level"] or 0), max(MIN_HALF_LIFE, float(state["half_life_days"] or MIN_HALF_LIFE))
+    if drop_to is not None and grade == "again":
+        level = min(level, max(0, int(drop_to)))
+    else:
+        level = max(level, min(3, max(0, int(level_evidence or 0))))
+    out = {**state, "level": level, "half_life_days": h, "lapses": int(state["lapses"] or 0)}
+    if grade == "again":
+        out.update(half_life_days=max(MIN_HALF_LIFE, h * 0.5), lapses=out["lapses"] + 1)
+    elif grade in GRADE_MULTIPLIERS:
+        out["half_life_days"] = max(h * GRADE_MULTIPLIERS[grade], KNOWN_HALF_LIFE if source.startswith(PROBE) else 0.0)
+    else:
+        return out                               # 手写笔记这类：只抬 level，不算复习过
+    return {**out, "last_review": ts, "due": compute_due(ts, out["half_life_days"])}
+
+
+STATE = ("level", "half_life_days", "last_review", "due", "lapses")
+
+
+def replay(store, spot_id: str) -> dict | None:
+    """只用还算数的事件，从头算一遍掌握度。不写库。"""
+    spot = store.db.execute("SELECT path, created_at FROM spots WHERE id = ?", (spot_id,)).fetchone()
+    if spot is None:
+        return None
+    # 起点和新建知识点时一样：有笔记的当天就到期，占位的等学过再说
+    state = {"level": 0, "half_life_days": 1.0, "last_review": None, "due": spot["created_at"] if spot["path"] else None, "lapses": 0}
+    for e in store.db.execute("SELECT * FROM mastery_events WHERE spot_id = ? AND kind != 'exposure' AND voided_at IS NULL"
+                              " ORDER BY ts, id", (spot_id,)):
+        conv = grade_answer(e["result"], e["hint_level"] or 0, e["qtype"]) if e["qtype"] and e["result"] else None
+        state = advance(state, grade=e["grade"], level_evidence=e["level_evidence"], ts=e["ts"], drop_to=conv[2] if conv else None,
+                        source=e["source"] or "")
+    return state
+
+
+def rebuild(store, spot_id: str) -> dict | None:
+    """把重放的结果写回知识点。不提交：和“作废哪一条”放在同一个事务里，由调用方提交。"""
+    state = replay(store, spot_id)
+    if state is not None:
+        store.db.execute(f"UPDATE spots SET {', '.join(f'{k} = ?' for k in STATE)} WHERE id = ?", (*(state[k] for k in STATE), spot_id))
+    return state
+
+
 def record_mastery_event(
     store,
     clock,
@@ -104,9 +157,7 @@ def record_mastery_event(
     result: str | None = None,
     drop_to: int | None = None,
 ) -> dict:
-    """写入掌握度事件并按严格证据边界更新 spots 表数值。
-
-    drop_to 只给测验的 again 用（D67 ⑤）：level = min(level, drop_to)。其他证据只升不降。"""
+    """写入掌握度事件并按严格证据边界更新 spots 表数值（换算规则在 advance）。"""
     if kind not in ("raw", "review", "note", "exposure"):
         raise ValueError(f"不支持的证据类型 kind={kind}")
     if grade not in ("again", "hard", "good", "easy", "none"):
@@ -117,12 +168,6 @@ def record_mastery_event(
         raise ValueError(f"找不到 spot: {spot_id}")
 
     now = clock.time()
-    old_level = int(row["level"] or 0)
-    old_h = max(MIN_HALF_LIFE, float(row["half_life_days"] or MIN_HALF_LIFE))
-    lapses = int(row["lapses"] or 0)
-    last_review = row["last_review"]
-    due = row["due"]
-
     if kind == "exposure":
         # D26 / 避坑 6：深读或接触只刷新 last_seen，绝不抬高 level 或半衰期
         with store.db:
@@ -135,49 +180,25 @@ def record_mastery_event(
         return {
             "spot_id": spot_id,
             "kind": kind,
-            "level": old_level,
-            "half_life_days": old_h,
-            "due": due,
+            "level": int(row["level"] or 0),
+            "half_life_days": max(MIN_HALF_LIFE, float(row["half_life_days"] or MIN_HALF_LIFE)),
+            "due": row["due"],
             "last_seen": now,
         }
 
-    if drop_to is not None and grade == "again":
-        new_level = min(old_level, max(0, int(drop_to)))
-    else:
-        new_level = max(old_level, min(3, max(0, int(level_evidence))))
-    if grade == "again":
-        new_h = max(MIN_HALF_LIFE, old_h * 0.5)
-        lapses += 1
-        last_review = now
-        due = compute_due(now, new_h)
-    elif grade in GRADE_MULTIPLIERS:
-        new_h = old_h * GRADE_MULTIPLIERS[grade]
-        last_review = now
-        due = compute_due(now, new_h)
-    else:
-        new_h = old_h
-
+    new = advance({k: row[k] for k in STATE}, grade=grade, level_evidence=level_evidence, ts=now, drop_to=drop_to, source=source)
     with store.db:
         store.db.execute(
             "UPDATE spots SET level = ?, half_life_days = ?, last_review = ?, due = ?, last_seen = ?, lapses = ?"
             " WHERE id = ?",
-            (new_level, new_h, last_review, due, now, lapses, spot_id),
+            (new["level"], new["half_life_days"], new["last_review"], new["due"], now, new["lapses"], spot_id),
         )
-        store.db.execute(
+        event_id = store.db.execute(
             "INSERT INTO mastery_events(ts, spot_id, kind, grade, level_evidence, quote, source, qtype, hint_level, result)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (now, spot_id, kind, grade, int(level_evidence), quote[:300], source[:120], qtype, hint_level, result),
-        )
-    return {
-        "spot_id": spot_id,
-        "kind": kind,
-        "grade": grade,
-        "level": new_level,
-        "half_life_days": new_h,
-        "last_review": last_review,
-        "due": due,
-        "lapses": lapses,
-    }
+        ).lastrowid
+    return {"event_id": event_id, "spot_id": spot_id, "kind": kind, "grade": grade, **new}
 
 
 def compute_spot_importances(store) -> dict[str, float]:
@@ -202,6 +223,23 @@ def compute_spot_importances(store) -> dict[str, float]:
     return scores
 
 
+def _graded_as(answered, turns: list[dict], quote: str, spot_id: str) -> dict | None:
+    """这句原话是不是已经作为测验作答、给这个知识点算过分了（D93 ①）。同样的话在测验之外也说过就不算；
+    一段话横跨几句、对不上是哪句时，只要其中有这道题的作答就当算过：少记一条证据比同一句话算两次好。"""
+    if answered is None:
+        return None
+    hits = [t for t in turns if quote in str(t.get("text") or "")]
+    rows = [answered(t) for t in hits or turns]
+    same = [r for r in rows if r and r["spot_id"] == spot_id]
+    return same[-1] if same and (not hits or len(same) == len(rows)) else None
+
+
+def same_words(a: str, b: str) -> bool:
+    """两段摘录是不是同一句话：一段包含另一段（忽略空白和标点）。"""
+    a, b = squeeze(a), squeeze(b)
+    return bool(a and b) and (a in b or b in a)
+
+
 async def extract_spot_evidence_from_turns(
     llm,
     store,
@@ -209,8 +247,12 @@ async def extract_spot_evidence_from_turns(
     *,
     user_turns: list[dict],
     source: str = "",
+    answered=None,
 ) -> list[dict]:
-    """只读用户原话（user_turns）抽取掌握度证据；强制校验 quote 是用户原话子串。"""
+    """只读用户原话（user_turns）抽取掌握度证据；强制校验 quote 是用户原话子串。
+
+    answered(turn)：这句话是哪道测验题的作答（见 answers.lookup），不是就返回 None。测验已经给这个知识点算过分，
+    这里不再从同一句话里算第二次；它说到的别的知识点照记。"""
     if not user_turns:
         return []
     spots = filter_reviewable([dict(r) for r in store.db.execute("SELECT id, title, level FROM spots")])
@@ -246,19 +288,22 @@ async def extract_spot_evidence_from_turns(
         if etype == "stated_misconception":
             # D68：对话里发现的误解先记 suspected，等测验确认；它不是掌握度证据，不动 level / h
             desc = str(ev.get("misconception") or "").strip()
+            quiz = _graded_as(answered, user_turns, quote, sid)
+            if quiz and (quiz["targets"] or same_words(quote, quiz["wrong"])):
+                continue                         # 这道题本来就在考这个误解，或者测验已经从这句话里记过了
             if desc:
                 m = add_misconception(store, clock, spot_id=sid, text=desc, quote=quote, source="chat")
                 if m:
                     applied.append({"spot_id": sid, "misconception": m["id"], "status": m["status"]})
             continue
         grade, lvl = EVIDENCE_MAP[etype]
-        res = record_mastery_event(
-            store, clock, spot_id=sid, kind="raw", grade=grade, level_evidence=lvl, quote=quote, source=source
-        )
-        q_text = ev.get("question")
+        if not _graded_as(answered, user_turns, quote, sid):
+            applied.append(record_mastery_event(
+                store, clock, spot_id=sid, kind="raw", grade=grade, level_evidence=lvl, quote=quote, source=source
+            ))
+        q_text = ev.get("question")              # 没想通的疑问不是分数，测验里说的也照记
         if q_text and str(q_text).strip():
             add_question(store, clock, spot_id=sid, text=str(q_text).strip())
-        applied.append(res)
     return applied
 
 

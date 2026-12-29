@@ -130,6 +130,29 @@ def test_primary_unaffected_when_shadow_is_down(monkeypatch, tmp_path):
     assert "json_ok" not in rec["primary"]                                # 非 json_mode 不判 JSON
 
 
+def test_effort_is_sent_once_and_dropped_where_unsupported(monkeypatch, tmp_path):
+    """读长文时少想一点（D94）：带上 reasoning_effort；哪家不认（400），去掉重发，以后也不带；别的错照样抛。"""
+    sent, picky = [], False
+
+    async def create(**kw):
+        sent.append(kw.get("reasoning_effort"))
+        if picky and "reasoning_effort" in kw:
+            raise type("BadRequest", (Exception,), {"status_code": 400})("unknown field")
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+    llm = _llm(monkeypatch, tmp_path, "", create=create)
+    ask = lambda **kw: asyncio.run(llm.complete(MESSAGES, **kw))
+    ask(), ask(effort="low")
+    assert sent == [None, "low"]                       # 没说就不带，别的调用和以前一样
+    picky = True
+    assert ask(effort="low") == "{}" and ask(effort="low") == "{}"
+    assert sent[2:] == ["low", None, None]
+
+    async def down(**kw):
+        raise type("Busy", (Exception,), {"status_code": 429})("slow down")
+    with pytest.raises(Exception, match="slow down"):
+        asyncio.run(_llm(monkeypatch, tmp_path, "", create=down).complete(MESSAGES, effort="low"))
+
+
 def test_primary_error_is_raised_and_recorded(monkeypatch, tmp_path, fake_server):
     url, _ = fake_server
 

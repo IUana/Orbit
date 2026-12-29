@@ -19,6 +19,7 @@ def test_overview_facts_match_the_code():
     assert "127.0.0.1" in OVERVIEW and "127.0.0.1" in (local.__doc__ or "")          # 终端走本机 TCP，不走 WebSocket
     assert "WebSocket" in OVERVIEW and "WebSocket" in (feishu.__doc__ or "")
     assert "审批：有" in OVERVIEW and approval.Approvals().timeout == 300.0           # 默认 5 分钟
+    assert f"{approval.KEEP_SECONDS // 3600} 小时内" in OVERVIEW and "/审批" in OVERVIEW and "守护进程" in OVERVIEW       # D97
     for name in ("write_note", "delegate_coding", "reminder_cancel"):
         assert builtin_level(SimpleNamespace(name=name, read_only=False), None, "main")[0] == CONFIRM
     assert "desktop" in (local.__doc__ or "") + local.__loader__.get_source(local.__name__)   # 桌面壳也走本机渠道
@@ -41,4 +42,4 @@ def test_self_docs_searches_design_docs(tmp_path):
 
 
 def test_self_docs_reads_real_repo_docs():
-    assert any("D55" in b for _, b in search("Personal Agent CLI 本机客户端 常驻网关"))  # 公开版没有 DESIGN.md，从 AGENTS.md 查
+    assert any("D55" in h for h, _ in search("Personal Agent CLI 本机客户端 常驻网关"))

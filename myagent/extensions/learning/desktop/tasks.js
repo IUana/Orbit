@@ -1,5 +1,5 @@
 // 任务页里的两栏：学习路径的进度、没想通的疑问
-import { column, h, icon, titleBlock, when } from '/js/ui.js';
+import { column, draftInChat, h, icon, titleBlock, when } from '/js/ui.js';
 
 export const columns = (res, act) => [
   column('学习路径', 'study', res.paths, pathRow, '还没有学习路径。说“/路径 RLHF”让我规划一条。'),
@@ -10,7 +10,8 @@ function pathRow(p) {
   return h('div', { class: 'item-row path' },
     h('div', { class: 'body' },
       ...titleBlock(p.goal),
-      h('div', { class: 'meta' }, h('span', { text: `${p.done} / ${p.total} 步达标` })),
+      h('div', { class: 'meta' }, h('span', { text: `${p.done} / ${p.total} 步达标` }),
+        p.total && !p.steps.some((s) => s.seen) ? h('button', { class: 'more', type: 'button', text: '先测测哪些已经会了', onclick: () => draftInChat(`/路径 摸底 ${p.goal}`) }) : null),
       h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } })),
       h('div', { class: 'steps' }, p.steps.map((s) => h('span', {
         class: `step${s.ok ? ' ok' : ''}`, title: s.seen ? `掌握度 L${s.level} · 保持率 ${Math.round(s.retention * 100)}%` : '还没学',

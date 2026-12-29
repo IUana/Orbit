@@ -24,7 +24,8 @@ class OpenAICompatEmbedder:
     def _key(self, text):
         return hashlib.sha1(f"{self.model}\n{text}".encode("utf-8")).hexdigest()
 
-    async def embed(self, texts: list[str]) -> np.ndarray:
+    async def embed(self, texts: list[str], *, keep: bool = True) -> np.ndarray:
+        """keep=False：只用一次的长文（一篇论文切成的几十段）不进缓存。缓存从不清理，存它们只会让记忆库越来越大。"""
         out: list = [None] * len(texts)
         missing = []
         for i, t in enumerate(texts):
@@ -39,7 +40,7 @@ class OpenAICompatEmbedder:
             for i, item in zip(idx, sorted(resp.data, key=lambda d: d.index)):
                 vec = _normalize(np.asarray([item.embedding], dtype=np.float32))[0]
                 out[i] = vec
-                if self.cache:
+                if self.cache and keep:
                     self.cache.cache_put(self._key(texts[i]), vec)
         return np.vstack(out) if out else np.zeros((0, 1), dtype=np.float32)
 
@@ -50,7 +51,7 @@ class HashEmbedder:
     def __init__(self, dim=256):
         self.dim = dim
 
-    async def embed(self, texts: list[str]) -> np.ndarray:
+    async def embed(self, texts: list[str], *, keep: bool = True) -> np.ndarray:
         m = np.zeros((len(texts), self.dim), dtype=np.float32)
         for i, t in enumerate(texts):
             for tok in tokens(t):

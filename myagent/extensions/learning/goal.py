@@ -185,25 +185,41 @@ def acceptance_target(store, clock, goal: dict) -> str | None:
     return target if target in steps else (steps[-1] if steps else None)
 
 
-def record_acceptance(store, clock, goal_id: str, *, result: str, hints: int) -> str:
-    """quiz_grade 之后调用：无提示答对且路径仍全部达标 → 目标和路径标成完成。"""
+def record_acceptance(store, clock, goal_id: str, *, result: str, hints: int) -> tuple[str, bool]:
+    """quiz_grade 之后调用：无提示答对且路径仍全部达标 → 目标和路径标成完成。返回（给用户的话，这次通过了没有）。"""
     try:
         g = get_goal(store, goal_id)
     except Exception:
-        return ""
+        return "", False
     if g["status"] != "active":
-        return ""
+        return "", False
     st = status(store, clock, g)
     if result != "correct" or hints:
         why = "用了提示" if result == "correct" else "没有答对"
-        return f"这道是学习目标「{g['goal']}」的验收题，这次{why}，不算通过；过一两天再发 /测验 {g['goal'][:20]} 试一次。"
+        return f"这道是学习目标「{g['goal']}」的验收题，这次{why}，不算通过；过一两天再发 /测验 {g['goal'][:20]} 试一次。", False
     if not st["path_ok"]:
-        return f"迁移题答对了，但路径里还有 {len(st['remaining'])} 步没达标，学习目标「{g['goal']}」暂不算完成。"
+        return f"迁移题答对了，但路径里还有 {len(st['remaining'])} 步没达标，学习目标「{g['goal']}」暂不算完成。", False
     update_constraints(store, clock, g["id"], passed_at=clock.time())
     set_status(store, clock, g["id"], "done")
     if st["path"] is not None and st["path"]["status"] == "active":
         set_status(store, clock, st["path"]["id"], "done")
-    return f"学习目标「{g['goal']}」验收通过：路径 {st['total']} 步全部达标，迁移题无提示答对。目标已完成。"
+    return f"学习目标「{g['goal']}」验收通过：路径 {st['total']} 步全部达标，迁移题无提示答对。目标已完成。", True
+
+
+def withdraw_acceptance(store, clock, goal_id: str) -> str:
+    """让它通过的那道验收题作废或改判了（D93）：目标和路径回到进行中。用户后来自己关掉的不动。"""
+    try:
+        g = get_goal(store, goal_id)
+    except ToolError:
+        return ""
+    if g["status"] != "done" or not g["constraints"].get("passed_at"):
+        return ""
+    update_constraints(store, clock, g["id"], passed_at=None)
+    set_status(store, clock, g["id"], "active")
+    path = path_of(store, g)
+    if path is not None and path["status"] == "done":
+        set_status(store, clock, path["id"], "active")
+    return f"学习目标「{g['goal']}」是靠这道题验收通过的，现在回到进行中，要再考一次。"
 
 
 # ---------------- 每周检查（进周一早报，不调模型） ----------------

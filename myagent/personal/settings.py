@@ -387,7 +387,7 @@ class Unconfigured:
     async def stream(self, messages, tools, on_delta=None):
         self._fail()
 
-    async def complete(self, messages, *, json_mode=False):
+    async def complete(self, messages, *, json_mode=False, effort=None):
         self._fail()
 
     async def embed(self, texts):

@@ -120,5 +120,5 @@ def make_config_actions(settings, apply, on_change=None):
         Action("config_set", f"用户要求改设置时用（比如“早报改到 8 点”“不用给我发简报了”“别再建议我复盘”）。key 只能是 {names}；"
                f"value 是新值：开关写 on / off，时间写 HH:MM，模块写逗号分隔的模块名（{', '.join(MODULES)}），清空 = 恢复默认。"
                "一般的改动直接生效、用户能一键撤销；改模块要用户审批。密钥、路径、开发者选项不能在对话里改，告诉用户去设置页。",
-               config_set, params(["key", "value"], key="string", value="string"), describe=describe),
+               config_set, params(["key", "value"], key="string", value="string"), describe=describe, outside=True),
     ], {}

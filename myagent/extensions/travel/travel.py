@@ -17,6 +17,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -641,7 +642,7 @@ class TravelPlanner:
         data["status"] = {k: data["status"][k] for k in order if k in data["status"]}
         return data
 
-    def _tools(self, data: dict, p: dict) -> dict[str, Tool]:
+    def _tools(self, plan_id: str, data: dict) -> dict[str, Tool]:
         """差旅 agent 的只读查询工具。查到的车次 / 地点也记进 data，校验时算“查到过”。"""
         async def train_search(from_city: str, to_city: str, date: str, after: str = "00:00", before: str = "24:00") -> str:
             try:
@@ -653,6 +654,7 @@ class TravelPlanner:
             except SourceError as e:
                 raise ToolError(f"没查到：{e}")
             data["trains"].setdefault(day.isoformat(), {}).update({t["code"]: t for t in rows})
+            self._store(plan_id, data)
             return json.dumps(rows, ensure_ascii=False)
 
         async def poi_search(city: str, kind: str = "attraction") -> str:
@@ -664,6 +666,7 @@ class TravelPlanner:
             for r in rows:
                 if r.get("opening_hours"):
                     data["hours"][r["name"]] = r["opening_hours"]
+            self._store(plan_id, data)
             return json.dumps(rows, ensure_ascii=False)
 
         return {t.name: t for t in (
@@ -680,17 +683,39 @@ class TravelPlanner:
         d = self.home / "trips"
         return d / f"{plan_id}.jsonl", d / f"{plan_id}.data.json"
 
+    def _store(self, plan_id: str, data: dict):
+        """查到的数据随手存下：断了以后不用重新查，校验时也认得出哪些车次真的查到过（D97）。"""
+        path = self._paths(plan_id)[1]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def said(self, plan_id: str) -> int:
+        """这份行程的规划对话到第几个事件了：改的时候从这里往后算这一次的。"""
+        return len(Session(self._paths(plan_id)[0]).events)
+
     def _agent(self, plan_id: str, data: dict, p: dict) -> Agent:
         session = Session(self._paths(plan_id)[0], clock=self.clock.time)
-        agent = Agent(self.llm, self._tools(data, p), session, SYSTEM, max_steps=12, name="travel")
+        agent = Agent(self.llm, self._tools(plan_id, data), session, SYSTEM, max_steps=12, name="travel")
         if self.on_event is not None:
             agent.on("event", lambda t, d: self.on_event(t, d) if t in ("tool_start", "tool_end") else None)
         return agent
 
-    async def _converge(self, agent: Agent, first: str, ctx: dict) -> tuple[dict | None, list[str]]:
-        reply = await agent.run(first, from_user=False)
+    @staticmethod
+    async def _go_on(agent: Agent, asked: int) -> str:
+        """断过：从日志里第 asked 个事件（最后问它的那句）接着跑；已经答完的直接用。"""
+        last = [e["message"] for e in agent.session.events if e["type"] == "message"][-1]
+        if last["role"] == "assistant" and last.get("content") and not last.get("tool_calls"):
+            return last["content"]
+        return await agent.run("", from_user=False, since=asked, calls=list(agent.session.open_calls))
+
+    async def _converge(self, agent: Agent, first: str, ctx: dict, since: int = 0) -> tuple[dict | None, list[str]]:
+        """since：这一次规划（或修改）从日志第几个事件开始。那之后已经问过的，说明断过，接着来。"""
+        asked = [i for i, e in enumerate(agent.session.events) if i >= since and e["type"] == "message" and e["message"]["role"] == "user"]
+        reply = await (self._go_on(agent, asked[-1]) if asked else agent.run(first, from_user=False))
         plan, errors = None, []
-        for attempt in range(self.max_repairs + 1):
+        for attempt in range(max(len(asked) - 1, 0), self.max_repairs + 1):
             try:
                 cand = parse_json(reply)
                 errors = check_plan(cand, ctx)
@@ -751,14 +776,19 @@ class TravelPlanner:
                 "hotel": self._hotel_ctx(p, data), "return_window": p.get("return_window")}
 
     async def plan(self, p: dict, plan_id: str, *, busy: list[dict], prefs: list[str]) -> dict:
-        data = await self.gather(p, busy)
+        snap = self._paths(plan_id)[1]
+        if snap.is_file():                   # 断过：数据已经查好了
+            data = json.loads(snap.read_text(encoding="utf-8"))
+        else:
+            data = await self.gather(p, busy)
+            self._store(plan_id, data)
         agent = self._agent(plan_id, data, p)
         first = TASK.format(trip=self._trip_json(p, busy, prefs), data=self._data_json(data))
         plan, errors = await self._converge(agent, first, self._ctx(p, data, busy))
         return self._finish(plan_id, plan, errors, p, data, busy)
 
-    async def revise(self, plan_id: str, p: dict, feedback: str, *, busy: list[dict]) -> dict:
-        """在同一份会话上接着改。数据快照从上次规划读，agent 需要新数据可以自己查。"""
+    async def revise(self, plan_id: str, p: dict, feedback: str, *, busy: list[dict], since: int | None = None) -> dict:
+        """在同一份会话上接着改。数据快照从上次规划读，agent 需要新数据可以自己查。since：断过的，这次修改从哪个事件开始。"""
         snap = self._paths(plan_id)[1]
         if not snap.is_file():
             raise ValueError(f"找不到行程 {plan_id} 的规划记录，没法接着改；可以重新规划")
@@ -770,16 +800,14 @@ class TravelPlanner:
         extra = ("日期、返程时段或住宿档次有变化，现在的行程信息：\n" + self._trip_json(p, busy, [])
                  + "\n缺哪天、哪个时段的车次数据可以调 train_search（after / before）查。" if changed else "")
         plan, errors = await self._converge(agent, REVISE.format(feedback=feedback[:500], extra=extra),
-                                            self._ctx(p, data, busy))
+                                            self._ctx(p, data, busy), len(agent.session.events) if since is None else since)
         return self._finish(plan_id, plan, errors, p, data, busy)
 
     def _finish(self, plan_id, plan, errors, p, data, busy) -> dict:
         data["dates"] = expected_dates(p)
         data["return_window"] = list(p.get("return_window") or []) or None
         data["hotel_tier"] = p.get("hotel_tier")
-        path = self._paths(plan_id)[1]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self._store(plan_id, data)
         if plan is None:
             raise ValueError("差旅 agent 没有给出可用的行程（输出不是 JSON），可以稍后重试")
         hotel_info = hotel_check(plan, self._hotel_ctx(p, data))[1] if self._hotel_ctx(p, data) else None

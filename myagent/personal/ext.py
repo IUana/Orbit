@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..llm import OpenAICompatLLM
+from ..session import Session
 from ..tools import Tool, ToolError, params
 from . import goals, rules
 from .actions import Action, empty, sub
@@ -65,6 +66,8 @@ EVENTS = {
     "occupied": "fn() → {what, cancel}，正在进行的引导式活动（测验、复盘访谈），同一时间只能有一个",
     "judged": "fn(conclusion) → 用户要记的这个决定以前单独判断过：{topic, judgment_id, category, text}，没有就 None；可以 async",
     "export": "fn(space) → {key, title, rows, lines}，导出记忆时一起带走的数据：rows 进 json，lines 是给人读的 Markdown 行",
+    "paper_read": "fn(paper)，读好一篇论文，或用户在论文页要某个扩展接着用；接手了就返回 True。paper：{key, no（编号）, title, short, url, note_path, "
+                  "want（点名要哪个扩展，空的是刚读好）, outline（笔记正文）, points（每条要点 {text, hit}）, paragraphs（原文段落，外部内容，只能给隔离分读器）, point(raw)（核对 {text, quote}，对不上给 None）}",
     "ledger_link": "fn(ts) → 这一天的账关联到哪个事项的 id，没有就 None",
     "startup": "fn()，网关起来以后在后台跑一次；可以 async",
 }
@@ -166,7 +169,9 @@ class ExtensionAPI:
         return self._gw.last_said()
 
     def action(self, action: Action, *, space: str | None = None, not_memory: bool = False):
-        """一份定义同时当模型工具和斜杠命令（D57）。not_memory：用了它的那一轮不抽取长期记忆（账目不是记忆，不变量 11）。"""
+        """一份定义同时当模型工具和斜杠命令（D57）。not_memory：用了它的那一轮不抽取长期记忆（账目不是记忆，不变量 11）。
+        会动数据库以外的东西（写文件、跑命令）的，要写 outside=True：做到一半程序没了，重启后不能直接重做（D97）。"""
+        action.outside |= not self.manifest.is_bundled      # 本地扩展动了什么这里不知道，一律当作查不出做没做完
         self.actions.append(action)
         self._mark(action.name, action.auto, space)
         if not_memory:
@@ -174,6 +179,7 @@ class ExtensionAPI:
 
     def tool(self, tool: Tool, *, auto: bool = False, space: str | None = None):
         """只给模型用的工具。auto：可撤销的写操作，不用审批；space：用了它的那一轮记忆归哪边。"""
+        tool.outside |= not self.manifest.is_bundled
         self.tools.append(tool)
         self._mark(tool.name, auto, space)
 
@@ -316,6 +322,19 @@ class ExtensionAPI:
         """跑一个能改文件、有 shell 的子 agent：工作区内读写自动放行，其他操作逐条审批。
         跑的时候用户的新消息转给它，/stop 会把它一起停掉。"""
         return await self._gw.run_coder(agent, prompt)
+
+    def saved_step(self) -> dict:
+        """正在执行的这个工具，上次断掉之前用 save_step 存下的进度；第一次做就是空的。"""
+        return self._gw.steps.saved()
+
+    def save_step(self, **data):
+        """时间长的工具随手存下自己的进度：程序被强行结束，重启后同一步再执行时从 saved_step 取回来接着做，不用从头来。
+        只存编号、路径和参数这类能写成 JSON 的；这一轮结束就删。已经动了文件的，再给 Tool.resume，说清断在哪里就不能放心接着做。"""
+        self._gw.steps.save(**data)
+
+    def cut_step(self, path: Path, tools: dict) -> dict | None:
+        """子 agent 的日志停在哪个工具调用上，而且可能只做了一半；没有就是 None。"""
+        return self._gw.steps.half(Session(path), tools)
 
     def emit(self, type_: str, data: dict):
         """把子 agent 的进度事件转给发起这一轮的渠道。"""

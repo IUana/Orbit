@@ -1,3 +1,62 @@
+/* 论文页（D94 ①）。读的时候眼睛沿着要点走，出处贴在句尾，点开原文就在这条下面展开 */
+.pr-daily { display: inline-flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.pr-add { display: flex; gap: 6px; margin: 2px 0 6px; }
+.pr-add input { flex: 1; min-width: 0; padding: 6px 11px; font-size: 13.5px; }
+.pr-add .btn { flex: none; white-space: nowrap; }
+.pr-group { display: flex; align-items: baseline; gap: 8px; margin: 16px 12px 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.pr-group span { font-weight: 400; color: var(--faint); }
+.pr-group button { display: inline-flex; align-items: center; gap: 8px; margin: -3px -8px; padding: 3px 8px; border: none; border-radius: 8px; background: none; color: inherit; font: inherit; }
+.pr-group button:hover { background: var(--side); }
+.pr-group .icon { transition: transform .15s; }
+.pr-group button[aria-expanded="true"] .icon { transform: rotate(180deg); }
+#pr-detail .meta .pill { flex: none; }
+#pr-list > .empty { margin: 2px 12px; font-size: 13.5px; }
+.pr-row { display: block; width: 100%; flex: none; border: none; background: transparent; text-align: left; padding: 9px 12px; border-radius: 12px; }
+.pr-row:hover { background: var(--side); }
+.pr-row.active { background: var(--side-active); }
+.pr-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.pr-sub { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.pr-sub .pill { flex: none; }
+.pr-sub .pill.live { color: var(--accent); }
+
+#pr-detail > * { max-width: 760px; }
+#pr-detail h2 { text-wrap: balance; }
+#pr-detail h2.pr-en { font-size: 23px; }
+.pr-title { margin: 0 0 10px; color: var(--muted); line-height: 1.5; }
+.pr-about { line-height: 1.75; }
+.pr-intro p { margin: 6px 0; line-height: 1.8; }
+.pr-sec, .pr-brief { margin-top: 30px; }
+#pr-detail h3 { margin: 0 0 8px; font: 400 19px/1.4 var(--display); }
+#pr-detail .pr-sec h4 { margin: 14px 0 4px; font-size: 13.5px; font-weight: 500; }
+.pr-sec ul, .pr-brief ul { margin: 0; padding: 0; list-style: none; }
+.pr-sec li, .pr-brief li { padding: 5px 0; line-height: 1.8; }
+.pr-brief { background: var(--accent-soft); border-radius: 14px; padding: 16px 22px 14px; margin-top: 18px; }
+#pr-detail .pr-brief h3 { font-size: 16px; color: var(--muted); }
+.pr-src { display: inline-flex; align-items: center; gap: 2px; border: none; border-radius: 6px; padding: 0 4px 0 6px; background: none; color: var(--accent); font-size: 12.5px; white-space: nowrap; vertical-align: 1px; }
+.pr-src:hover { background: var(--side-hover); }
+.pr-src .icon { transition: transform .15s; }
+.pr-src[aria-expanded="true"] .icon { transform: rotate(180deg); }
+#pr-detail blockquote { margin: 6px 0 8px; padding: 10px 16px; border-radius: 10px; background: var(--code); color: var(--muted); font-size: 13.5px; line-height: 1.75; white-space: pre-line; overflow-wrap: anywhere; }
+#pr-detail .pr-brief blockquote { background: var(--bg); }
+#pr-detail mark { background: none; color: var(--text); font-weight: 600; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+.pr-figs { display: grid; gap: 22px; margin-top: 24px; }
+.pr-figs figure { margin: 0; }
+.pr-panels { display: grid; gap: 8px; }
+.pr-panels.many { grid-template-columns: 1fr 1fr; }
+.pr-zoom { display: block; width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; cursor: zoom-in; min-height: 60px; }
+.pr-zoom img { display: block; max-width: 100%; max-height: 420px; margin: 0 auto; }
+.pr-big { display: block; max-width: 100%; margin: 0 auto; background: #fff; border-radius: 8px; }
+.pr-figs figcaption { margin-top: 8px; font-size: 13px; line-height: 1.65; color: var(--muted); }
+.pr-figs figcaption b { display: block; font-weight: 500; font-size: 14px; color: var(--text); }
+.pr-foot { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--muted); }
+.pr-foot p { margin: 0 0 10px; }
+
+.pr-talk { flex: none; margin-left: auto; }
+.pr-asked .pr-talk { margin-left: 0; }
+.pr-ask { margin-top: 12px; }
+#pr-detail .pr-ask h4 { font-size: 15px; font-weight: 600; line-height: 1.6; }
+.pr-asked .btn-row { margin-top: 12px; }
+
 /* 论文标注页（D74 A3） */
 #labels-stats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 18px; font-size: 13px; }
 .label-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 13px; }

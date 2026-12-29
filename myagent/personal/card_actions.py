@@ -84,7 +84,36 @@ def dream_proposal(gw, value):
     return {**res, "text": f"已采纳 {res['count']} 条画像提议，下一轮对话生效。"}
 
 
-CARDS = {**{f.__name__: f for f in (vault_preview, config_undo, suggestion, goal_preview, decision_preview, dream_proposal)}, "rule_card": rules.on_card,
+def _number(text) -> int:
+    digits = str(text or "").strip().lstrip("p")
+    return int(digits) if digits.isdigit() else 0
+
+
+def approval(gw, value):
+    """等你批准的那一步，过后才点的（D97）。"""
+    if not _number(value.get("approval_id")):           # D97 之前发的卡片（编号是 a1 这种），或者编码任务里的
+        return {"text": "这张卡片已经过期了，没有执行。还要做的话再跟我说一遍。"}
+    return gw.recovery.answer(_number(value.get("approval_id")), value.get("choice") in ("once", "task"), value.get("channel"))
+
+
+def mail(gw, value):
+    """重启前很久发的一句，问过还要不要处理。"""
+    row = gw.mail.get(_number(value.get("id")))
+    if row is None or row["state"] != "asked":
+        return {"text": "这句已经处理过了。"}
+    if value.get("action") != "yes":
+        gw.mail.done(row["id"])
+        return {"text": "好，不处理了。"}
+    gw.spawn(gw.recovery.again(row, value.get("channel") if value.get("channel") in gw.channels else gw.push_channel().name), name="recovered")
+    return {"text": "好，现在处理。"}
+
+
+def resume(gw, value):
+    """重启前没做完的那件事，接着做还是不做了（D97）。"""
+    return {"text": gw.unfinished.choose(value.get("action") == "yes", value.get("channel"), card=value)}
+
+
+CARDS = {**{f.__name__: f for f in (vault_preview, config_undo, suggestion, goal_preview, decision_preview, dream_proposal, approval, mail, resume)}, "rule_card": rules.on_card,
          "rule_talk": rule_watch.on_talk, "rule_ask": rule_watch.on_ask, "rule_tidy": rule_tidy.on_card}
 TOASTS = {"accept": "好的", "dismiss": "这几天不再提", "undo": "已撤销", "off": "好，不记了", "move": "选一种场合", "to": "改好了",
           "swap": "换好了", "drop": "好，没有记",
@@ -93,7 +122,7 @@ TOASTS = {"accept": "好的", "dismiss": "这几天不再提", "undo": "已撤�
 
 def toast(gw, kind: str, action: str) -> str | None:
     """点下去马上能说的一句（飞书三秒内要回应）。空串 = 要等结果，办完再补一句；None = 没人认识这种卡片。"""
-    if kind in CARDS and kind != "dream_proposal":
+    if kind in CARDS and kind not in ("dream_proposal", "approval", "mail", "resume"):
         return TOASTS.get(action, "已处理")
     return gw.ext.toast(kind, action) or ("" if kind in CARDS or gw.ext.card(kind) else None)
 

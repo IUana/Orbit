@@ -1,5 +1,5 @@
 // 画像页里学习的部分：学习标签页、总览里的路径简报、今天学什么、还没改掉的误解。只读，数据是 data.study。
-import { btn, day, draftInChat, h, head, hhmm, icon, link, closeModal, muted, openModal, pct, request, tip, when } from '/js/ui.js';
+import { btn, day, draftInChat, h, head, hhmm, icon, link, closeModal, muted, openModal, parse, pct, render, request, tip, when } from '/js/ui.js';
 import { forgettingCurve } from './curve.js';
 import { retentionAt } from './curve-scale.js';
 
@@ -15,6 +15,7 @@ const QTYPE = { recall: '复述题', explain: '解释题', apply: '应用题', t
 const RESULT = { correct: '答对', partial: '答对一部分', incorrect: '答错' };
 const GRADE = { again: '没答上来', hard: '勉强想起来', good: '答对', easy: '轻松答对' };
 const NO_STEPS = '这条路径没有步骤，多半是旧版本存下的。在对话里重新说一遍想学什么，就能排出新的。';
+const TEACHING = { true: '管用', false: '没懂' };
 const VERB = { learn: '学', practice: '练', accept: '验收' };
 
 const view = { group: null, spot: null };
@@ -166,10 +167,36 @@ function detailNodes(s) {
         muted(s.level === 0 ? (s.retention === null ? '还没有作答记录。' : '上次没答上来，要从头验证。') : s.level < PASS_LEVEL ? '到“能解释”才算达标。' : s.level === PASS_LEVEL ? '达标线是“能解释”；“能应用”要靠做题证明。' : '用应用题或迁移题证明过。')),
       h('div', {}, h('h4', {}, '现在还记得多少', s.retention === null ? null : h('span', { class: `big${justNow(s) ? ' cn' : ''}`, text: justNow(s) ? '刚练过' : pct(s.retention) })),
         s.retention === null ? muted('第一次答题之后才开始估算。') : curve(s))),
+    s.teaching.length ? h('h4', { text: '怎么讲你听得懂' }) : null,
+    s.teaching.length ? h('ul', { class: 'pf-events' }, s.teaching.map((t) => teachingRow(t, s.id))) : null,
     h('h4', { text: '依据' }),
     s.events.length ? h('ul', { class: 'pf-events' }, s.events.map((e) => h('li', {}, h('span', { class: 'muted small', text: `${when(e.ts)}，${describe(e)}` }),
-      e.quote ? h('q', { text: e.quote }) : null))) : muted('还没有。答过题、或者在对话里讲过自己的理解之后，会带着原话列在这里。'),
+      e.quote ? h('q', { text: e.quote }) : null, e.answer_id ? asked(e) : null))) : muted('还没有。答过题、或者在对话里讲过自己的理解之后，会带着原话列在这里。'),
   ];
+}
+
+// 哪种讲法有用（D96）：原话是用户的；没懂时用的是哪种讲法由 Orbit 填，要写明
+function teachingRow(t, spot) {
+  const by = t.helped ? '' : '，讲法是 Orbit 记的';
+  const li = h('li', {}, h('span', { class: 'muted small', text: `${when(t.ts)}，${t.way}${TEACHING[t.helped]}${t.detail ? `（${t.detail}${by}）` : by}` }),
+    h('q', { text: t.quote }),
+    h('div', { class: 'pf-asked small' }, link('记错了，删掉', async () => {
+      try {
+        const s = await request({ type: 'teaching_update', id: t.id, spot, action: 'remove' });
+        li.closest('.pf-detail')?.replaceChildren(...detailNodes(s).filter(Boolean));
+      } catch (e) {
+        li.append(h('p', { class: 'err', text: e.message }));
+      }
+    })));
+  return li;
+}
+
+// 测验作答：能翻开看当时的题目；判得不对就把命令填进输入框，由用户自己发（D93）
+function asked(e) {
+  const question = h('div', { class: 'md' });
+  if (e.question) question.append(render(parse(e.question)));
+  return h('div', { class: 'pf-asked small' }, e.question ? h('details', {}, h('summary', { text: '看题目' }), question) : null,
+    link('判得不对？', () => draftInChat(`/测验 记录 ${e.answer_id}`)));
 }
 
 function curve(s) {
@@ -192,7 +219,7 @@ function repairBox(m) {
 function describe(e) {
   if (e.qtype) {
     const hints = e.hints ? `用了 ${e.hints} 次提示` : '没用提示';
-    return `${QTYPE[e.qtype] || '测验'}，${hints}，${RESULT[e.result] || GRADE[e.grade] || ''}`.replace(/，$/, '');
+    return `${e.probe ? '摸底，' : ''}${QTYPE[e.qtype] || '测验'}，${hints}，${RESULT[e.result] || GRADE[e.grade] || ''}`.replace(/，$/, '');
   }
   const kind = { raw: '对话里说的', review: '复习', note: '手写笔记' }[e.kind] || e.kind;
   return GRADE[e.grade] ? `${kind}，${GRADE[e.grade]}` : kind;

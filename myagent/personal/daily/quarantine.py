@@ -70,6 +70,11 @@ def scrub_line(text, limit: int) -> str:
     return scrub_summary(" ".join(str(text or "").split())[:limit])[0]
 
 
+def plain_line(text, limit: int) -> str:
+    """分读器用中文写的一句：同样隐去网址；带下划线的名字换成空格，既读得通，也凑不成一个工具名。"""
+    return scrub_line(re.sub(r"(?<=\w)_+(?=\w)", " ", str(text or "")), limit)
+
+
 def scrub_summary(text: str) -> tuple[str, bool]:
     """隐去摘要里的链接 / 域名和 snake_case 标识符。返回 (新摘要, 有没有隐去东西)。"""
     s = text.translate(_FULLWIDTH)

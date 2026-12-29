@@ -25,7 +25,9 @@ function body(g) {
   const card = g.card;
   out.push(section('研究卡片', 'book',
     h('div', { class: 'muted small', text: card.path ? `${card.path}${card.owner === 'human' ? ' · 你改过（我只读、只能提议）' : ''}` : '知识库里还没有这张卡片（没配置知识库目录？）' }),
-    h('dl', { class: 'card-secs' }, card.sections.map((s) => [h('dt', { text: s.label }), h('dd', { text: s.text || '（待补充）', class: s.text ? '' : 'muted' })]))));
+    h('dl', { class: 'card-secs' }, card.sections.map((s) => [h('dt', { text: s.label }), h('dd', { text: s.text || '（待补充）', class: s.text ? '' : 'muted' })])),
+    g.status === 'active' ? h('button', { class: 'btn small card-talk', onclick: () => draftInChat(`/课题 ${g.id}`, `「${g.title}」的研究卡片`) },
+      icon('chat', 14), card.gaps.length ? ' 用几分钟填好' : ' 再聊聊，改一改') : null));
   out.push(section(`文献对照${g.papers.length ? `（最近 ${g.papers.length} 篇）` : ''}`, 'tasks',
     g.papers.length ? h('div', { class: 'papers' }, g.papers.map((p) => h('div', { class: `paper rel-${p.relation_key}` },
       h('div', { class: 'paper-top' }, h('span', { class: 'pill', text: p.relation }), h('span', { class: 'title', text: p.title })),

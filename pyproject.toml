@@ -17,6 +17,7 @@ dependencies = [
     "tzdata",
     "prompt_toolkit>=3.0",
     "rich",
+    "pypdfium2",
 ]
 
 [project.optional-dependencies]

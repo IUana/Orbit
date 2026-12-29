@@ -232,9 +232,9 @@ def make_note_tools(roots: list[Path], write_dir: Path | None) -> list[Tool]:
                           f"或绝对路径），读哪个文件就用哪个 path 写回去。mode=append（默认）或 overwrite。每次都需要用户审批。"
                           f"能读、但不在这个目录里的文件（比如 Obsidian Vault 里的笔记和 canvas）也照常传原路径："
                           f"系统会先复制一份到 {wdir / FORK_DIR} 再改，原文件不动。",
-                          params(["path", "content"], path="string", content="string", mode="string"), write_note))
+                          params(["path", "content"], path="string", content="string", mode="string"), write_note, outside=True))
         tools.append(Tool("note_copy_back", "write_note 改的是可写目录外文件的副本时，用它把副本复制回原文件所在目录，"
                           "存成 原名_fork.扩展名（不覆盖原文件）。path 填原文件路径。每次都需要用户审批；"
                           "用户不要的话，就告诉他副本在哪、让他自己复制。",
-                          params(["path"], path="string"), note_copy_back, describe=describe_copy_back))
+                          params(["path"], path="string"), note_copy_back, describe=describe_copy_back, outside=True))
     return tools

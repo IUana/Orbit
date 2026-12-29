@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .db import Db
 from .scope import DEFAULT_SPACE
 from .text import fts_query, tokenize
 from .write_filter import SENSITIVE_REASONS, describe_reason, make_write_guard, redact_for_log
@@ -284,10 +285,36 @@ CREATE TABLE IF NOT EXISTS misconceptions(
   created_at REAL NOT NULL, touched_at REAL NOT NULL, repaired_at REAL, resolved_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_misconceptions_spot ON misconceptions(spot_id, status);
+
+-- D97：程序被强行结束也不丢的两样东西。mailbox 是用户发来还没处理完的话（见 personal/mailbox.py），
+-- approvals 是等用户点头的写操作（见 personal/approval.py）。办完就把原文和参数清空，只留编号和结果
+CREATE TABLE IF NOT EXISTS mailbox(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, text TEXT NOT NULL, if_busy TEXT NOT NULL,
+  ref TEXT NOT NULL DEFAULT '', source_id TEXT, received_at REAL NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('waiting','doing','asked','done')), tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mailbox_source ON mailbox(channel, source_id) WHERE source_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_mailbox_state ON mailbox(state);
+CREATE TABLE IF NOT EXISTS approvals(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT NOT NULL, args TEXT NOT NULL, summary TEXT NOT NULL,
+  session TEXT NOT NULL, call_id TEXT NOT NULL, channel TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('asking','open','approved','doing','done','denied','expired')), answered_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_state ON approvals(state);
+-- D97 第 2 步：steps 是这一轮里会改东西的每一步做没做完（见 personal/steps.py），一轮结束就删；
+-- card_queue 是等着跟在回复后面发的卡片，发出去就删
+CREATE TABLE IF NOT EXISTS steps(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, call_id TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
+  touched INTEGER NOT NULL, done INTEGER NOT NULL, result TEXT NOT NULL, failed INTEGER NOT NULL, external INTEGER NOT NULL,
+  data TEXT NOT NULL, agreed INTEGER NOT NULL DEFAULT 0, UNIQUE(session, at, call_id)
+);
+CREATE TABLE IF NOT EXISTS card_queue(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, card TEXT NOT NULL, fallback TEXT NOT NULL, at REAL NOT NULL
+);
 """
 
-# D67：测验作答的题型、提示次数和结果。对话证据这三列为 NULL
-MASTERY_COLUMNS = {"qtype": "TEXT", "hint_level": "INTEGER", "result": "TEXT"}
+# D67：测验作答的题型、提示次数和结果，对话证据这三列为 NULL。D93：作废的时间和原因，作废的行留着但不算数
+MASTERY_COLUMNS = {"qtype": "TEXT", "hint_level": "INTEGER", "result": "TEXT", "voided_at": "REAL", "void_reason": "TEXT"}
 
 # 老库升级（D40）：这些表加 space 列，老数据一律回填为学习空间。ALTER 只加列，不动原有数据
 SPACE_COLUMNS = ("memories", "recalls", "reminders", "reading_queue")
@@ -324,7 +351,7 @@ class MemoryStore:
         self._blocked_keywords: tuple[str, ...] = ()
         self._write_guard = make_write_guard(())
         self.set_blocked_keywords(blocked_keywords)
-        self.db = sqlite3.connect(str(path))
+        self.db = sqlite3.connect(str(path), factory=Db)
         self.db.row_factory = sqlite3.Row
         self._migrate_items_source(path)
         self._migrate_tasks_kind(path)
@@ -728,7 +755,7 @@ class MemoryStore:
         from ...agent import CURRENT_RUN
         query = self.redact_sensitive(query)
         run = CURRENT_RUN.get() or {}
-        with self.db:
+        with self.db.aside():
             self.db.execute("INSERT INTO recalls(ts, query, results, space, session, turn, via) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             (self.clock.time(), query, json.dumps(hits, ensure_ascii=False),
                              f"lead:{lead}" if lead else ",".join(spaces) if spaces is not None else "*", run.get("session"), run.get("turn"), via))
@@ -782,7 +809,7 @@ class MemoryStore:
         return np.frombuffer(r["vec"], dtype=np.float32) if r else None
 
     def cache_put(self, key, vec):
-        with self.db:
+        with self.db.aside():
             self.db.execute("INSERT OR REPLACE INTO emb_cache(key, vec) VALUES (?, ?)",
                             (key, np.asarray(vec, dtype=np.float32).tobytes()))
 
@@ -993,7 +1020,7 @@ class MemoryStore:
 
     # ---------- token 用量（D45） ----------
     def record_llm_usage(self, caller: str, usage: dict, *, trace_id: str | None = None):
-        with self.db:
+        with self.db.aside():
             self.db.execute(
                 "INSERT INTO llm_usage(ts, caller, model, kind, prompt_tokens, completion_tokens, estimated, trace_id)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

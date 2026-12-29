@@ -3,10 +3,11 @@ description = "把聊到的概念沉淀成知识点，按遗忘曲线安排复�
 official = true
 
 [commands]
-"/沉淀" = "把概念沉淀成知识点（预览后确认）| list 看复习池和候选 | rm 概念"
-"/测验" = "测验（agent 一题一题问，可要提示、可跳过）：/测验 [主题|路径] | cancel"
-"/路径" = "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> [不设期限] | discard <id>"
+"/沉淀" = "把概念沉淀成知识点（预览后确认）| list 看复习池和候选 | rm 概念 | 论文 <编号> [第几个]"
+"/测验" = "测验（agent 一题一题问，可要提示、可跳过）：/测验 [主题|路径|论文 编号] | cancel | 记录 [编号] | 作废 / 改判 / 恢复 <编号>"
+"/路径" = "学习路径：/路径 <目标> 规划（预览后确认）| show [id] | confirm <id> [不设期限] | discard <id> | 摸底 <路径> [编号]"
 "/疑问" = "学习时没想通的疑问：/疑问 看全部 · done | snooze | close | reopen <编号>"
+"/讲法" = "哪种讲法对哪个知识点有用：/讲法 看全部 · 删 | 恢复 <编号>"
 "/vault" = "Vault 扫描与状态"
 
 [names]
@@ -14,9 +15,14 @@ vault-nightly = "知识库整理"
 learning-weekly = "每周学习小结"
 path_preview = "学习路径卡片"
 question_mark = "疑问按钮"
+teaching_rule = "讲法推广卡片"
 "kg_query*" = "翻知识库"
 "spot_read*" = "翻知识库"
 "learn_path*" = "翻知识库"
 "path_*" = "翻知识库"
 "quiz_*" = "出题"
+quiz_history = "看测验记录"
+quiz_fix = "改测验判分"
 "question_*" = "整理疑问"
+path_probe = "摸底"
+"teach_*" = "记哪种讲法有用"

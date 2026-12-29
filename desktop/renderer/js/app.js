@@ -1,7 +1,7 @@
 // 启动：页面切换、连接网关、首启向导、历史。各页面的逻辑在同目录的模块里。
 import { $, setZone } from './dom.js';
 import { onError, onExtensions, pages, syncExtensions } from './extensions.js';
-import { on, state } from './gw.js';
+import { on, send, state } from './gw.js';
 import { closeMenus, loadHistory, renderPermission, sys } from './chat.js';
 import { loadGoals } from './goals.js';
 import { loadMemory } from './memory.js';
@@ -54,6 +54,7 @@ on('welcome', async (msg) => {
   await refreshHome();
   await loadHistory(null).catch((e) => sys(e.message, true));
   welcomeReady();                      // 内容画好了再散开欢迎页，露出来的就是能用的界面
+  send({ type: 'ready' }).catch(() => {});      // 历史画完了，网关可以发等着批准的卡片、接着办重启前的事（D97）
   Promise.resolve(loader(current)?.()).catch(() => {});
 });
 on('status', (msg) => {

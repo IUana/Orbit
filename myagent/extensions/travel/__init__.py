@@ -67,7 +67,10 @@ class Travel:
         return conflicts, busy
 
     async def plan_trip(self, text: str) -> dict:
-        """/trip 和 travel_plan 工具共用：解析 → （补参数）→ 出预览。"""
+        """/trip 和 travel_plan 工具共用：解析 → （补参数）→ 出预览。查到的数据和差旅 agent 的对话都随时存着，
+        网关断过的话（D97），重启后从那里接着排，不重新查。"""
+        if saved := self.orbit.saved_step():
+            return await self.draft(trips.restore(saved["params"]), saved["prefs"], saved=True)
         today = self.clock.now().date()
         p = trips.parse_request(text, today)
         if p["missing"]:
@@ -77,27 +80,30 @@ class Travel:
         p["hotel_tier"] = tier_from_text(text)          # 住宿档次只决定参考价区间，没提就用默认档（D58 ⑬）
         return await self.draft(p, extract_prefs(text))
 
-    async def draft(self, p: dict, prefs: list[str], *, replaces: str | None = None) -> dict:
+    async def draft(self, p: dict, prefs: list[str], *, replaces: str | None = None, saved: bool = False) -> dict:
         """参数齐了：日历冲突 → 差旅 agent（D58）→ 预览。不落任务。社交邀约也走这里（api.plan_visit）。"""
         conflicts, busy = await self._context(p)
         if meet := p.get("meet"):       # 撞上的安排用户已经决定让路了：见面结束之前的都不算忙，不然返程车也排不进去
             busy = [b for b in busy if p["days"] > 1 and (b["date"], b["start"]) >= (meet["date"], meet["end"] or meet["start"])]
         overlaps = trips.overlapping_trips(self.store, p["start"], p["end"], exclude=replaces)
-        try:   # 只看生活和通用里的偏好（D40 / D78）
-            hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
-                                                      spaces=("life", "global"), log=False,
-                                                      min_relevance=self.memory.min_relevance)
-            prefs += [h.text for h in hits]
-        except Exception as e:
-            log.warning("行程偏好检索失败：%r", e)
-        pid = trips.new_preview_id()
-        p["plan_id"] = pid          # 差旅会话 PA_HOME/trips/<plan_id>.jsonl，后面修改都接着它
+        if not saved:
+            try:   # 只看生活和通用里的偏好（D40 / D78）
+                hits = await self.memory.retriever.search(f"出行 交通 住宿 偏好 {p['place']}", k=5, kinds=("fact",),
+                                                          spaces=("life", "global"), log=False,
+                                                          min_relevance=self.memory.min_relevance)
+                prefs += [h.text for h in hits]
+            except Exception as e:
+                log.warning("行程偏好检索失败：%r", e)
+            p["plan_id"] = trips.new_preview_id()          # 差旅会话 PA_HOME/trips/<plan_id>.jsonl，后面修改都接着它
+            self.orbit.save_step(params=trips.serialize(p), prefs=prefs)
+        pid = p["plan_id"]
         res = await self.planner.plan(p, pid, busy=busy, prefs=prefs)
         markdown = trips.render_markdown(p, conflicts, overlaps, res["body"])
         return trips.save_preview(self.store, p, markdown, pid=pid, replaces=replaces)
 
     async def revise_trip(self, trip_id: str, feedback: str) -> dict:
-        """改行程：trip_id 可以是待确认的预览，也可以是已确认的行程。日期 / 天数变了先由代码重新解析。"""
+        """改行程：trip_id 可以是待确认的预览，也可以是已确认的行程。日期 / 天数变了先由代码重新解析。断过的接着改（同 plan_trip）。"""
+        saved = self.orbit.saved_step()
         store, trip_id = self.store, trip_id.strip()
         replaces = None
         payload = store.kv_get(f"trip_preview:{trip_id}")
@@ -110,14 +116,16 @@ class Travel:
         if not params_.get("plan_id"):
             raise ValueError("这份行程是 D58 之前生成的，没有差旅会话可以接着改；请重新 /trip 规划")
         today = self.clock.now().date()
-        p = {**params_, "start": datetime.strptime(params_["start"], "%Y-%m-%d").date(),
-             "depart": datetime.strptime(params_.get("depart") or "08:00", "%H:%M").time(), "notes": []}
-        p = trips.validate(trips.revise_params(p, feedback, today), today)
-        p["hotel_tier"] = tier_from_text(feedback) or p.get("hotel_tier")
-        p.pop("meet", None)             # 改行程时以用户这次说的为准，不再拿原来约好的时间卡它
+        if saved:
+            p = trips.restore(saved["params"])
+        else:
+            p = trips.validate(trips.revise_params(trips.restore({**params_, "notes": []}), feedback, today), today)
+            p["hotel_tier"] = tier_from_text(feedback) or p.get("hotel_tier")
+            p.pop("meet", None)             # 改行程时以用户这次说的为准，不再拿原来约好的时间卡它
+            self.orbit.save_step(params=trips.serialize(p), since=self.planner.said(p["plan_id"]))
         conflicts, busy = await self._context(p)
         overlaps = trips.overlapping_trips(store, p["start"], p["end"], exclude=replaces)
-        res = await self.planner.revise(p["plan_id"], p, feedback, busy=busy)
+        res = await self.planner.revise(p["plan_id"], p, feedback, busy=busy, since=saved.get("since"))
         markdown = trips.render_markdown(p, conflicts, overlaps, res["body"])
         if payload and payload.get("status") == "pending":
             trips.discard_preview(store, trip_id)      # 旧预览作废，只留最新的一份

@@ -4,6 +4,7 @@
 .card-secs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13.5px; margin: 8px 0 0; }
 .card-secs dt { color: var(--muted); }
 .card-secs dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card-talk { margin-top: 10px; }
 .papers { display: flex; flex-direction: column; gap: 8px; }
 .paper { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
 .paper.rel-overlap { border-left-color: var(--bad); }
@@ -11,3 +12,18 @@
 .paper-top { display: flex; gap: 8px; align-items: baseline; }
 .paper-top .title { font-size: 14px; overflow-wrap: anywhere; }
 .paper .evidence { font-size: 13px; font-style: italic; margin: 2px 0; overflow-wrap: anywhere; }
+
+/* 论文页的“对照我的课题”：论文说的是正文，Orbit 的推断和你卡片里的话各带一个小标签 */
+#pr-detail .fit h4.fit-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 18px 0 6px; font-size: 15px; color: var(--text); }
+.pill.fit-overlap { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.pill.fit-method { background: var(--accent-soft); color: var(--accent); }
+.fit-state { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; font-size: 14px; color: var(--muted); }
+.fit-why { margin: 6px 0; line-height: 1.8; }
+.fit-block { margin: 14px 0 0; }
+.fit-block h5 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
+.fit-guess, .fit-yours { margin: 4px 0; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+.fit-yours { color: var(--muted); }
+.fit-tag { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 6px; background: var(--side); color: var(--muted); font-size: 12px; }
+.fit-adopt { display: flex; align-items: flex-start; gap: 10px; margin: 6px 0 4px; }
+.fit-adopt .btn { flex: none; }
+.fit-msg { font-size: 13px; line-height: 1.7; padding-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

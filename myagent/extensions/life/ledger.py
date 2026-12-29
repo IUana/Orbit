@@ -456,7 +456,7 @@ def make_ledger_actions(store, clock, rules_path: Path | None, trip_for=None, sa
         Action("ledger_rules", "查看记账的分类规则。", ledger_rules, params([]), cmd, sub("规则", "rules"), read_only=True),
         Action("ledger_rule_add", "用户说“某样东西归某类”时用，直接记、用户能一键撤销，比如“奶茶归餐饮”：category=餐饮，keyword=奶茶。"
                "只改分类规则，不改已经记过的账。", ledger_rule_add, params(["category", "keyword"], category="string",
-                                                                       keyword="string"), describe=describe_rule, auto=True, tool_guard=rule_guard),
+                                                                       keyword="string"), describe=describe_rule, auto=True, outside=True, tool_guard=rule_guard),
         Action("ledger_add", "记一笔用户自己说出的花销（只记录，不付款）。分类由系统规则决定，不要自己猜类别；"
                "用户没说金额时先问，不要编；用户写的是负数时也先问，不要自己改成正数。", ledger_add,
                params(["amount"], amount="number", note="string", date="string", currency="string"), cmd, parse_add,
